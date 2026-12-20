@@ -1006,3 +1006,36 @@ Open:
 - the LLVM backend likely still prints `bool` in the typed-slot TypeError (shared front-end message), unverified;
 - next by size: the rebound-closure stores and unsets beside the reads (Laravel closures still 32 MB), `__cellmm_`
   scoped 16.6 MB (the scope name as a run-time argument), LSB 22.6 MB, rtramps 17.6 MB.
+
+### Measured: the fifth size round (2026-12-20, `spike/native-backend-3` from 4924070db)
+
+Census of the Laravel binary (`__text` 318.7 MB, 112 k user functions 158.2 MB, closures 34.0, LSB 23.8, scoped
+`__cellmm_` 19.7 + 16.3, rtramps 18.5, `__mc_unser` 9.2) found two closures / methods that were not outlined at all:
+`$o->$n = v;` as a `switch` arm statement (`Carbon::set` 1.33 MB, three copies with the LSB clone) and
+`$clone->$p = null;` (`Query\Builder::cloneWithout`'s closure, 2.75 MB: a store of a `null` literal has no value kind, so
+`dynOutEligible` refused it). A profile (`sample`) of the build then showed the serial walks were quadratic.
+
+| change | guard |
+|---|---|
+| `outlineDynStores` also walks a `Switch_` arm's statement list (its bodies are lists, not `Block`s) | `dyn_switch_size.sh` (242 → 15 blocks) |
+| a null store through a dynamic name is a helper `(o, n)` storing the literal | same guard's `wipe` (98 → 30 blocks) |
+| `reboundScan` (run per node of every reached function; a `->call(` / `->bindTo(` of an untyped receiver fails open) scanned all 177 k functions with a fresh `array_keys` per bind site: the closure list is built once and a site with a known operand class runs once | reach walk 37.2 → 14.6 s |
+| `callableRound`'s per-function `hasPrefix` ran 3 821 `str_starts_with` per function; the class prefix is a probe of the class set at each `__` of the name | extern walk 34.7 → 12.8 s |
+
+Laravel (`-O 0 -j 4`, `NBE_REFUSE_ALL=stub`, 4924070db → cc47623fb + the prefix commit): `__text` 318.66 → 313.32 MB
+(−1.7 %: user 158.2 → 155.8, closures 34.0 → 31.2); build wall with a warm compile cache 356.0 → 327.0 s (−8.1 %), peak
+footprint 7.17 → 7.19 GB; the two walks together 72 s → 27 s (front end 185–196 s, load-dependent ±10 s). `/up`, `/`,
+`/hello` 200. Native suite 804/0 at the second commit.
+
+Not done (measured, no cheap win): the front end is still ~190 s of the wall, eight full `InferTypes` runs (23.7, 12.3,
+11.4, 12.2, 12.0 inside `TypeCheck`'s claim-drop redo, 18.3, 13.3 and 12.4 inside `NarrowReturns (full)`, whose rounds 6
+and 7 narrow nothing: a closing full run after the light rounds, then one more because that run moved a fact). A `sample`
+profile of them is flat (string-keyed lookups ~12 %, no frame pointers through the runtime, callers unattributable). The
+claim-drop redo re-infers the whole module for the callees of a few dropped claims: a light round seeded by those
+callees needs the last full run's `InferTypes` instance kept across `FuseSplitJoin` and `TypeCheck`. Scoped
+`__cellmm_` helpers keyed by scope (4 960 + 1 366): only names below `MTAB_MIN_CLASSES` keep them; a scope with no relation
+to any non-public declarer cannot share the global helper because the error text names the calling scope. LSB (496
+`Illuminate\Console\Command` subclasses × `execute`, `__call`, …) and rtramps (every method of every rooted class once
+`invoke` is reachable) need a design change, not a tweak. Found on the way, not fixed: `__set` recursion guard is
+missing on both backends (`$this->$n = $v` inside `__set` of a class with `AllowDynamicProperties` recurses on native, php
+creates the property), and `isset($o->p)` after a dynamic `unset` of a typed non-nullable property says set on both.
