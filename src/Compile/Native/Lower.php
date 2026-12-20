@@ -2683,7 +2683,19 @@ final class Lower
                 $this->leaveArena();
             }
             $this->mainExit();
-            $this->emit($this->nullRet && $this->genPhase !== 1 ? new LirOp('ret', -1, [$this->cellConst(MemoryAbi::CELL_NULL)]) : new LirOp('ret'));
+            // a bare `return;` of a function that returns a value elsewhere: that return type's null (`f(): ?string`, a cell)
+            $rk = $this->genPhase !== 1 && !$main && !$this->fd->isGenerator ? self::kind($this->fd->returnType) : '';
+            if ($this->nullRet && $this->genPhase !== 1) {
+                $this->emit(new LirOp('ret', -1, [$this->cellConst(MemoryAbi::CELL_NULL)]));
+            } elseif ($rk === 'c') {
+                $this->emit(new LirOp('ret', -1, [$this->cellConst(MemoryAbi::CELL_NULL)]));
+            } elseif ($rk === 's') {
+                $this->emit(new LirOp('ret', -1, [$this->nullStr()]));
+            } elseif ($rk === 'o') {
+                $this->emit(new LirOp('ret', -1, [$this->kInt(0)]));
+            } else {
+                $this->emit(new LirOp('ret'));
+            }
             return;
         }
         $k = self::kind($this->fd->returnType);
