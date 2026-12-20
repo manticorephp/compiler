@@ -1039,3 +1039,48 @@ to any non-public declarer cannot share the global helper because the error text
 `invoke` is reachable) need a design change, not a tweak. Found on the way, not fixed: `__set` recursion guard is
 missing on both backends (`$this->$n = $v` inside `__set` of a class with `AllowDynamicProperties` recurses on native, php
 creates the property), and `isset($o->p)` after a dynamic `unset` of a typed non-nullable property says set on both.
+
+### Measured: front-end inference rounds (2026-12-20, `spike/native-backend-3` from 2db1267c6)
+
+The claim-drop redo after `TypeCheck` was a whole-module `InferTypes` run for the callees of a few dropped docblock
+claims. It is now a light round (`InferTypes::reinferAfterClaimDrop`, seeded by `TypeCheck::$droppedFns` and their
+neighbours) through the instance of the `InferTypes native` run, kept alive across `FuseSplitJoin` and `TypeCheck`;
+`NarrowReturns (full)` then has to close on a full run (`needsFullInfer`), which it already did on Laravel.
+
+Comparing a light flow with a full one found that a full run is not idempotent in two places, each wrapping the same
+value once more per run: `coercePromotedParams` prepended `$p = box($p)` once per `InferTypes` instance (its dedup key
+lived on the instance: `Container::getAlias` carried 8 copies), and `TypeCheck::arrayPropGuard` / `intToFloatValue`
+re-wrapped their own run-time guard on every `TypeCheck` run (3 nested `is_scalar` tests on one property store). Both
+now see the guard already planted. With them fixed, `MANTICORE_TYPE_DIGEST=<file>` (one line per function: signature +
+a crc of every node type, then every property type; stops after the front end) is byte-identical between the light
+flow and `MANTICORE_INFER_LIGHT=0` (the old full redo) over all 143 510 Laravel functions, and the two Laravel binaries
+have the same size for every one of 264 297 symbols.
+
+| Laravel (`-O 0 -j 4`, `NBE_REFUSE_ALL=stub`, same compiler, A/B by `MANTICORE_INFER_LIGHT`) | full redo | light |
+|---|---|---|
+| `TypeCheck` (two checks + redo) | 26.9 s | 15.9 s |
+| the redo | 12.9 s (full run) | 0.4 s (light) |
+| full `InferTypes` runs from `InferTypes native` to `Verify` | 5 | 4 |
+| `NarrowReturns (full)` | 48.5 s (3 runs) | 51.2 s (3 runs) |
+| front end (to `Verify`) | 201.8 s | 201.0 s |
+
+The host was loaded by another process throughout (the same compiler's backend took 114–230 s from run to run, and
+every pass of the light run was ~5 % slower than the full one: `InferTypes #1` 27.5 vs 25.9 s), so the per-pass
+deltas are the result: one full inference (~13 s) less, ~11 s net. Unloaded baseline at 2db1267c6: front end
+192.8 s, build 330.1 s; at a quieter moment the variant below (first narrow round light too): front end 193.2 s, build 327.3 s. `/up`, `/api/ping`,
+`/counter`, `/hello`, `/` 200.
+
+Tried and not kept:
+- `NarrowReturns` round 1 as a light round through the same instance: the closing full run then narrowed 25 more and
+  needed a second closing run, so the pass still ran 3 full inferences (no gain).
+- the `InferTypes native` run as a light round through `Monomorphize`'s instance seeded by what
+  `eraseUnknownParams` retyped (2.6 s instead of 13 s): the digest differed in 3 functions, one of them a store
+  base typed `vec[int]` while its local is `vec[cell]` everywhere else (`Cron\AbstractField::isInIncrementsOfRanges`).
+  A body's inference reads node types the previous run left, so the order of runs matters; not shippable without
+  making that order-independent.
+- dropping the confirming full run of `NarrowReturns`: a run that moved no fingerprint can still change node types
+  outside it, so a skipped run is not provably a no-op.
+
+Found on the way, not fixed: in the full flow the native erasure + full run types
+`Symfony\Component\Config\Resource\SkippingResourceChecker::$skippedResourceTypes` (`= array_flip(class-string[])`)
+`vec[int]`; the light experiment typed it `assoc[string, int]`. A standalone repro is green on both backends.
