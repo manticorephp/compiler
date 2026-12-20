@@ -6390,7 +6390,10 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
                 foreach ($dfn->params as $dp) { $sig .= ',' . $dp->type->toString(); }
                 $dl .= $dfn->name . ' ' . $sig . ' ' . (string)\crc32(\implode("\n", $dumper->typeDump($dfn))) . "\n";
                 $only = (string)\getenv('MANTICORE_TYPE_DIGEST_FN');
-                if ($only !== '' && \str_contains($dfn->name, $only)) { $dl .= \implode("\n", $dumper->typeDump($dfn)) . "\n"; }
+                if ($only !== '' && \preg_match('/' . $only . '/', $dfn->name) === 1) { $dl .= \implode("\n", $dumper->typeDump($dfn)) . "\n"; }
+            }
+            foreach ($module->classes as $dcn => $dcd) {
+                foreach ($dcd->propertyTypes as $dpn => $dpt) { $dl .= (string)$dcn . '::$' . (string)$dpn . ' ' . $dpt->toString() . "\n"; }
             }
             \file_put_contents($digestPath, $dl);
             exit(0);
