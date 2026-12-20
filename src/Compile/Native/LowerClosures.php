@@ -237,6 +237,10 @@ trait LowerClosures
         self::$cellTabNames = [];
         self::$cellRoundCls = [];
         self::$cellTabMemo = [];
+        self::$rbClosures = [];
+        self::$rbDone = [];
+        self::$rbCount = -1;
+        self::$rbAllBound = false;
         self::$staticClasses = [];
         self::$strLits = [];
         self::$litFrom = [];
@@ -2884,10 +2888,14 @@ trait LowerClosures
         if ($scope !== null && !self::isNull($scope)) {
             // a new scope (a static closure too): its member access follows the run-time scope ({@see visibleFrom})
             $fc0 = (string)($f->type->class ?? '');
-            foreach (\str_starts_with($fc0, '__closure_') ? [$fc0] : \array_keys($byName) as $fn) {
-                if (\str_starts_with((string)$fn, '__closure_')) {
+            if (\str_starts_with($fc0, '__closure_')) {
+                self::$bound[$fc0] = true;
+            } elseif (!self::$rbAllBound) {
+                // (every closure, once: the walk meets this site per bind call of a program)
+                foreach (self::reboundClosures($byName) as $fn => $_) {
                     self::$bound[(string)$fn] = true;
                 }
+                self::$rbAllBound = true;
             }
         }
         if (self::isNull($o)) {
@@ -2895,21 +2903,56 @@ trait LowerClosures
         }
         $x = $o->type->kind === Type::KIND_OBJ && !Type::isClosureLike($o->type) ? (string)$o->type->class : '';
         $fc = (string)($f->type->class ?? '');
-        $cands = \str_starts_with($fc, '__closure_') ? [$fc] : \array_keys($byName);
-        foreach ($cands as $fn) {
-            $fn = (string)$fn;
-            if (!\str_starts_with($fn, '__closure_') || !isset($byName[$fn])) {
+        if (!\str_starts_with($fc, '__closure_')) {
+            if (isset(self::$rbDone[$x])) {
+                return;
+            }
+            self::$rbDone[$x] = true;
+        }
+        foreach (\str_starts_with($fc, '__closure_') ? (isset($byName[$fc]) ? [$fc => self::reboundClosures($byName)[$fc] ?? null] : []) : self::reboundClosures($byName) as $fn => $thisCls) {
+            if ($thisCls === null) {
                 continue;
             }
-            foreach ($byName[$fn]->params as $p) {
-                if ($p->name === 'this') {
-                    self::$bound[$fn] = true;
-                }
-                if ($p->name === 'this' && !($x !== '' && $ct->has($x) && $ct->isA($x, (string)$p->type->class))) {
-                    self::$rebound[$fn] = true;
-                }
+            self::$bound[(string)$fn] = true;
+            if (!($x !== '' && $ct->has($x) && $ct->isA($x, $thisCls))) {
+                self::$rebound[(string)$fn] = true;
             }
         }
+    }
+
+    /** @var array<string, string|null> closure name → the class of its `$this` parameter (null: none), of the {@see $rbCount} functions last scanned */
+    private static array $rbClosures = [];
+    private static int $rbCount = -1;
+    /** @var array<string, bool> a bind site with this operand class ('' unknown) ran over every closure already */
+    private static array $rbDone = [];
+    private static bool $rbAllBound = false;
+
+    /**
+     * The closures of `$byName` ({@see reboundScan} meets a bind site per `call` / `bindTo` call of a program, and an
+     * untyped receiver made each one scan every function: 22 % of Laravel's reachability walk).
+     * @param array<string, FunctionDef> $byName
+     * @return array<string, string|null>
+     */
+    private static function reboundClosures(array $byName): array
+    {
+        if (self::$rbCount !== \count($byName)) {
+            self::$rbClosures = [];
+            self::$rbDone = [];
+            self::$rbAllBound = false;
+            foreach ($byName as $fn => $fd) {
+                if (!\str_starts_with((string)$fn, '__closure_')) {
+                    continue;
+                }
+                self::$rbClosures[(string)$fn] = null;
+                foreach ($fd->params as $p) {
+                    if ($p->name === 'this') {
+                        self::$rbClosures[(string)$fn] = (string)$p->type->class;
+                    }
+                }
+            }
+            self::$rbCount = \count($byName);
+        }
+        return self::$rbClosures;
     }
 
     /** `$this` in a closure {@see reboundScan} marked: its class is the bound object's, known at run time only. */
