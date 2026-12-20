@@ -74,15 +74,6 @@ final class NarrowReturns implements Pass
      */
     public bool $needsFullInfer = false;
 
-    /**
-     * The instance of the last FULL inference over the incoming module, kept by the caller: the first narrowed round
-     * re-infers only the callers of what it narrowed through it instead of the whole module.
-     */
-    public ?InferTypes $light = null;
-
-    /** A light round already ran over the incoming module ({@see $light}): the pass closes on a full inference. */
-    public bool $lightPending = false;
-
     public function __construct(private bool $concreteOnly = false, private ?\Compile\Mir\AnalysisContext $analysis = null, private bool $targetedInfer = false) {}
 
     public function name(): string { return self::NAME; }
@@ -117,8 +108,8 @@ final class NarrowReturns implements Pass
         // moves the callers of what it narrowed, so a round re-infers just those
         // until narrowing stops, and one full inference then closes the fixpoint
         // exactly as before — instead of a full inference per narrowed chain link.
-        $light = $this->analysis === null ? $this->light : null;
-        $lastLight = $light !== null && $this->lightPending;
+        $light = null;
+        $lastLight = false;
         // The early pass need not close on a full inference: the pipeline re-infers
         // right after it. The late one must. A module scan in a closing run can still
         // retype a property, and stopping early leaves it narrower than its stores.

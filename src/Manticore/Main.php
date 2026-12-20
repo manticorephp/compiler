@@ -6237,8 +6237,8 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         $monoLight = $mono->lightRoundRan;
         $mono = null;
         \Manticore\Allocator::release('after-monomorphize');
-        // The last full inference's instance, kept across FuseSplitJoin and TypeCheck: a dropped claim and the first
-        // narrowed returns re-infer only what they touch through it, and NarrowReturns closes on a full run.
+        // The last full inference's instance, kept across FuseSplitJoin and TypeCheck: a dropped docblock claim
+        // re-infers only what it touches through it, and NarrowReturns closes on a full run.
         $lastInfer = null;
         // Native: a parameter left `unknown` is a cell there (the LLVM path reads it as a raw word); type it so
         // before the last inference so what flows from it — returns, joins, call nodes — agrees, and the memory
@@ -6341,9 +6341,8 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         \Manticore\Allocator::release('after-typecheck');
         $statT = \Compile\Stats::begin('NarrowReturns (full)');
         $narrow = new \Compile\Mir\Passes\NarrowReturns(false, $analysisContext, $worklistMode === 'on');
-        $narrow->needsFullInfer = $monoLight;
-        $narrow->light = $lastInfer;
-        $narrow->lightPending = $claimLight;
+        // a light claim-drop round left the module for a full inference to close
+        $narrow->needsFullInfer = $monoLight || $claimLight;
         $lastInfer = null;
         $module = $narrow->run($module);
         \Compile\Stats::step('NarrowReturns (full)', $statT, \count($module->functions), -1);
