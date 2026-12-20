@@ -1445,7 +1445,10 @@ trait LowerCells
             $this->ownDrops($n, '');
             return $r;
         }
+        // a class only a docblock names is no php type: the returned object stands, whatever its class
+        $this->looseObj = $this->fd->returnHint === '';
         $r = $this->unboxTo($rt, $c, $this->fnDisplay($this->fd) . '(): Return value must be of type ' . self::hintText($rt, $nul), ' returned', $nul);
+        $this->looseObj = false;
         $this->truncTmp($mark);
         // (an enum or an Ffi\Ptr is a word, not a counted object: kind 'i')
         $ptr = $rt->kind === Type::KIND_ARRAY || ($rt->kind === Type::KIND_OBJ && self::kind($rt) === 'o');
@@ -1534,6 +1537,9 @@ trait LowerCells
      * Cell `$c` into an array / object slot `$t`: its payload (a borrow of the cell's count) when the tag (and for an
      * object the class) fits, else the boundary TypeError.
      */
+    /** A param's class that only a docblock claims ({@see \Compile\Mir\Param::$docClassClaim}) is not checked against a cell argument: php checks no docblock. */
+    private bool $looseObj = false;
+
     private function unboxPtr(Type $t, int $c, string $prefix, string $suffix): int
     {
         $isArr = $t->kind === Type::KIND_ARRAY;
@@ -1549,8 +1555,12 @@ trait LowerCells
         if ($isArr) {
             $this->br($ok);
         } else {
-            $cid = $this->ldw($this->ldw($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
-            $this->cidIn($cid, $this->ct->idsOf((string)$t->class), $ok, $bad, [(string)$t->class]);
+            if ($this->looseObj) {
+                $this->br($ok);
+            } else {
+                $cid = $this->ldw($this->ldw($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+                $this->cidIn($cid, $this->ct->idsOf((string)$t->class), $ok, $bad, [(string)$t->class]);
+            }
         }
         $saved = $this->enterCold($bad);
         $this->raiseUsed['TypeError'] = true;
@@ -1693,8 +1703,10 @@ trait LowerCells
             $this->br($join);
             $this->start($slow);
         }
+        $this->looseObj = $p->docClassClaim;
         $v = $this->unboxTo($p->type, $c, $this->fnDisplay($fd) . '(): Argument #' . (string)($pi + 1 - (\count($fd->params) > 0 && $fd->params[0]->name === 'this' ? 1 : 0)) . ' ($' . $p->name . ') must be of type '
             . self::hintText($p->type, $nul), $suffix, $nul || $this->internalArg);
+        $this->looseObj = false;
         if ($borrow) {
             $this->emit(new LirOp('mov', $d, [$v]));
             $this->emit(new LirOp('mov', $h, [$v]));

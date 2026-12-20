@@ -187,7 +187,11 @@ final class TypeCheck
                 if (!isset($this->paramsByFn[$cls . '__' . $n->method])) {
                     foreach ($this->classes as $cn => $cd) {
                         if ($cn !== $cls && isset($this->paramsByFn[$cn . '__' . $n->method]) && self::hasClassClaim($this->paramsByFn[$cn . '__' . $n->method]) && $this->classSubOf($cn, $cls, 0)) {
-                            $this->checkArgs($cn . '__' . $n->method, $cn . '->' . $n->method, $n->args, $inFn, 1, $n);
+                            foreach ($n->args as $ai => $arg) {
+                                if ($arg->kind === Node::KIND_SPREAD) { break; }
+                                $cp = $this->paramsByFn[$cn . '__' . $n->method][$ai + 1] ?? null;
+                                if ($cp !== null && $cp->docClassClaim) { $this->dropClassClaim($cn . '__' . $n->method, $cp, $arg); }
+                            }
                         }
                     }
                 }
