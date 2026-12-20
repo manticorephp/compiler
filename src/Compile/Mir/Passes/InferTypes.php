@@ -748,6 +748,21 @@ final class InferTypes implements Pass
     }
 
     /**
+     * A LIGHT round after {@see TypeCheck} dropped a docblock param claim of `$dropped`: re-infer those bodies and
+     * their callers with this instance's tables, following the change only as far as types keep moving. No module
+     * scan runs — the caller closes on a full run.
+     * @param array<string, bool> $dropped
+     */
+    public function reinferAfterClaimDrop(Module $module, array $dropped): void
+    {
+        $seed = $dropped;
+        foreach ($dropped as $name => $unused) {
+            foreach ($this->depGraph($module)->neighbors((string)$name) as $nb => $alsoUnused) { $seed[$nb] = true; }
+        }
+        $this->inferPropagating($module, 'claim_light', $seed);
+    }
+
+    /**
      * A LIGHT round after {@see Monomorphize} spliced new functions `$seed` into
      * the module: register them, then re-infer them and everything that calls
      * them, with the tables of this instance's last {@see run}. No module scan

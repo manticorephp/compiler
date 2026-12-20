@@ -6237,14 +6237,20 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         $monoLight = $mono->lightRoundRan;
         $mono = null;
         \Manticore\Allocator::release('after-monomorphize');
+        // The last full inference's instance, kept across FuseSplitJoin and TypeCheck: a dropped claim and the first
+        // narrowed returns re-infer only what they touch through it, and NarrowReturns closes on a full run.
+        $lastInfer = null;
         // Native: a parameter left `unknown` is a cell there (the LLVM path reads it as a raw word); type it so
         // before the last inference so what flows from it — returns, joins, call nodes — agrees, and the memory
         // passes see the cell.
         if (CompileArgs::$backend === 'native' && \Compile\Native\Lower::eraseUnknownParams($module)) {
             $statT = \Compile\Stats::begin('InferTypes native');
-            $module = (new \Compile\Mir\Passes\InferTypes(null, $analysisContext))->run($module);
+            $lastInfer = new \Compile\Mir\Passes\InferTypes(null, $analysisContext);
+            $module = $lastInfer->run($module);
+            if ($analysisContext !== null) { $lastInfer = null; }
             \Compile\Stats::step('InferTypes native', $statT, \count($module->functions), -1);
         }
+        if (\getenv('MANTICORE_INFER_LIGHT') === '0') { $lastInfer = null; }
         // Fuse implode(explode()) split-join round-trips into one native
         // str_replace (zero intermediate array/segment allocs). After Mono so
         // types + explode arg-counts are settled; before InferEffects so the
@@ -6283,6 +6289,7 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         {
             $statT = \Compile\Stats::begin('TypeCheck');
             $tc = new \Compile\Mir\Passes\TypeCheck();
+            $claimLight = false;
             $tc->reprOnly = !$tcOn;
             $tc->strictShapes = CompileArgs::$strictShapes || \getenv("MANTICORE_TYPECHECK_STRICT") === "1";
             // A provable argument mismatch in a user program is a run-time
@@ -6294,7 +6301,12 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
             // infer again and check over the real types (bounded: each round only ever moves a key to the cell channel).
             for ($redo = 0; $redo < 3 && $tc->claimsDropped; $redo++) {
                 $redoT = \Compile\Stats::begin('  TypeCheck InferTypes redo');
-                $module = (new \Compile\Mir\Passes\InferTypes(null, $analysisContext))->run($module);
+                if ($lastInfer !== null) {
+                    $lastInfer->reinferAfterClaimDrop($module, $tc->droppedFns);
+                    $claimLight = true;
+                } else {
+                    $module = (new \Compile\Mir\Passes\InferTypes(null, $analysisContext))->run($module);
+                }
                 \Compile\Stats::step('  TypeCheck InferTypes redo', $redoT, \count($module->functions), -1);
                 $tc2 = new \Compile\Mir\Passes\TypeCheck();
                 $tc2->reprOnly = $tc->reprOnly;
@@ -6330,6 +6342,9 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         $statT = \Compile\Stats::begin('NarrowReturns (full)');
         $narrow = new \Compile\Mir\Passes\NarrowReturns(false, $analysisContext, $worklistMode === 'on');
         $narrow->needsFullInfer = $monoLight;
+        $narrow->light = $lastInfer;
+        $narrow->lightPending = $claimLight;
+        $lastInfer = null;
         $module = $narrow->run($module);
         \Compile\Stats::step('NarrowReturns (full)', $statT, \count($module->functions), -1);
         // a `@return` the full narrowing found contradicted ({@see \Compile\Mir\Module::docMismatch})
@@ -6365,6 +6380,21 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
             $module->docWarnings = [];
         }
         $tcCast = null;
+        $digestPath = \getenv('MANTICORE_TYPE_DIGEST');
+        if (\is_string($digestPath) && $digestPath !== '') {
+            // debug: one line per function — its signature and a crc of every node type — then stop; two compiles diff
+            $dumper = new \Compile\Mir\Passes\InferTypes(null, null);
+            $dl = '';
+            foreach ($module->functions as $dfn) {
+                $sig = $dfn->returnType->toString();
+                foreach ($dfn->params as $dp) { $sig .= ',' . $dp->type->toString(); }
+                $dl .= $dfn->name . ' ' . $sig . ' ' . (string)\crc32(\implode("\n", $dumper->typeDump($dfn))) . "\n";
+                $only = (string)\getenv('MANTICORE_TYPE_DIGEST_FN');
+                if ($only !== '' && \str_contains($dfn->name, $only)) { $dl .= \implode("\n", $dumper->typeDump($dfn)) . "\n"; }
+            }
+            \file_put_contents($digestPath, $dl);
+            exit(0);
+        }
         \Manticore\Allocator::release('after-narrow');
         // The `#[TypeDef]` soundness gate: an erased value must never reach a
         // site that would observe it AS AN OBJECT (`===`, instanceof, var_dump, a

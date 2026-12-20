@@ -87,6 +87,9 @@ final class TypeCheck
      */
     public bool $claimsDropped = false;
 
+    /** @var array<string, bool> the callees whose claims were dropped: what a light re-inference starts from */
+    public array $droppedFns = [];
+
     /** @var array<string, \Compile\Mir\FunctionDef> */
     private array $fnDefs = [];
 
@@ -744,6 +747,7 @@ final class TypeCheck
         $this->module->docMismatch($fn, $arg->line, '@param $' . $p->name, $p->type, $arg->type);
         $p->type = Type::assoc(Type::cell(), $p->type->element ?? Type::unknown());
         $this->claimsDropped = true;
+        $this->droppedFns[$fnName] = true;
         return true;
     }
 
@@ -770,6 +774,7 @@ final class TypeCheck
         $p->type = Type::cell();
         $p->docClassClaim = false;
         $this->claimsDropped = true;
+        $this->droppedFns[$fnName] = true;
         return true;
     }
 
@@ -811,6 +816,7 @@ final class TypeCheck
         $p->docElemClaim = false;
         $p->docClaim = null;
         $this->claimsDropped = true;
+        $this->droppedFns[$fnName] = true;
         return true;
     }
 
