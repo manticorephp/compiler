@@ -104,8 +104,9 @@ trait LowerBags
                         } else {
                             // (a reference binding `$o->$n = &$a[$i]`: the array by reference and the index are the arguments)
                             $ref = $s->value instanceof \Compile\Mir\RefCell_ ? $s->value->refSource : null;
-                            $vn = $ref instanceof \Compile\Mir\ArrayAccess_ ? $ref->array : ($ref instanceof \Compile\Mir\LoadLocal ? $ref : $s->value);
-                            $shape = 's|' . $s->object->type->toString() . '|' . $s->name->type->toString() . '|' . $vn->type->toString() . '|' . $s->type->toString()
+                            // (`$o->$n = null`: no value parameter, the helper stores the literal)
+                            $vn = $s->value instanceof \Compile\Mir\NullConst ? null : ($ref instanceof \Compile\Mir\ArrayAccess_ ? $ref->array : ($ref instanceof \Compile\Mir\LoadLocal ? $ref : $s->value));
+                            $shape = 's|' . $s->object->type->toString() . '|' . $s->name->type->toString() . '|' . ($vn === null ? 'null' : $vn->type->toString()) . '|' . $s->type->toString()
                                 . ($ref instanceof \Compile\Mir\ArrayAccess_ ? '|ref:' . self::dynIndexType($ref->index->type)->toString() . ':' . $ref->type->toString() : ($ref instanceof \Compile\Mir\LoadLocal ? '|reflocal:' . $s->value->type->toString() : ''));
                         }
                         // (a rebound closure's `$this` keeps its name in the helper, which lowers it as the bind's object)
@@ -124,7 +125,10 @@ trait LowerBags
                             if ($unset) {
                                 $p = [new \Compile\Mir\Param('o', $obj->type), new \Compile\Mir\Param('n', $nm->type)];
                             } else {
-                                $p = [new \Compile\Mir\Param($on, $obj->type), new \Compile\Mir\Param('n', $nm->type), new \Compile\Mir\Param('v', $vn->type, $ref !== null)];
+                                $p = [new \Compile\Mir\Param($on, $obj->type), new \Compile\Mir\Param('n', $nm->type)];
+                                if ($vn !== null) {
+                                    $p[] = new \Compile\Mir\Param('v', $vn->type, $ref !== null);
+                                }
                                 if ($ref instanceof \Compile\Mir\ArrayAccess_) {
                                     $p[] = new \Compile\Mir\Param('x', self::dynIndexType($ref->index->type));
                                 }
@@ -142,8 +146,8 @@ trait LowerBags
                                 $inner = new \Compile\Mir\Unset_([new \Compile\Mir\DynProp_($lo, $ln, $s->targets[0]->type)], $s->type);
                             } else {
                                 $inner = new \Compile\Mir\StoreDynProp_($lo, $ln,
-                                    $ref instanceof \Compile\Mir\ArrayAccess_ ? new \Compile\Mir\RefCell_(new \Compile\Mir\ArrayAccess_(new \Compile\Mir\LoadLocal('v', $vn->type), new \Compile\Mir\LoadLocal('x', self::dynIndexType($ref->index->type)), $ref->type), $s->value->type)
-                                        : ($ref instanceof \Compile\Mir\LoadLocal ? new \Compile\Mir\RefCell_(new \Compile\Mir\LoadLocal('v', $vn->type), $s->value->type) : new \Compile\Mir\LoadLocal('v', $vn->type)), $s->type);
+                                    $vn === null ? new \Compile\Mir\NullConst($s->value->type) : ($ref instanceof \Compile\Mir\ArrayAccess_ ? new \Compile\Mir\RefCell_(new \Compile\Mir\ArrayAccess_(new \Compile\Mir\LoadLocal('v', $vn->type), new \Compile\Mir\LoadLocal('x', self::dynIndexType($ref->index->type)), $ref->type), $s->value->type)
+                                        : ($ref instanceof \Compile\Mir\LoadLocal ? new \Compile\Mir\RefCell_(new \Compile\Mir\LoadLocal('v', $vn->type), $s->value->type) : new \Compile\Mir\LoadLocal('v', $vn->type))), $s->type);
                             }
                             $inner->line = $s->line;
                             $hd = new \Compile\Mir\FunctionDef($h, $p, Type::void(), new \Compile\Mir\Block([$inner], Type::void()));
@@ -257,7 +261,7 @@ trait LowerBags
             } elseif (!($r instanceof \Compile\Mir\ArrayAccess_ && $r->array instanceof \Compile\Mir\LoadLocal) || self::kind($r->array->type) === '' || self::kind($r->index->type) === '') {
                 return false;
             }
-        } elseif (self::kind($s->value->type) === '') {
+        } elseif (self::kind($s->value->type) === '' && !($s->value instanceof \Compile\Mir\NullConst)) {
             return false;
         }
         return true;
@@ -1281,7 +1285,7 @@ trait LowerBags
         if ($h !== '' && !$this->anyVis && isset($this->callees[$h])) {
             // a statement the shared helper of this function's shape lowers ({@see outlineDynStores}): receiver, name, value, then the call
             $rs = $n->value instanceof \Compile\Mir\RefCell_ ? $n->value->refSource : null;
-            $call = new \Compile\Mir\Call($h, $rs instanceof \Compile\Mir\ArrayAccess_ ? [$n->object, $n->name, $rs->array, $rs->index] : [$n->object, $n->name, $rs instanceof \Compile\Mir\LoadLocal ? $rs : $n->value], Type::void());
+            $call = new \Compile\Mir\Call($h, $n->value instanceof \Compile\Mir\NullConst ? [$n->object, $n->name] : ($rs instanceof \Compile\Mir\ArrayAccess_ ? [$n->object, $n->name, $rs->array, $rs->index] : [$n->object, $n->name, $rs instanceof \Compile\Mir\LoadLocal ? $rs : $n->value]), Type::void());
             $call->line = $n->line;
             $this->expr($call);
             return $this->kInt(0);
