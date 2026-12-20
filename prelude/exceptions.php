@@ -436,6 +436,9 @@ class UnexpectedValueException extends RuntimeException {}
 // RuntimeException around a json call must NOT swallow it.
 class JsonException extends Exception {}
 
+// request_parse_body() on a body it cannot parse: no content type, or one php does not parse (JSON).
+final class RequestParseBodyException extends Exception {}
+
 /**
  * `assert($cond, $description)` — php CLI ships zend.assertions=1, so the
  * assertion is EVALUATED and a falsy result throws AssertionError. (The

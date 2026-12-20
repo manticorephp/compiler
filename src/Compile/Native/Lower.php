@@ -4074,6 +4074,11 @@ final class Lower
             if ($fk === 'o' || $fk === 'a' || ($fk === 's' && !self::literalTree($n))) {
                 return $this->rcTernary($n, $fk);
             }
+            if ($fk === '' && $n->type->kind === Type::KIND_VOID && $n->then !== null) {
+                // a void conditional reached as a value (the else arm of the dispatch `$obj::m()` lowers to, or a tail of one): its arms are statements
+                $this->stmtInner($n);
+                return $this->kInt(0);
+            }
             if ($fk === '' || $fk === 'c') {
                 $this->rejectNode($n);
             }
