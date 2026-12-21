@@ -1,2 +1,2 @@
 <?php
-var_dump(request_parse_body());
+var_dump(finfo_buffer());

@@ -60,7 +60,10 @@ final class Skel
         $f->blocks = [];
     }
 
-    /** A skeleton list as varints (zigzagged: a shared op `-1 - k` is odd, a packed word even), one string per function instead of an int per word */
+    /**
+     * A skeleton list as varints (zigzagged: a shared op `-1 - k` is odd, a packed word even), one string per function instead of an int per word
+     * @param int[] $s
+     */
     public static function pack(array $s): string
     {
         $out = '';

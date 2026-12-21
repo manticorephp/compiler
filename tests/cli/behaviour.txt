@@ -261,7 +261,7 @@ tier/unserialize_missing.php:2: warning[undefined.function]: function missing_fn
 front end: 0 error(s), 1 warning(s)
 == tier_unsupported_builtin
 rc=0
-tier/unsupported_builtin.php:2: warning[unsupported.builtin]: function request_parse_body is part of PHP but not implemented by Manticore
+tier/unsupported_builtin.php:2: warning[unsupported.builtin]: function finfo_buffer is part of PHP but not implemented by Manticore
 front end: 0 error(s), 1 warning(s)
 == tier_unsupported_mixed
 rc=65
