@@ -1,6 +1,5 @@
 <?php
 // LLVM: (int) of a local that holds an int or a float (+= floor()) answers the double bits.
-// issue: #857
 function strip(string $s): string { return trim($s); }
 function lines(?string $prev, int $width): int
 {
