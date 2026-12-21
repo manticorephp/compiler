@@ -681,7 +681,7 @@ final class InferTypes implements Pass
      *
      * @param array<string, bool> $seed
      */
-    private function inferPropagating(Module $module, string $reason, array $seed): void
+    private function inferPropagating(Module $module, string $reason, array $seed): int
     {
         $graph = $this->depGraph($module);
         /** @var FunctionDef[] $queue */
@@ -727,6 +727,22 @@ final class InferTypes implements Pass
             \Compile\Stats::bump('infer.rescan.' . $reason . '.functions', \count($queue));
             \Compile\Stats::line('    propagate ' . $reason . ' seed=' . (string)\count($seed) . ' visited=' . (string)\count($queue));
         }
+        return $moved;
+    }
+
+    /**
+     * A full run moved the facts of `$movedNames` after its own walk read them: re-infer those bodies and their
+     * neighbours with this instance's tables. Returns how many functions' types still moved — 0 means a closing
+     * full run would find nothing to do.
+     * @param array<string, bool> $movedNames
+     */
+    public function reinferAfterMoved(Module $module, array $movedNames): int
+    {
+        $seed = $movedNames;
+        foreach ($movedNames as $name => $unused) {
+            foreach ($this->depGraph($module)->neighbors((string)$name) as $nb => $alsoUnused) { $seed[$nb] = true; }
+        }
+        return $this->inferPropagating($module, 'moved_light', $seed);
     }
 
     /**
