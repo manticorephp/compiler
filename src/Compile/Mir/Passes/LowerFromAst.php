@@ -1439,15 +1439,11 @@ final class LowerFromAst implements Pass
         // ({@see EmitLlvmRuntime::reflectWants}) prunes a non-reflectable class's
         // trampoline before clang, and dead-strip drops the rest.
         $fullRefl = $this->includeReflection;
-        if ($fullRefl || $this->includeClassRegistry) {
-            // The constructor-less allocator hydration needs. Emitted even for a
-            // module with no classes — the prelude's
-            // newInstanceWithoutConstructor() calls it unconditionally, and an
-            // undefined symbol here does not fail the link, it silently stubs to
-            // `return 0`.
-            // (the class registry builds by constructor only: no allocator, no enum case tables)
+        if ($fullRefl || $this->pdoSrc !== '') {
+            // PDO and Reflection share the constructor-less allocator. PDO
+            // object fetches need it even when the program does not use Reflection.
             $allocProg = \Parser\Parser::parseSource(
-                "<?php\n" . ($fullRefl ? $this->reflAllocSrc() . $this->reflEnumMetaSrc() : ''));
+                "<?php\n" . $this->reflAllocSrc() . ($fullRefl ? $this->reflEnumMetaSrc() : ''));
             foreach ($allocProg->statements as $astmt) {
                 if ($astmt->kind !== 'Function') { continue; }
                 $this->declareFn($astmt->decl->name, $astmt->decl);
@@ -1455,6 +1451,8 @@ final class LowerFromAst implements Pass
                 $afn->isPrelude = true;
                 $module->addFunction($afn);
             }
+        }
+        if ($fullRefl || $this->includeClassRegistry) {
             \Compile\Mir\Passes\TrampolineSynth::$bindByName = $module->namedSpread;
             \Compile\Mir\Passes\TrampolineSynth::$ctorCall = $fullRefl;
             \Compile\Mir\Passes\TrampolineSynth::$byRefMethods = $fullRefl;
