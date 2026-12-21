@@ -2197,6 +2197,9 @@ trait LowerArrays
         while ($dr instanceof ArrayAccess_) {
             $dr = $dr->array;
         }
+        if ($dr !== $base && $dr instanceof \Compile\Mir\PropertyAccess_ && self::kind($dr->object->type) === 'o' && $this->bagProp($dr->object->type, $dr->property)) {
+            return $this->bagPropStoreChain($n, $dr);
+        }
         if ($dr instanceof \Compile\Mir\DynProp_ && self::kind($dr->object->type) === 'o' && $this->ct->has($dc = \ltrim((string)$dr->object->type->class, '\\'))
             && $this->ct->classes[$dc]->hasBag && $this->magicFn($dr->object->type, '', '__get') === '' && $this->magicFn($dr->object->type, '', '__set') === '') {
             return $this->bagDynStoreElement($n, $dr);

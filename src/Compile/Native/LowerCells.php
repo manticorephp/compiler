@@ -2824,6 +2824,20 @@ trait LowerCells
         if ($this->freshStr($dp->name) || self::kind($dp->name->type) !== 's') {
             $this->holdCellResult($this->boxPayload($name, MemoryAbi::CELL_TAG_PTR));
         }
+        return $this->bagTakeStoreChain($n, $o, $name);
+    }
+
+    /**
+     * `$o->p[$k][] = v` on a declared-nowhere (bag) property: the bag's cell taken out, the levels written into it, put back
+     * (a level below the property is a nested write, not {@see bagStoreElement}'s single one).
+     */
+    private function bagPropStoreChain(\Compile\Mir\StoreElement $n, \Compile\Mir\PropertyAccess_ $root): int
+    {
+        return $this->bagTakeStoreChain($n, $this->bagRecv($root->object, 'store'), $this->lit($root->property));
+    }
+
+    private function bagTakeStoreChain(\Compile\Mir\StoreElement $n, int $o, int $name): int
+    {
         $this->late[self::BAG_GET] = true;
         $this->late[self::BAG_SET] = true;
         $cur = $this->orNull($this->call(self::BAG_GET, [$o, $name], 'i'));
