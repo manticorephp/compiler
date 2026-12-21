@@ -763,10 +763,11 @@ final class __McMysqliConn
                 elseif ($c === 0x8E && $c1 >= 0xA1 && $c1 <= 0xDF) { $len = 2; }
                 elseif ($c === 0x8F && $c1 >= 0xA1 && $c1 <= 0xFE && $c2 >= 0xA1 && $c2 <= 0xFE) { $len = 3; }
             } else {
-                // gb18030: mysqlnd's mbcharlen answers 0 for a lone lead byte, so it is never backslashed
+                // gb18030: a lone lead byte is backslashed (php 8.6's mysqlnd; 8.5 left it alone)
                 $c2 = $i + 2 < $n ? \ord($s[$i + 2]) : -1;
                 $c3 = $i + 3 < $n ? \ord($s[$i + 3]) : -1;
-                if ($c >= 0x81 && $c <= 0xFE) {
+                $lead = $c >= 0x81 && $c <= 0xFE;
+                if ($lead) {
                     if (($c1 >= 0x40 && $c1 <= 0x7E) || ($c1 >= 0x80 && $c1 <= 0xFE)) { $len = 2; }
                     elseif ($c1 >= 0x30 && $c1 <= 0x39 && $c2 >= 0x81 && $c2 <= 0xFE && $c3 >= 0x30 && $c3 <= 0x39) { $len = 4; }
                 }
