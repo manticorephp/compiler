@@ -1084,3 +1084,21 @@ Tried and not kept:
 Found on the way, not fixed: in the full flow the native erasure + full run types
 `Symfony\Component\Config\Resource\SkippingResourceChecker::$skippedResourceTypes` (`= array_flip(class-string[])`)
 `vec[int]`; the light experiment typed it `assoc[string, int]`. A standalone repro is green on both backends.
+
+## Memory profile of a native build (Laravel, `-O 0 -j 4`, 2026-12-21)
+
+| what | size |
+|---|---|
+| parent peak RSS (`/usr/bin/time -l`; was 7.3 GB before `CallableFlow::reset()`) | 5.5 GB |
+| lowering workers, footprint (sum of the tree) | ~10.7 GB |
+| RSS sum of the tree during inline | 13–14.6 GB |
+
+- The parent's RSS − live-heap gap is ~1.4 GB of allocator fragmentation plus ~1.3 GB outside malloc.
+  `malloc_zone_pressure_relief` and `MANTICORE_PHASE_RECLAIM=1` change nothing.
+- MIR bodies are already dropped during lowering (`bodies dropped` frees ~0.14 GB). What stayed
+  alive was static state: `CallableFlow` held ~3 M MIR nodes until `reset()` ran before
+  `lowering done`.
+- `LirFunc::$skel` is a varint string (`Skel::pack` / `Skel::unpack`), not an int array: −0.6 GB live.
+- Tools: `NBE_MEM_TRACE=1` (labels, `NBE_MEM_TRACE_STOP=<label>`); `NBE_MEM_REACH=1` prints what is
+  reachable from the lowering results and from every static. Parent-only: worker footprints add on top.
+- Host load skews wall time and footprint (swap showed once); compare parent RSS from the memtrace.
