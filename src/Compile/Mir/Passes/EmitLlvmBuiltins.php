@@ -548,6 +548,7 @@ trait EmitLlvmBuiltins
         if ($name === 'array_first' && \count($args) === 1)     { return $this->biArrayEndpoint($args, false, false); }
         if ($name === 'array_last' && \count($args) === 1)      { return $this->biArrayEndpoint($args, true, false); }
         if ($name === 'array_is_list' && \count($args) === 1) { return $this->biArrayIsList($args); }
+        if ($name === '__mc_array_has_refs' && \count($args) === 1) { return $this->biArrayHasRefs($args); }
         if ($name === '__mc_array_reindex' && \count($args) === 1) { return $this->biArrayReindex($args); }
         if ($name === '__mc_list_range_into' && \count($args) === 5) { return $this->biListRangeInto($args); }
         if ($name === 'range' && InlineClosures::rangeIntShape($args)) { return $this->biRangeInt($args); }
@@ -3526,6 +3527,17 @@ trait EmitLlvmBuiltins
         // A fresh operand (`count($bag->all())` over an erased `array` return) dies here.
         if ($argFlavor !== '') { $out .= $this->rcReleaseReg($cv, $argFlavor); }
         return $this->finishI64($out, $r);
+    }
+
+    /** @param Node[] $args */
+    private function biArrayHasRefs(array $args): string
+    {
+        $out = $this->emitArrPtrArg($args[0]);
+        $has = $this->ssa->allocReg();
+        $out .= '  ' . $has . ' = call i1 @__mir_array_has_refs(ptr ' . $this->lastValue . ")\n";
+        $result = $this->ssa->allocReg();
+        $out .= '  ' . $result . ' = zext i1 ' . $has . " to i64\n";
+        return $this->finishI64($out, $result);
     }
 
     /**

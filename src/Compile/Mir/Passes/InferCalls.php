@@ -464,6 +464,7 @@ trait InferCalls
         // builtin {@see EmitLlvmBuiltins::biArrayEndpoint}). A cell result lets
         // the key variants carry the full int|string|null union.
         if ($n === 'array_is_list' && \count($args) === 1) { return Type::bool_(); }
+        if ($n === '__mc_array_has_refs' && \count($args) === 1) { return Type::bool_(); }
         if ($n === '__mc_array_reindex' && \count($args) === 1) { return Type::void(); }
         // List bulk-copy builtins (prelude/array_fns.php): in place on their first
         // argument.

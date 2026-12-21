@@ -158,6 +158,7 @@ final class UnifiedArrayRuntime
         $this->emitIntSeq();
         $this->emitSortWords();
         $this->emitSortAssoc();
+        $this->emitArrayHasRefs();
         $this->emitArrayReindexInplace();
         $this->emitElemUntagKind();
         $this->emitElemEnumOrdinal();
@@ -6069,6 +6070,38 @@ final class UnifiedArrayRuntime
         $reprCell = $stamp->or_($reprCleared, Value::int(Type::i64(), MemoryAbi::ARRAY_REPR_CELL));
         $stamp->store($stamp->select($hasRepr, $reprCell, $hinted), $fp);
         $stamp->retVoid();
+    }
+
+    private function emitArrayHasRefs(): void
+    {
+        $i64 = Type::i64();
+        $i1 = Type::i1();
+        $zero = Value::int($i64, 0);
+        $fn = $this->module->func('__mir_array_has_refs', $i1);
+        $arr = $fn->param(Type::ptr(), 'arr');
+        $entry = $fn->block('entry');
+        $hint = $fn->block('hint');
+        $scan = $fn->block('scan');
+        $head = $fn->block('head');
+        $body = $fn->block('body');
+        $next = $fn->block('next');
+        $yes = $fn->block('yes');
+        $no = $fn->block('no');
+        $entry->brIf($entry->icmp('eq', $arr, Value::null()), $no, $hint);
+        $flags = $hint->load($i64, $this->hdr($hint, $arr, MemoryAbi::ARRAY_FLAGS_OFFSET));
+        $hint->brIf($this->cellHintIr($hint, $flags), $scan, $no);
+        $len = $scan->call('__mir_array_live_len', $i64, [$arr]);
+        $scan->br($head);
+        $idx = $head->phi($i64);
+        $idx->addIncoming($zero, $scan);
+        $i = $idx->value();
+        $head->brIf($head->icmp('slt', $i, $len), $body, $no);
+        $word = $body->call('__mir_array_raw_value_at', $i64, [$arr, $i]);
+        $body->brIf($this->isRefCellIr($body, $word), $yes, $next);
+        $idx->addIncoming($next->add($i, Value::int($i64, 1)), $next);
+        $next->br($head);
+        $yes->ret(Value::int($i1, 1));
+        $no->ret(Value::int($i1, 0));
     }
 
     /**

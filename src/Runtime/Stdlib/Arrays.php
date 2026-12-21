@@ -311,6 +311,12 @@ function __mc_list_range_into(array &$out, array $a, int $from, int $to, bool $r
 function __mc_list_cat_into(array &$out, array $a): void {}
 
 /**
+ * Bootstrap twin of the codegen test for an array containing reference slots.
+ * @param mixed[] $arr
+ */
+function __mc_array_has_refs(array $arr): bool { return false; }
+
+/**
  * The bootstrap twin of the `__mc_array_reindex` codegen builtin (the sort
  * family's renumbering of a non-list array); a compiler that knows the
  * builtin never calls it.
