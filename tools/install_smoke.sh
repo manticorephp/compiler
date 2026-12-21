@@ -28,10 +28,12 @@ MC="${1:-$ROOT/bin/manticore}"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-mkdir -p "$WORK/opt/bin" "$WORK/opt/lib" "$WORK/sym"
-cp "$MC" "$WORK/opt/bin/manticore"
-cp -a "$ROOT/lib/." "$WORK/opt/lib/"
-ln -s "$WORK/opt/bin/manticore" "$WORK/sym/manticore"
+# Only the install prefix contains a space: the linker must get the stdlib path as one argument.
+PREFIX="$WORK/installed compiler"
+mkdir -p "$PREFIX/bin" "$PREFIX/lib" "$WORK/sym"
+cp "$MC" "$PREFIX/bin/manticore"
+cp -a "$ROOT/lib/." "$PREFIX/lib/"
+ln -s "$PREFIX/bin/manticore" "$WORK/sym/manticore"
 
 cat > "$WORK/hello.php" <<'PHP'
 <?php
@@ -60,11 +62,11 @@ check() {
 }
 
 # A bare name: $PATH is searched, and argv[0] has no directory in it at all.
-PATH="$WORK/opt/bin:$PATH" check "bare name on \$PATH" manticore
+PATH="$PREFIX/bin:$PATH" check "bare name on \$PATH" manticore
 # A symlink from a directory that holds no lib/ of its own.
 check "symlink from another dir" "$WORK/sym/manticore"
 # The dev-tree shape, which is the one that already worked.
-check "explicit path" "$WORK/opt/bin/manticore"
+check "explicit path" "$PREFIX/bin/manticore"
 
 # analyze / lsp need only the library stubs: an installed binary reads
 # lib/manticore.stubs.php, a bare copy (no lib/, no prelude) its embedded copy.
@@ -72,7 +74,7 @@ mkdir -p "$WORK/bare/bin" "$WORK/proj"
 cp "$MC" "$WORK/bare/bin/manticore"
 printf '<?php\nfunction f(): RuntimeException { return new RuntimeException(str_pad("a", 3)); }\n' > "$WORK/proj/a.php"
 printf '<?php\necho f()->getMessage(), "\\n";\n' > "$WORK/proj/b.php"
-for m in "$WORK/opt/bin/manticore" "$WORK/bare/bin/manticore"; do
+for m in "$PREFIX/bin/manticore" "$WORK/bare/bin/manticore"; do
     if out="$(env -u MANTICORE_PRELUDE -u MANTICORE_STUBS "$m" analyze --only undefined. "$WORK/proj" 2>&1)"; then
         echo "PASS analyze knows the library ($m)"
     else
@@ -95,7 +97,7 @@ lsp_check() { # what, binary
     if [ "$rc" = 0 ] && grep -q '"serverInfo"' "$WORK/lsp.out"; then echo "PASS lsp initialize/shutdown: $1"
     else echo "FAIL lsp initialize/shutdown: $1 (rc $rc)"; head -c 400 "$WORK/lsp.err"; fail=1; fi
 }
-lsp_check "installed layout, cwd /" "$WORK/opt/bin/manticore"
+lsp_check "installed layout, cwd /" "$PREFIX/bin/manticore"
 lsp_check "symlink" "$WORK/sym/manticore"
 lsp_check "bare copy (embedded stubs)" "$WORK/bare/bin/manticore"
 
@@ -116,7 +118,7 @@ if command -v nm > /dev/null 2>&1; then
 <?php
 Async\async(function () { echo strlen((string)file_get_contents(__FILE__)) > 0 ? "y\n" : "n\n"; });
 PHP
-    if "$WORK/opt/bin/manticore" compile "$WORK/pooled.php" -o "$WORK/pooled" > "$WORK/compile.log" 2>&1 \
+    if "$PREFIX/bin/manticore" compile "$WORK/pooled.php" -o "$WORK/pooled" > "$WORK/compile.log" 2>&1 \
         && nm "$WORK/pooled" > "$WORK/pooled.nm" 2>/dev/null \
         && grep -q 'mc_pool_worker' "$WORK/pooled.nm"; then
         echo "PASS async program links the offload pool"

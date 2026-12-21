@@ -215,7 +215,7 @@ final class CompileCommand extends Command
         if (\Manticore\CompileArgs::$linkStdlib) {
             $stdlibObj = \Manticore\find_stdlib_object();
             if ($stdlibObj !== "") {
-                $linkExtra = " " . $stdlibObj;
+                $linkExtra = " " . \escapeshellarg($stdlibObj);
             } else {
                 \Manticore\dprint("compile: program uses bundled stdlib but stdlib.o not found — link may fail");
             }
