@@ -3876,8 +3876,8 @@ final class InferTypes implements Pass
             if (!isset($bOut[$name])) { continue; }
             $bt = $bOut[$name];
             if ($at->kind === $bt->kind && ($at->kind !== Type::KIND_OBJ || $at->class === $bt->class)) { continue; }
-            $ea = self::armBinding($name, $pre, $aIn, $at);
-            $eb = self::armBinding($name, $pre, $bIn, $bt);
+            $ea = $this->armBinding($name, $pre, $aIn, $at);
+            $eb = $this->armBinding($name, $pre, $bIn, $bt);
             if (isset($pre[$name]) && $ea === $pre[$name] && $eb === $pre[$name]) {
                 // neither arm stored it, a guard only narrowed its reads: past the join it is what it entered as
                 $out[$name] = $pre[$name];
@@ -3890,11 +3890,16 @@ final class InferTypes implements Pass
 
     /** The type `$name` reaches an expression join with from one arm: its
      *  pre-arm type when the arm left the kind it entered with (only narrowed),
-     *  else what the arm bound.
+     *  else what the arm bound. An object of a class that is not the entry class or one of its subtypes is a
+     *  store, not a narrowing (`$ep = $infix` into a slot that entered as `Prefix`): it is what the arm bound.
      *  @param array<string, Type> $pre @param array<string, Type> $in */
-    private static function armBinding(string $name, array $pre, array $in, Type $out): Type
+    private function armBinding(string $name, array $pre, array $in, Type $out): Type
     {
-        if (isset($pre[$name]) && isset($in[$name]) && $in[$name]->kind === $out->kind) { return $pre[$name]; }
+        if (isset($pre[$name]) && isset($in[$name]) && $in[$name]->kind === $out->kind) {
+            $ic = $in[$name]->class ?? '';
+            $oc = $out->class ?? '';
+            if ($out->kind !== Type::KIND_OBJ || $ic === '' || $oc === '' || $ic === $oc || $this->classImplementsT($oc, $ic)) { return $pre[$name]; }
+        }
         return $out;
     }
 
