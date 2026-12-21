@@ -77,6 +77,12 @@ final class CallableFlow
         self::$seeds = [];
         self::$arrStrs = [];
         self::$fns = [];
+        self::$byName = [];
+        self::$methOf = [];
+        self::$fnsOf = [];
+        self::$named = [];
+        self::$seen = [];
+        self::$out = [];
     }
 
     /** Record node `$n` of user function `$fn` (the reachable walk visits each node once). */

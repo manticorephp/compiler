@@ -23,6 +23,67 @@ final class MemTrace
         return self::$state === 1;
     }
 
+    /**
+     * `NBE_MEM_REACH=1`: what is reachable from `$root` — objects by class, arrays and their elements, strings and their
+     * bytes (an object counted once; an array as often as it is reached). The answer to "which structure holds the live bytes".
+     */
+    public static function reach(string $label, mixed $root): void
+    {
+        if (!self::on() || \getenv('NBE_MEM_REACH') !== '1') {
+            return;
+        }
+        /** @var array<int, bool> $seen */
+        $seen = [];
+        /** @var array<string, int> $cls */
+        $cls = [];
+        /** @var array<string, int> $props */
+        $props = [];
+        $arrs = 0;
+        $elems = 0;
+        $strs = 0;
+        $sbytes = 0;
+        $stack = [$root];
+        while ($stack !== []) {
+            $v = \array_pop($stack);
+            if (\is_string($v)) {
+                $strs++;
+                $sbytes += \strlen($v);
+            } elseif (\is_array($v)) {
+                $arrs++;
+                foreach ($v as $e) {
+                    $elems++;
+                    if (\is_string($e) || \is_array($e) || \is_object($e)) {
+                        $stack[] = $e;
+                    }
+                }
+            } elseif (\is_object($v)) {
+                $id = \spl_object_id($v);
+                if (isset($seen[$id])) {
+                    continue;
+                }
+                $seen[$id] = true;
+                $c = \get_class($v);
+                $cls[$c] = ($cls[$c] ?? 0) + 1;
+                foreach (\get_object_vars($v) as $e) {
+                    $props[$c] = ($props[$c] ?? 0) + 1;
+                    if (\is_string($e) || \is_array($e) || \is_object($e)) {
+                        $stack[] = $e;
+                    }
+                }
+            }
+        }
+        \arsort($cls);
+        $top = '';
+        $i = 0;
+        foreach ($cls as $c => $n) {
+            if ($i++ >= 10) {
+                break;
+            }
+            $top .= ' ' . $c . '=' . (string)$n . '(' . (string)(($props[$c] ?? 0) / \max(1, $n)) . 'p)';
+        }
+        \fwrite(\STDERR, 'reach ' . $label . ' objs=' . (string)\count($seen) . ' arrays=' . (string)$arrs . ' elems=' . (string)$elems . ' strings=' . (string)$strs . '/' . (string)\intdiv($sbytes, 1048576) . 'MB top:' . $top . "\n");
+    }
+
     public static function mark(string $label, string $extra = ''): void
     {
         if (!self::on()) {
