@@ -1519,31 +1519,6 @@ function __mc_input(?string $set = null): string
     return $body;
 }
 
-/**
- * request_parse_body() — the body of a PUT / DELETE / PATCH / QUERY request as php parses a POST: $_POST and $_FILES.
- * A urlencoded body is parsed; multipart/form-data is not supported yet, and any other type is php's own
- * RequestParseBodyException (Symfony falls back to the superglobals on it).
- * @return array{0: array<string,mixed>, 1: array<string,mixed>}
- */
-function request_parse_body(?array $options = null): array
-{
-    $ct = (string)($_SERVER['CONTENT_TYPE'] ?? '');
-    if ($ct === '') {
-        throw new \RequestParseBodyException('Request does not provide a content type');
-    }
-    $sep = \strpos($ct, ';');
-    $type = \strtolower(\trim($sep === false ? $ct : \substr($ct, 0, $sep)));
-    if ($type === 'application/x-www-form-urlencoded') {
-        $post = [];
-        \parse_str(\file_get_contents('php://input'), $post);
-        return [$post, []];
-    }
-    if ($type === 'multipart/form-data') {
-        throw new \RequestParseBodyException('multipart/form-data is not supported by request_parse_body() yet');
-    }
-    throw new \RequestParseBodyException('Content-Type is not supported');
-}
-
 function fopen(string $filename, string $mode, bool $use_include_path = false, mixed $context = null)
 {
     $scheme = \__mc_scheme_of($filename);
