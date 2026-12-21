@@ -7151,6 +7151,32 @@ trait EmitLlvmBuiltins
      */
     private function biFormatRuntime(array $args, bool $toStdout): string
     {
+        if ($args[0]->kind === Node::KIND_SPREAD) {
+            // The format is the first unpacked value. Shift a fresh cell pack so
+            // the caller's array is untouched and each spread runs only once.
+            $out = $this->emitArgPack($args, true);
+            $pack = $this->lastValue;
+            $len = $this->ssa->allocReg();
+            $empty = $this->ssa->allocReg();
+            $drop = $this->ssa->allocReg();
+            $out .= '  ' . $len . ' = call i64 @__mir_array_live_len(ptr ' . $pack . ")\n";
+            $out .= '  ' . $empty . ' = icmp eq i64 ' . $len . ", 0\n";
+            $out .= '  ' . $drop . ' = select i1 ' . $empty . ', ptr ' . $pack . ", ptr null\n";
+            $out .= '  call void @__mir_array_release_cell(ptr ' . $drop . ")\n";
+            $fn = $toStdout ? 'printf' : 'sprintf';
+            $out .= $this->emitThrowIf($empty, 'ArgumentCountError', $fn . '() expects at least 1 argument, 0 given', $fn);
+
+            $cell = $this->ssa->allocReg();
+            $out .= '  ' . $cell . ' = call i64 @__mir_array_shift_cell(ptr ' . $pack . ")\n";
+            $out .= $this->coerceCellToStr($cell);
+            $out .= $this->rcReleaseReg($cell, 'cell');
+            $fmtI = $this->ssa->allocReg();
+            $arrI = $this->ssa->allocReg();
+            $out .= '  ' . $fmtI . ' = ptrtoint ptr ' . $this->lastValue . " to i64\n";
+            $out .= '  ' . $arrI . ' = ptrtoint ptr ' . $pack . " to i64\n";
+            $out = $this->formatCallAndFinish($out, $fmtI, $arrI, $toStdout, true);
+            return $out . $this->rcReleaseReg($fmtI, 'str');
+        }
         // Spread `...$arr`: the array IS the argument list — hand it over as-is.
         if (\count($args) === 2 && $args[1]->kind === Node::KIND_SPREAD) {
             $out = $this->emitNode($args[0]);
