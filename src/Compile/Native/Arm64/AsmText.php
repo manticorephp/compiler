@@ -168,9 +168,12 @@ final class AsmText
             case 'ldp':
                 return "\t" . $op . ' ' . $x(0) . ', ' . $x(1) . ', [' . self::xs($r[2]) . ', #' . $in->imm . ']';
             case 'adrp':
-                return "\tadrp " . $x(0) . ', ' . $this->sym($in->sym) . (Target::$linux ? '' : '@PAGE');
+                return "\tadrp " . $x(0) . ', ' . $this->sym($in->sym) . (Target::$linux ? '' : '@PAGE') . ($in->imm !== 0 ? '+' . $in->imm : '');
+            case 'ldrpo':
+            case 'strpo':
+                return "\t" . \substr($op, 0, 3) . ' ' . $x(0) . ', [' . self::xs($r[1]) . ', ' . (Target::$linux ? ':lo12:' . $this->sym($in->sym) : $this->sym($in->sym) . '@PAGEOFF') . ($in->imm !== 0 ? '+' . $in->imm : '') . ']';
             case 'addpo':
-                return "\tadd " . $x(0) . ', ' . $x(1) . ', ' . (Target::$linux ? ':lo12:' . $this->sym($in->sym) : $this->sym($in->sym) . '@PAGEOFF');
+                return "\tadd " . $x(0) . ', ' . $x(1) . ', ' . (Target::$linux ? ':lo12:' . $this->sym($in->sym) : $this->sym($in->sym) . '@PAGEOFF') . ($in->imm !== 0 ? '+' . $in->imm : '');
             case 'fadd':
             case 'fsub':
             case 'fmul':

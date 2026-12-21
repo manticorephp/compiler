@@ -1,0 +1,4 @@
+years=1
+seconds=2
+OutOfRangeException second
+RuntimeException first

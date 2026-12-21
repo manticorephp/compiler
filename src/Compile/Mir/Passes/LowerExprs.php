@@ -815,6 +815,12 @@ trait LowerExprs
             // ClassName below); here it folds to the lexical class, which is
             // correct when the method isn't reached through a subclass.
             if (\strtolower($saName) === 'class') {
+                if (\strtolower($saClass) === 'static' && $this->currentLowerFnHasThis && $this->lowerClosureDepth === 0
+                    && !isset($this->enumTable[$this->currentLowerClass]) && !($this->classTable[$this->currentLowerClass]->isStruct ?? true)) {
+                    // in an instance method `static` is the object's class: read off `$this`, the method needs no
+                    // per-descendant copy for it (Twig's Node::__toString had one per node class, 10 MB of copies)
+                    return new Call('get_class', [new LoadLocal('this', Type::unknown())], Type::string_());
+                }
                 return new StringConst($this->resolveStaticClass($saClass), Type::string_());
             }
             // EnumName::Case → ordinal int carrying the enum type. A non-case

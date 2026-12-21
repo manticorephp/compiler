@@ -2752,9 +2752,16 @@ class ReflectionFunction extends ReflectionFunctionAbstract
         return $t;
     }
 
-    public function getClosureCalledClass(): ?object
+    public function getClosureCalledClass(): ?ReflectionClass
     {
-        return null;
+        return $this->getClosureScopeClass();
+    }
+
+    /** ponytail: the class of the closure's bound `$this`; a static closure's scope (no `$this`) answers null until the capture table records it. */
+    public function getClosureScopeClass(): ?ReflectionClass
+    {
+        $t = $this->getClosureThis();
+        return $t === null ? null : new ReflectionClass($t);
     }
 
     public function isClosure(): bool

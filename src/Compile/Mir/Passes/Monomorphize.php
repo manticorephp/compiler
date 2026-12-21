@@ -658,6 +658,7 @@ final class Monomorphize implements Pass
             $np->monoDim = isset($isDim[$idx]) && !$spread;
             $np->docElemClaim = $p->docElemClaim && !isset($isDim[$idx]);
             $np->docClaim = $np->docElemClaim ? $p->docClaim : null;
+            $np->docClassClaim = $p->docClassClaim;
             $newParams[] = $np;
         }
         try {
@@ -1040,6 +1041,7 @@ final class Monomorphize implements Pass
             $np->monoDim = $p->monoDim;
             $np->docElemClaim = $p->docElemClaim;
             $np->docClaim = $p->docClaim;
+            $np->docClassClaim = $p->docClassClaim;
             $newParams[] = $np;
         }
         $clFn = new FunctionDef($newName, $newParams, $orig->returnType, $clBody, $orig->returnsByRef, $orig->isPrelude);

@@ -1,0 +1,10 @@
+string(9) "A:go:2,ss"
+int(2)
+C:go:ss
+string(5) "D:2ss"
+array(2) {
+  [0]=>
+  int(2)
+  [1]=>
+  string(2) "ss"
+}

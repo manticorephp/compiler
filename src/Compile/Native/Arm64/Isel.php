@@ -8,6 +8,7 @@ use Compile\Native\Alloc;
 use Compile\Native\LirFunc;
 use Compile\Native\LirOp;
 use Compile\Native\Lower;
+use Compile\Native\Reloc;
 use Compile\Native\Runtime;
 use Compile\Native\Target;
 
@@ -48,6 +49,8 @@ final class Isel
     private array $pairs = [];
     private int $lastLine = 0;
     private int $lastScope = 0;
+    /** @var array<int, LirOp> address vreg → its `adr`, when its one use is the address of an 8-byte `ld` / `st` at an aligned page offset: `adrp` + `ldr/str [x, sym@PAGEOFF]` there, no `add` ({@see foldAdr}) */
+    private array $adrFold = [];
 
     /** @return InstList */
     public function select(LirFunc $f, Alloc $ra): InstList
@@ -65,8 +68,10 @@ final class Isel
         }
         $this->label = $f->nextBlock;
         $this->trap = -1;
+        $this->x16k = [0, -1];
         $this->outArea = 0;
         $this->hasCall = false;
+        $this->adrFold = self::foldAdr($f);
         foreach ($f->blocks as $b) {
             foreach ($b->ops as $op) {
                 if ($op->isCall()) {
@@ -117,6 +122,53 @@ final class Isel
         $out = $this->out;
         $this->out = new InstList();
         $this->ra = new Alloc();
+        return $out;
+    }
+
+    /**
+     * The `adr`s whose one use is the address of a `ld` / `ldh` / `st` (not its stored value) at a combined offset the
+     * page-offset load/store reaches: 0..MAX_ADDEND, a multiple of 8 (every data symbol is 8-aligned, ObjectWriter::blob).
+     * @return array<int, LirOp>
+     */
+    private static function foldAdr(LirFunc $f): array
+    {
+        /** @var array<int, int> $uses */
+        $uses = [];
+        /** @var array<int, int> $defs */
+        $defs = [];
+        /** @var array<int, LirOp> $adr */
+        $adr = [];
+        /** @var array<int, LirOp> $mem */
+        $mem = [];
+        foreach ($f->blocks as $b) {
+            foreach ($b->ops as $op) {
+                foreach ($op->srcs as $v) {
+                    $uses[$v] = ($uses[$v] ?? 0) + 1;
+                }
+                if ($op->dst >= 0) {
+                    $defs[$op->dst] = ($defs[$op->dst] ?? 0) + 1;
+                    if ($op->op === 'adr') {
+                        $adr[$op->dst] = $op;
+                    }
+                }
+                if ($op->op === 'ld' || $op->op === 'ldh') {
+                    $mem[$op->srcs[0]] = $op;
+                } elseif ($op->op === 'st' && $op->srcs[0] !== $op->srcs[1]) {
+                    $mem[$op->srcs[1]] = $op;
+                }
+            }
+        }
+        /** @var array<int, LirOp> $out */
+        $out = [];
+        foreach ($mem as $v => $m) {
+            if (!isset($adr[$v]) || $uses[$v] !== 1 || $defs[$v] !== 1) {
+                continue;
+            }
+            $o = $adr[$v]->imm + $m->imm;
+            if ($o >= 0 && $o <= Reloc::MAX_ADDEND && ($o & 7) === 0) {
+                $out[$v] = $adr[$v];
+            }
+        }
         return $out;
     }
 
@@ -375,6 +427,9 @@ final class Isel
     /** @var list<bool> vreg → of class float ({@see LirFunc::$fpr}) */
     private array $fl = [];
 
+    /** @var array{int, int} [the constant x16 holds, the instruction count right after its spill store] */
+    private array $x16k = [0, -1];
+
     private function isF(int $v): bool
     {
         return $this->fl[$v] ?? false;
@@ -497,8 +552,19 @@ final class Isel
         $o = $op->op;
         if ($o === 'const') {
             $d = $this->dstReg($op->dst);
-            $this->movImm($d, $op->imm);
+            if ($d === 16 && $op->imm === 0) {
+                // a spilled zero: the store takes xzr
+                $this->writeBack($op->dst, 31);
+                return;
+            }
+            // a spilled constant right after the store of the same one (a run of slot initialisations): x16 still holds it
+            if ($d !== 16 || $this->x16k !== [$op->imm, $this->out->count()]) {
+                $this->movImm($d, $op->imm);
+            }
             $this->writeBack($op->dst, $d);
+            if ($d === 16) {
+                $this->x16k = [$op->imm, $this->out->count()];
+            }
             return;
         }
         if ($o === 'fconst') {
@@ -513,7 +579,9 @@ final class Isel
             return;
         }
         if ($o === 'mov') {
-            $this->setFrom($op->dst, $this->src($op->srcs[0], $this->isF($op->dst) ? 0 : 16));
+            // (a spilled source loads straight into an allocated destination)
+            $r = $this->ra->reg[$op->dst] ?? -1;
+            $this->setFrom($op->dst, $this->src($op->srcs[0], $r >= 0 ? $r : ($this->isF($op->dst) ? 0 : 16)));
             return;
         }
         if ($o === 'add' || $o === 'sub' || $o === 'mul' || $o === 'and' || $o === 'orr' || $o === 'eor'
@@ -559,6 +627,21 @@ final class Isel
             $d = $this->dstReg($op->dst);
             $this->addImm($o, $d, $a, $op->imm);
             $this->writeBack($op->dst, $d);
+            return;
+        }
+        if (($o === 'ld' || $o === 'ldh') && isset($this->adrFold[$op->srcs[0]])) {
+            $a = $this->adrFold[$op->srcs[0]];
+            $d = $this->dstReg($op->dst);
+            $this->i('adrp', [$d], $a->imm + $op->imm, $a->sym);
+            $this->i('ldrpo', [$d, $d], $a->imm + $op->imm, $a->sym);
+            $this->writeBack($op->dst, $d);
+            return;
+        }
+        if ($o === 'st' && isset($this->adrFold[$op->srcs[1]])) {
+            $a = $this->adrFold[$op->srcs[1]];
+            $t = $this->src($op->srcs[0], 16);
+            $this->i('adrp', [17], $a->imm + $op->imm, $a->sym);
+            $this->i('strpo', [$t, 17], $a->imm + $op->imm, $a->sym);
             return;
         }
         if ($o === 'ld' || $o === 'ldh') {
@@ -621,10 +704,15 @@ final class Isel
             return;
         }
         if ($o === 'adr') {
+            if (isset($this->adrFold[$op->dst])) {
+                return;
+            }
             $d = $this->dstReg($op->dst);
-            $this->i('adrp', [$d], 0, $op->sym);
-            $this->i('addpo', [$d, $d], 0, $op->sym);
-            if ($op->imm !== 0) {
+            // a small offset rides in the relocations' addend (a string literal's bytes past its header: one `add` less)
+            $fold = $op->imm >= 0 && $op->imm <= Reloc::MAX_ADDEND ? $op->imm : 0;
+            $this->i('adrp', [$d], $fold, $op->sym);
+            $this->i('addpo', [$d, $d], $fold, $op->sym);
+            if ($op->imm !== $fold) {
                 $this->addImm('addi', $d, $d, $op->imm);
             }
             $this->writeBack($op->dst, $d);
@@ -802,6 +890,13 @@ final class Isel
             return;
         }
         if ($o === 'chkexc') {
+            if ($op->t1 === $op->t2) {
+                // both edges to one block (a call that only links Throwables, EhVerify's join): a plain branch
+                if ($op->t1 !== $next) {
+                    $this->i('b', [], 0, self::l($op->t1));
+                }
+                return;
+            }
             if ($op->t1 === $next) {
                 $this->i('cbz', [self::XEXC], 0, self::l($op->t2));
                 return;

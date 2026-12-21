@@ -120,7 +120,7 @@ trait LowerFns
             $outType = $this->docTagType($decl->docComment, '@param-out', $p->name);
             $effHint = $this->observedCallableParam($p) ? 'mixed' : $this->effectiveHint(
                 $p->typeHint,
-                $outType ?? $this->docTagType($decl->docComment, '@param', $p->name),
+                $outType ?? $this->paramDocType($decl->docComment, $p),
             );
             $pt = $isVariadic
                 ? $this->variadicPackType($p)
@@ -141,6 +141,7 @@ trait LowerFns
             $fp->docList = !$isVariadic && $this->isElemOnlyArrayDoc($effHint);
             $fp->docElemClaim = !$isVariadic && $this->isDocElemClaim($p->typeHint, $effHint, $pt);
             $fp->docClaim = $fp->docElemClaim ? $pt : null;
+            $fp->docClassClaim = $this->isDocClassClaim($p->typeHint, $pt, $fp->byRef, $isVariadic);
             $fp->refOut = $outType !== null || isset($refOutNames[$p->name])
                 || $this->paramHasRefOutAttr($p);
             $fp->cellArg = isset($cellArgNames[$p->name]) || $this->paramHasCellArgAttr($p);
@@ -313,7 +314,7 @@ trait LowerFns
                 ? $this->variadicPackType($p)
                 : $this->lowerTypeHint($this->effectiveHint(
                     $p->typeHint,
-                    $outType ?? $this->docTagType($decl->docComment, '@param', $p->name),
+                    $outType ?? $this->paramDocType($decl->docComment, $p),
                 ));
             $fnp = new Param(
                 name: $p->name,
@@ -651,6 +652,19 @@ trait LowerFns
         // ->call inject the bound object there (see emit). Prepended first, so
         // it is always struct slot 1.
         $this->module->closureHasThis[$fnName] = ($capNames[0] ?? '') === 'this';
+        $this->lastClosureShape = [$id, $capNames];
+        return $this->closureValue($id, $capNames, $capByRef);
+    }
+
+    /**
+     * The `Closure_` value of closure `$id`: its captures read in the scope being lowered.
+     * @param string[]           $capNames
+     * @param array<string,bool> $capByRef
+     */
+    private function closureValue(int $id, array $capNames, array $capByRef): Closure_
+    {
+        $fnName = '__closure_' . (string)$id;
+        $thisType = $this->currentLowerClass !== '' ? Type::obj($this->currentLowerClass) : Type::unknown();
         $captures = [];
         $captureByRef = [];
         foreach ($capNames as $cn) {

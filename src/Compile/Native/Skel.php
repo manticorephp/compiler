@@ -42,7 +42,7 @@ final class Skel
             for ($i = 0; $i < $n; $i++) {
                 $o = $ops[$i];
                 $term = $o->isTerminator();
-                if ($full && $o->op !== 'param' && !$term) {
+                if ($full && $o->op !== 'param' && !$term && !$o->isTraceBook()) {
                     $w++;
                 }
                 if (!$full || $term || $o->isCall() || $o->op === 'adr' || $o->op === 'setexc' || $o->op === 'takeexc'
@@ -56,8 +56,46 @@ final class Skel
                 $s[$at - 1] |= $w << 32;
             }
         }
-        $f->skel = $s;
+        $f->skel = self::pack($s);
         $f->blocks = [];
+    }
+
+    /**
+     * A skeleton list as varints (zigzagged: a shared op `-1 - k` is odd, a packed word even), one string per function instead of an int per word
+     * @param int[] $s
+     */
+    public static function pack(array $s): string
+    {
+        $out = '';
+        foreach ($s as $v) {
+            $out .= PartCache::uv($v >= 0 ? $v << 1 : ((-1 - $v) << 1) | 1);
+        }
+        return $out;
+    }
+
+    /**
+     * {@see pack}'s list; `$remap` (when given) maps a worker's shared-op index onto this process's
+     * @param ?list<int> $remap
+     * @return list<int>
+     */
+    public static function unpack(string $s, ?array $remap = null): array
+    {
+        $len = \strlen($s);
+        /** @var list<int> $sk */
+        $sk = [];
+        $p = 0;
+        while ($p < $len) {
+            $v = 0;
+            $sh = 0;
+            do {
+                $c = \ord($s[$p++]);
+                $v |= ($c & 0x7F) << $sh;
+                $sh += 7;
+            } while ($c >= 0x80);
+            $k = ($v >> 1) & 0x7FFFFFFFFFFFFFFF;
+            $sk[] = ($v & 1) === 0 ? $k : -1 - ($remap === null ? $k : $remap[$k]);
+        }
+        return $sk;
     }
 
     /** `$o` as the skeleton keeps it, packed ({@see park}) */
@@ -110,11 +148,7 @@ final class Skel
         $fields = [\implode("\x1e", \array_slice(self::$keys, self::$sent))];
         self::$sent = $n;
         foreach ($fns as $f) {
-            $out = '';
-            foreach ($f->skel ?? [] as $v) {
-                $out .= PartCache::uv($v >= 0 ? $v << 1 : ((-1 - $v) << 1) | 1);
-            }
-            $fields[] = $out;
+            $fields[] = $f->skel ?? '';
         }
         return Wire::pack($fields);
     }
@@ -122,7 +156,7 @@ final class Skel
     /**
      * {@see wire}'s message back: each function's skeleton with the worker's shared-op indices mapped onto this
      * process's (worker `$w`'s index → index here, extended by the message's new keys).
-     * @return list<list<int>>
+     * @return list<string>
      */
     public static function unwire(string $msg, int $w): array
     {
@@ -133,26 +167,11 @@ final class Skel
                 $remap[] = self::$index[$k] ?? self::intern($k);
             }
         }
-        /** @var list<list<int>> $out */
+        /** @var list<string> $out */
         $out = [];
         $nf = \count($fields);
         for ($i = 1; $i < $nf; $i++) {
-            $s = $fields[$i];
-            $len = \strlen($s);
-            /** @var list<int> $sk */
-            $sk = [];
-            $p = 0;
-            while ($p < $len) {
-                $v = 0;
-                $sh = 0;
-                do {
-                    $c = \ord($s[$p++]);
-                    $v |= ($c & 0x7F) << $sh;
-                    $sh += 7;
-                } while ($c >= 0x80);
-                $sk[] = ($v & 1) === 0 ? ($v >> 1) & 0x7FFFFFFFFFFFFFFF : -1 - $remap[($v >> 1) & 0x7FFFFFFFFFFFFFFF];
-            }
-            $out[] = $sk;
+            $out[] = self::pack(self::unpack($fields[$i], $remap));
         }
         self::$remaps[$w] = $remap;
         return $out;
@@ -174,7 +193,7 @@ final class Skel
             }
             return $f->blocks;
         }
-        $s = $f->skel;
+        $s = self::unpack($f->skel);
         $len = \count($s);
         /** @var list<LirBlock> $out */
         $out = [];
@@ -204,7 +223,7 @@ final class Skel
         if ($f->skel === null) {
             throw new \LogicException('native: skeleton of `' . $f->symbol . '` read after its release');
         }
-        $s = $f->skel;
+        $s = self::unpack($f->skel);
         $len = \count($s);
         $w = 0;
         for ($p = 0; $p < $len; $p += 2 + $s[$p + 1]) {
@@ -222,7 +241,7 @@ final class Skel
     /** Blocks of a parked body (statistics) */
     public static function blockCount(LirFunc $f): int
     {
-        $s = $f->skel ?? [];
+        $s = self::unpack($f->skel ?? '');
         $len = \count($s);
         $n = 0;
         for ($p = 0; $p < $len; $p += 2 + $s[$p + 1]) {
@@ -248,7 +267,7 @@ final class Skel
             }
             return $out;
         }
-        $s = $f->skel;
+        $s = self::unpack($f->skel);
         $len = \count($s);
         $p = 0;
         while ($p < $len) {
@@ -271,10 +290,10 @@ final class Skel
      */
     public static function strip(LirFunc $f, array $leaves): void
     {
-        $s = $f->skel;
-        if ($s === null) {
+        if ($f->skel === null) {
             throw new \LogicException('native: skeleton of `' . $f->symbol . '` read after its release');
         }
+        $s = self::unpack($f->skel);
         $len = \count($s);
         $nb = $f->nextBlock;
         /** @var list<int> $at block id → its header's index in the list, -1 none */
@@ -303,7 +322,7 @@ final class Skel
             $p += 2 + $n;
         }
         if ($first < 0) {
-            $f->skel = $s;
+            $f->skel = self::pack($s);
             return;
         }
         /** @var list<int> $live (ints, not bools: see {@see exits}) */
@@ -339,7 +358,7 @@ final class Skel
             }
         }
         if ($reached === $blocks) {
-            $f->skel = $s;
+            $f->skel = self::pack($s);
             return;
         }
         /** @var list<int> $kept */
@@ -354,7 +373,7 @@ final class Skel
             }
             $p += 2 + $n;
         }
-        $f->skel = $kept;
+        $f->skel = self::pack($kept);
     }
 
     /** Every skeleton is read: release them and the shared ops (a parked body is next read whole, from its text). @param LirFunc[] $fns */

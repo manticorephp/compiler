@@ -543,6 +543,20 @@ class DateTime implements DateTimeInterface
         return $this;
     }
 
+    public function getMicrosecond(): int
+    {
+        return $this->us;
+    }
+
+    public function setMicrosecond(int $microsecond): DateTime
+    {
+        if ($microsecond < 0 || $microsecond > 999999) {
+            throw new DateRangeError('DateTime::setMicrosecond(): Argument #1 ($microsecond) must be between 0 and 999999, ' . $microsecond . ' given');
+        }
+        $this->us = $microsecond;
+        return $this;
+    }
+
     public function getOffset(): int
     {
         if ($this->ztype === 3) {
@@ -772,6 +786,21 @@ class DateTimeImmutable implements DateTimeInterface
     {
         $c = clone $this;
         $c->__mcSet($timestamp, 0);
+        return $c;
+    }
+
+    public function getMicrosecond(): int
+    {
+        return $this->us;
+    }
+
+    public function setMicrosecond(int $microsecond): DateTimeImmutable
+    {
+        if ($microsecond < 0 || $microsecond > 999999) {
+            throw new DateRangeError('DateTimeImmutable::setMicrosecond(): Argument #1 ($microsecond) must be between 0 and 999999, ' . $microsecond . ' given');
+        }
+        $c = clone $this;
+        $c->__mcSet($this->ts, $microsecond);
         return $c;
     }
 

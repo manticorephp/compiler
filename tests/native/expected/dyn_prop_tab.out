@@ -1,0 +1,129 @@
+== read
+kid->pub: g 'p' | probe 'p' | base 'p' | kid 'p'
+kid->prot: g Error: Cannot access protected property Kid::$prot | probe Error: Cannot access protected property Kid::$prot | base 'pr' | kid 'pr'
+kid->priv: g Error: Cannot access private property Kid::$priv | probe Error: Cannot access private property Kid::$priv | base 'base-priv' | kid 'kid-priv'
+kid->typed: g Error: Typed property Base::$typed must not be accessed before initialization | probe Error: Typed property Base::$typed must not be accessed before initialization | base Error: Typed property Base::$typed must not be accessed before initialization | kid Error: Typed property Base::$typed must not be accessed before initialization
+kid->nint: g NULL | probe NULL | base NULL | kid NULL
+kid->fl: g 1.5 | probe 1.5 | base 1.5 | kid 1.5
+kid->flag: g true | probe true | base true | kid true
+kid->ns: g NULL | probe NULL | base NULL | kid NULL
+kid->s: g 'str' | probe 'str' | base 'str' | kid 'str'
+kid->arr: g array (
+  0 => 1,
+  1 => 2,
+) | probe array (
+  0 => 1,
+  1 => 2,
+) | base array (
+  0 => 1,
+  1 => 2,
+) | kid array (
+  0 => 1,
+  1 => 2,
+)
+kid->peer: g NULL | probe NULL | base NULL | kid NULL
+kid->ro: g 5 | probe 5 | base 5 | kid 5
+kid->own: g 'own' | probe 'own' | base 'own' | kid 'own'
+base->pub: g 'p' | probe 'p' | base 'p' | kid 'p'
+base->prot: g Error: Cannot access protected property Base::$prot | probe Error: Cannot access protected property Base::$prot | base 'pr' | kid 'pr'
+base->priv: g Error: Cannot access private property Base::$priv | probe Error: Cannot access private property Base::$priv | base 'base-priv' | kid Error: Cannot access private property Base::$priv
+base->typed: g Error: Typed property Base::$typed must not be accessed before initialization | probe Error: Typed property Base::$typed must not be accessed before initialization | base Error: Typed property Base::$typed must not be accessed before initialization | kid Error: Typed property Base::$typed must not be accessed before initialization
+base->nint: g NULL | probe NULL | base NULL | kid NULL
+base->fl: g 1.5 | probe 1.5 | base 1.5 | kid 1.5
+base->flag: g true | probe true | base true | kid true
+base->ns: g NULL | probe NULL | base NULL | kid NULL
+base->s: g 'str' | probe 'str' | base 'str' | kid 'str'
+base->arr: g array (
+  0 => 1,
+  1 => 2,
+) | probe array (
+  0 => 1,
+  1 => 2,
+) | base array (
+  0 => 1,
+  1 => 2,
+) | kid array (
+  0 => 1,
+  1 => 2,
+)
+base->peer: g NULL | probe NULL | base NULL | kid NULL
+base->ro: g 5 | probe 5 | base 5 | kid 5
+fresh->pub: g 'p' | probe 'p' | base 'p' | kid 'p'
+fresh->prot: g Error: Cannot access protected property Fresh::$prot | probe Error: Cannot access protected property Fresh::$prot | base 'pr' | kid 'pr'
+fresh->typed: g Error: Typed property Base::$typed must not be accessed before initialization | probe Error: Typed property Base::$typed must not be accessed before initialization | base Error: Typed property Base::$typed must not be accessed before initialization | kid Error: Typed property Base::$typed must not be accessed before initialization
+fresh->nint: g NULL | probe NULL | base NULL | kid NULL
+fresh->fl: g 1.5 | probe 1.5 | base 1.5 | kid 1.5
+fresh->flag: g true | probe true | base true | kid true
+fresh->ns: g NULL | probe NULL | base NULL | kid NULL
+fresh->s: g 'str' | probe 'str' | base 'str' | kid 'str'
+fresh->arr: g array (
+  0 => 1,
+  1 => 2,
+) | probe array (
+  0 => 1,
+  1 => 2,
+) | base array (
+  0 => 1,
+  1 => 2,
+) | kid array (
+  0 => 1,
+  1 => 2,
+)
+fresh->peer: g NULL | probe NULL | base NULL | kid NULL
+fresh->ro: g Error: Typed property Base::$ro must not be accessed before initialization | probe Error: Typed property Base::$ro must not be accessed before initialization | base Error: Typed property Base::$ro must not be accessed before initialization | kid Error: Typed property Base::$ro must not be accessed before initialization
+magic->hidden: g 'get:hidden' | probe 'get:hidden' | base 'get:hidden' | kid 'get:hidden'
+magic->vis: g 'v' | probe 'v' | base 'v' | kid 'v'
+magic->m: g 'get:m' | probe 'get:m' | base 'get:m' | kid 'get:m'
+magic->nope: g 'get:nope' | probe 'get:nope' | base 'get:nope' | kid 'get:nope'
+dyn->a: g 1 | probe 1 | base 1 | kid 1
+std->x: g 'sx' | probe 'sx' | base 'sx' | kid 'sx'
+== isset / ??
+kid: pub=YYYY prot=NNYY priv=NNYY typed=NNNN nint=NNNN fl=YYYY flag=YYYY ns=NNNN s=YYYY arr=YYYY peer=NNNN ro=YYYY own=YYYY hidden=NNNN vis=NNNN m=NNNN a=NNNN x=NNNN nope=NNNN
+  typed ?? 'dflt' 'dflt'
+  ns ?? 'dflt' 'dflt'
+  prot ?? 'dflt' 'pr'
+  nope ?? 'dflt' 'dflt'
+  m ?? 'dflt' 'dflt'
+  hidden ?? 'dflt' 'dflt'
+base: pub=YYYY prot=NNYY priv=NNYN typed=NNNN nint=NNNN fl=YYYY flag=YYYY ns=NNNN s=YYYY arr=YYYY peer=NNNN ro=YYYY own=NNNN hidden=NNNN vis=NNNN m=NNNN a=NNNN x=NNNN nope=NNNN
+  typed ?? 'dflt' 'dflt'
+  ns ?? 'dflt' 'dflt'
+  prot ?? 'dflt' 'pr'
+  nope ?? 'dflt' 'dflt'
+  m ?? 'dflt' 'dflt'
+  hidden ?? 'dflt' 'dflt'
+fresh: pub=YYYY prot=NNYY priv=NNYN typed=NNNN nint=NNNN fl=YYYY flag=YYYY ns=NNNN s=YYYY arr=YYYY peer=NNNN ro=NNNN own=NNNN hidden=NNNN vis=NNNN m=NNNN a=NNNN x=NNNN nope=NNNN
+  typed ?? 'dflt' 'dflt'
+  ns ?? 'dflt' 'dflt'
+  prot ?? 'dflt' 'pr'
+  nope ?? 'dflt' 'dflt'
+  m ?? 'dflt' 'dflt'
+  hidden ?? 'dflt' 'dflt'
+magic: pub=NNNN prot=NNNN priv=NNNN typed=NNNN nint=NNNN fl=NNNN flag=NNNN ns=NNNN s=NNNN arr=NNNN peer=NNNN ro=NNNN own=NNNN hidden=YYYY vis=YYYY m=YYYY a=NNNN x=NNNN nope=NNNN
+  typed ?? 'dflt' 'dflt'
+  ns ?? 'dflt' 'dflt'
+  prot ?? 'dflt' 'dflt'
+  nope ?? 'dflt' 'dflt'
+  m ?? 'get:m' 'get:m'
+  hidden ?? 'get:hidden' 'get:hidden'
+dyn: pub=NNNN prot=NNNN priv=NNNN typed=NNNN nint=NNNN fl=NNNN flag=NNNN ns=NNNN s=NNNN arr=NNNN peer=NNNN ro=NNNN own=NNNN hidden=NNNN vis=NNNN m=NNNN a=YYYY x=NNNN nope=NNNN
+  typed ?? 'dflt' 'dflt'
+  ns ?? 'dflt' 'dflt'
+  prot ?? 'dflt' 'dflt'
+  nope ?? 'dflt' 'dflt'
+  m ?? 'dflt' 'dflt'
+  hidden ?? 'dflt' 'dflt'
+std: pub=NNNN prot=NNNN priv=NNNN typed=NNNN nint=NNNN fl=NNNN flag=NNNN ns=NNNN s=NNNN arr=NNNN peer=NNNN ro=NNNN own=NNNN hidden=NNNN vis=NNNN m=NNNN a=NNNN x=YYYY nope=NNNN
+  typed ?? 'dflt' 'dflt'
+  ns ?? 'dflt' 'dflt'
+  prot ?? 'dflt' 'dflt'
+  nope ?? 'dflt' 'dflt'
+  m ?? 'dflt' 'dflt'
+  hidden ?? 'dflt' 'dflt'
+== references
+'by-ref' 'by-ref'
+ok via-name
+7 Y
+== non-objects
+N 'dflt'
+Error: Attempt to assign property "x" on null

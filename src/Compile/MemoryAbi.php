@@ -320,6 +320,79 @@ final class MemoryAbi
      */
     public const THUNK_REF_ARGC = 1 << 41;
 
+    /**
+     * Native method-name table (docs/design/native/name-tables.md): `nrt_mtab` `{cid, class record}*` sorted by class id,
+     * a class record `[n, {name hash, row}*n]` sorted by hash, a row of these word offsets (MASK: the receiver mask, 0 for a static method). Visibility 0 public,
+     * 1 protected, 2 private; the related ids `[n, id*]` (sorted) of a protected row are its declaring class's ancestors
+     * and descendants.
+     */
+    public const MTAB_ROW_NAME = 0;
+    public const MTAB_ROW_THUNK = 8;
+    public const MTAB_ROW_MASK = 16;
+    public const MTAB_ROW_VIS = 24;
+    public const MTAB_ROW_DECL = 32;
+    public const MTAB_ROW_REL = 40;
+    /** the declaring class's display name (an Error's text) */
+    public const MTAB_ROW_DNAME = 48;
+    public const MTAB_ROW_SIZE = 56;
+    /**
+     * A cell method-call helper's inline cache: {@see MTAB_IC_SLOTS} direct-mapped entries `(key, thunk, receiver mask, method
+     * name)`. The key: the class id, plus the calling scope's class id + 1 shifted by {@see MTAB_IC_KEY_SHIFT}; its slot: the
+     * two halves xor-ed, modulo the slots.
+     */
+    public const MTAB_IC_ENTRY = 32;
+    public const MTAB_IC_ENTRY_SHIFT = 5;
+    public const MTAB_IC_SLOTS = 8;
+    public const MTAB_IC_THUNK = 8;
+    public const MTAB_IC_MASK = 16;
+    public const MTAB_IC_NAME = 24;
+    public const MTAB_IC_KEY_SHIFT = 32;
+    /**
+     * The fewest live classes answering a method name for its cell calls to go through the method-name table; fewer keep the
+     * class switch (a direct call per arm: no boxed arguments through a thunk). `NBE_MTAB_MIN` overrides it.
+     */
+    public const MTAB_MIN_CLASSES = 9;
+    /** The scope word of a site that sees every member (prelude code, a bound closure). */
+    public const MTAB_SCOPE_ANY = -1;
+
+    /**
+     * Native property-name table (docs/design/native/name-tables.md, stage 2): `nrt_ptab` `{cid, class record}*` sorted by
+     * class id, a class record `[flags, n, {name hash, row}*n]` sorted by the display name's hash, a row of these word
+     * offsets. The store words (CODE .. AUX) are the unserialize row's (unser-store-table.md); READ is the read code
+     * (the same codes, 0 = code) with {@see PTAB_READ_INIT} when a read tests the init bit; VIS is 0 public, 1 protected,
+     * 2 private, plus {@see PTAB_VIS_UNDECL} (a private slot declared above the class: hidden, the name is undeclared)
+     * and {@see PTAB_VIS_RO} (readonly); REL the protected row's related ids `[n, id*]` (as MTAB_ROW_REL); SHADOW the row of
+     * the same name an ancestor declares private (`ClassDef::shadowSlot`), 0 none.
+     */
+    public const PTAB_ROW_NAME = 0;
+    public const PTAB_ROW_CODE = 8;
+    public const PTAB_ROW_OFF = 16;
+    public const PTAB_ROW_INIT = 24;
+    public const PTAB_ROW_MASK = 32;
+    public const PTAB_ROW_SFX = 40;
+    public const PTAB_ROW_AUX = 48;
+    public const PTAB_ROW_READ = 56;
+    public const PTAB_ROW_VIS = 64;
+    public const PTAB_ROW_DECL = 72;
+    public const PTAB_ROW_REL = 80;
+    public const PTAB_ROW_DNAME = 88;
+    public const PTAB_ROW_SHADOW = 96;
+    public const PTAB_ROW_SIZE = 104;
+    public const PTAB_READ_INIT = 0x100;
+    /** the slot of a lazy-ghost holder class (`ClassTable::$lazyHolders`): a clear init bit runs the initializer first */
+    public const PTAB_READ_LAZY = 0x200;
+    public const PTAB_VIS_UNDECL = 4;
+    public const PTAB_VIS_RO = 8;
+    /** Class record flags: a bag, a readonly class chain, and the magic methods it has. */
+    public const PTAB_CLS_BAG = 2;
+    public const PTAB_CLS_RO = 4;
+    public const PTAB_CLS_GET = 8;
+    public const PTAB_CLS_ISSET = 16;
+    public const PTAB_CLS_SET = 32;
+    public const PTAB_CLS_UNSET = 64;
+    /** The fewest armable classes for a dynamic-name helper to read through the table; `NBE_PTAB_MIN` overrides it. */
+    public const PTAB_MIN_CLASSES = 1;
+
     /** `(7 << 48) | 0xFFF0000000000000` — the header of an ARRAY cell, what a
      *  `mixed` slot holds when it holds an array. Same formula as the REF one. */
     public const CELL_ARRAY_TAG_BITS = -2533274790395904;

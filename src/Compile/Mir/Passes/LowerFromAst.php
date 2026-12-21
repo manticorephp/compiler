@@ -223,6 +223,9 @@ final class LowerFromAst implements Pass
      *  can be rebound at run time, so no member-access check is made inside one. */
     private int $lowerClosureDepth = 0;
 
+    /** The innermost closure being lowered is `static`: no `$this` can ever be bound to it. */
+    private bool $lowerInStaticClosure = false;
+
     /** The statement being lowered belongs to the built-in prelude. */
     private bool $lowerInPrelude = false;
 
@@ -276,6 +279,17 @@ final class LowerFromAst implements Pass
 
     /** Set true while lowering a method body when `static::`/`new static` is seen. */
     private bool $sawStaticUse = false;
+    /** Lowering a per-descendant late-static-binding copy ({@see emitLsbSpecializations}) */
+    private bool $inLsbCopy = false;
+    /** The body being lowered read the late-static scope (`static`, a forwarding call, `$this->m(...)`): set, never cleared, per closure */
+    private bool $readStaticScope = false;
+    /** @var array{0: int, 1: string[]} id and captures of the closure {@see finishClosure} built last */
+    private array $lastClosureShape = [0, []];
+    /**
+     * @var array<string, array{0: int, 1: string[]}> "AST node|lexical class" → a closure of an LSB method whose body
+     * does not depend on the late-static scope and captures at most `$this`: every LSB copy of the method shares it
+     */
+    private array $lsbFreeClosures = [];
 
     /**
      * Straight-line callable const-propagation: a local assigned a callable
@@ -3404,6 +3418,7 @@ final class LowerFromAst implements Pass
         $this->currentLowerClass = $lexicalClass !== '' ? $lexicalClass : $decl->name;
         $this->currentStaticClass = $staticClass;
         $this->currentLowerFn = $m->name;
+        $mrh = $this->methodDeclReturnType($m);
         $prevFnSym = $this->currentFnSym;
         $this->currentFnSym = $fnName;
         // Which class a lowered method body belongs to. `$this` is untyped until
@@ -3414,7 +3429,7 @@ final class LowerFromAst implements Pass
         // starts with `Box__`).
         $this->methodOwner[$fnName] = $decl->name;
         $this->constCallables = [];
-        $this->setCurrentLowerParams($m->params, $m->returnType, (bool)($m->returnsByRef ?? false));
+        $this->setCurrentLowerParams($m->params, $mrh, (bool)($m->returnsByRef ?? false));
         $this->scanStableCallables($m->body->statements);
         $prevGuardLocals = $this->guardLocals;
         $this->noteGuardHelper('m:' . \strtolower(\ltrim($decl->name, '\\')) . '::' . \strtolower($m->name), $m->name, $m->body);
@@ -3459,7 +3474,7 @@ final class LowerFromAst implements Pass
             $outType = $this->docTagType($m->docComment, '@param-out', $p->name);
             $effHint = $this->observedCallableParam($p) ? 'mixed' : $this->effectiveHint(
                 $p->typeHint,
-                $outType ?? $this->docTagType($m->docComment, '@param', $p->name) ?? \Analyze\DocType::promotedVar($p),
+                $outType ?? $this->paramDocType($m->docComment, $p) ?? \Analyze\DocType::promotedVar($p),
             );
             $pt = $isVar
                 ? $this->variadicPackType($p)
@@ -3482,6 +3497,7 @@ final class LowerFromAst implements Pass
             $mp->docList = !$isVar && $this->isElemOnlyArrayDoc($effHint);
             $mp->docElemClaim = !$isVar && !$magicArgs && $this->isDocElemClaim($p->typeHint, $effHint, $pt);
             $mp->docClaim = $mp->docElemClaim ? $pt : null;
+            $mp->docClassClaim = !$magicArgs && $this->isDocClassClaim($p->typeHint, $pt, $mp->byRef, $isVar);
             $mp->refOut = $outType !== null || isset($refOutNames[$p->name])
                 || $this->paramHasRefOutAttr($p);
             $params[] = $mp;
@@ -3531,17 +3547,17 @@ final class LowerFromAst implements Pass
         $usesFuncArgs = $this->sawFuncArgs;
         $this->sawFuncArgs = $savedSawFuncArgs;
         $mretDoc = (bool)($m->returnsByRef ?? false) ? null : $this->docTagType($m->docComment, '@return', '');
-        if ($mretDoc === null && !($m->returnsByRef ?? false) && $this->isBareArrayHint($m->returnType)) {
+        if ($mretDoc === null && !($m->returnsByRef ?? false) && $this->isBareArrayHint($mrh)) {
             $mretDoc = $this->inheritedReturnDoc($decl, $m->name);
         }
-        $mret = $this->lowerTypeHint($this->effectiveReturnHint($m->returnType, $mretDoc));
+        $mret = $this->lowerTypeHint($this->effectiveReturnHint($mrh, $mretDoc));
         // `@return T` on a generic class: the shared body must see the ERASED
         // type (exactly what it saw before generics), so keep the un-erased form
         // aside for call sites to substitute against their receiver's binding.
         if ($mret->hasTypeVar()) {
             $cd->genericReturns[$m->name] = $mret;
             $mret = $mret->eraseTypeVars();
-        } elseif ($m->returnType !== null && $mretDoc !== null && $mretDoc !== '') {
+        } elseif ($mrh !== null && $mretDoc !== null && $mretDoc !== '') {
             // A real hint kept the body's type (`offsetGet(): int` + `@return T`),
             // and the docblock still says WHICH parameter the value is: a call
             // site that bound it names the result by it.
@@ -3575,9 +3591,9 @@ final class LowerFromAst implements Pass
         );
         $mfn->isGenerator = $isGen;
         $mfn->usesFuncArgs = $usesFuncArgs;
-        $mfn->returnArrayHinted = $this->isBareArrayReturnHint($m->returnType);
-        $mfn->returnNullHinted = $this->isNullableHint($m->returnType);
-        $mfn->returnHint = (string)($m->returnType ?? '');
+        $mfn->returnArrayHinted = $this->isBareArrayReturnHint($mrh);
+        $mfn->returnNullHinted = $this->isNullableHint($mrh);
+        $mfn->returnHint = (string)($mrh ?? '');
         $this->recordClassTemplate($mfn, $m->docComment, $m->params);
         $this->currentFnSym = $prevFnSym;
         $this->guardLocals = $prevGuardLocals;
@@ -3613,10 +3629,12 @@ final class LowerFromAst implements Pass
                     $this->currentTypeBounds = $this->classTable[$owner]->typeParamBounds;
                 }
                 $this->currentDeclNamespace = $this->nsOf($owner);
+                $this->inLsbCopy = true;
                 $spec = $this->lowerMethodFn(
                     $p->decl, $p->method, $p->cd, $p->defaultStores,
                     $sub, $owner . '__' . $p->method->name . '__lsb' . $sub, $p->lexicalClass,
                 );
+                $this->inLsbCopy = false;
                 $module->addFunction($spec);
                 $lsep = $p->method->isStatic ? '::' : '->';
                 $module->methodDisplay[$owner . '__' . $p->method->name . '__lsb' . $sub] =
@@ -4119,6 +4137,33 @@ final class LowerFromAst implements Pass
      */
     private function lowerClosure(\Parser\Ast\Closure $expr): Node
     {
+        $key = (string)\spl_object_id($expr) . '|' . $this->currentLowerClass;
+        if ($this->inLsbCopy && isset($this->lsbFreeClosures[$key])) {
+            return $this->closureValue($this->lsbFreeClosures[$key][0], $this->lsbFreeClosures[$key][1], []);
+        }
+        $saved = $this->readStaticScope;
+        $this->readStaticScope = false;
+        $node = $this->lowerClosureFresh($expr);
+        $this->noteLsbFreeClosure($key, $saved);
+        return $node;
+    }
+
+    /**
+     * After a closure literal of a method's own lowering: one that read nothing of the late-static scope and captures
+     * at most `$this` (the same value and type in every copy) is shared by the method's LSB copies instead of lowered
+     * again per descendant. A captured local may type differently in a copy, and the closure body is typed from one site.
+     */
+    private function noteLsbFreeClosure(string $key, bool $saved): void
+    {
+        [$id, $caps] = $this->lastClosureShape;
+        if (!$this->inLsbCopy && !$this->readStaticScope && ($caps === [] || $caps === ['this'])) {
+            $this->lsbFreeClosures[$key] = [$id, $caps];
+        }
+        $this->readStaticScope = $saved || $this->readStaticScope;
+    }
+
+    private function lowerClosureFresh(\Parser\Ast\Closure $expr): Node
+    {
         $capNames = [];
         $capByRef = [];
         $myArrayCaps = [];
@@ -4148,11 +4193,14 @@ final class LowerFromAst implements Pass
         if ($expr->isStatic) { $this->currentLowerFnHasThis = false; }
         $savedClosureMagic = $this->closureMagic;
         $this->closureMagic = $this->closureMagicName($expr->span);
+        $savedInStaticClosure = $this->lowerInStaticClosure;
+        $this->lowerInStaticClosure = (bool)$expr->isStatic;
         $this->lowerClosureDepth = $this->lowerClosureDepth + 1;
         $this->enterClosureFrame();
         $body = $this->withIntToFloatPrologue($this->lowerBlockNode($expr->body), $expr->params);
         $this->leaveClosureFrame();
         $this->lowerClosureDepth = $this->lowerClosureDepth - 1;
+        $this->lowerInStaticClosure = $savedInStaticClosure;
         $this->closureMagic = $savedClosureMagic;
         $this->currentLowerFnHasThis = $savedHasThis;
         $isGen = $this->sawYield;
@@ -4209,6 +4257,19 @@ final class LowerFromAst implements Pass
 
     private function lowerArrowFn(\Parser\Ast\ArrowFn $expr): Node
     {
+        $key = (string)\spl_object_id($expr) . '|' . $this->currentLowerClass;
+        if ($this->inLsbCopy && isset($this->lsbFreeClosures[$key])) {
+            return $this->closureValue($this->lsbFreeClosures[$key][0], $this->lsbFreeClosures[$key][1], []);
+        }
+        $saved = $this->readStaticScope;
+        $this->readStaticScope = false;
+        $node = $this->lowerArrowFnFresh($expr);
+        $this->noteLsbFreeClosure($key, $saved);
+        return $node;
+    }
+
+    private function lowerArrowFnFresh(\Parser\Ast\ArrowFn $expr): Node
+    {
         // Arrow fns capture every free variable by value.
         $paramNames = [];
         foreach ($expr->params as $p) { $paramNames[$p->name] = true; }
@@ -4240,12 +4301,15 @@ final class LowerFromAst implements Pass
         if ($expr->isStatic) { $this->currentLowerFnHasThis = false; }
         $savedClosureMagic = $this->closureMagic;
         $this->closureMagic = $this->closureMagicName($expr->span);
+        $savedInStaticClosure = $this->lowerInStaticClosure;
+        $this->lowerInStaticClosure = (bool)$expr->isStatic;
         $this->lowerClosureDepth = $this->lowerClosureDepth + 1;
         $this->enterClosureFrame();
         $body = new Block([new Return_($this->lowerReturnValue($expr->body), Type::void())], Type::void());
         $body = $this->withIntToFloatPrologue($body, $expr->params);
         $this->leaveClosureFrame();
         $this->lowerClosureDepth = $this->lowerClosureDepth - 1;
+        $this->lowerInStaticClosure = $savedInStaticClosure;
         $this->closureMagic = $savedClosureMagic;
         $this->currentLowerFnHasThis = $savedHasThis;
         $afIsGen = $this->sawYield;
@@ -4612,6 +4676,7 @@ final class LowerFromAst implements Pass
         // and called `m('a')` — php-cs-fixer's worker-crash callback lost its
         // reason.
         if ($cls === '' && $recv instanceof LoadLocal && $recv->name === 'this') {
+            $this->readStaticScope = true;
             $cls = $this->currentStaticClass !== '' ? $this->currentStaticClass : $this->currentLowerClass;
         }
         if ($cls !== '') { $declParams = $this->resolveMethodParams($cls, $method); }
@@ -4788,6 +4853,7 @@ final class LowerFromAst implements Pass
         if ($low === 'self') { return $this->currentLowerClass; }
         if ($low === 'static') {
             $this->sawStaticUse = true;
+            $this->readStaticScope = true;
             return $this->currentStaticClass !== ''
                 ? $this->currentStaticClass : $this->currentLowerClass;
         }
@@ -5506,6 +5572,7 @@ final class LowerFromAst implements Pass
         $this->lowerInMain = false;
         $this->bindLateThis = false;
         $this->lowerClosureDepth = 0;
+        $this->lowerInStaticClosure = false;
         $this->closureMagic = '';
         $this->silenceDepth = 0;
         $this->sawYield = false;
@@ -8601,7 +8668,11 @@ final class LowerFromAst implements Pass
     private function methodDeclName(\Parser\Ast\MethodDecl $m): string { return $m->name; }
     /** @return \Parser\Ast\Param[] */
     private function methodDeclParams(\Parser\Ast\MethodDecl $m): array { return $m->params; }
-    private function methodDeclReturnType(\Parser\Ast\MethodDecl $m): ?string { return $m->returnType; }
+    /** The declared return hint; an unhinted `__toString` is `string`, as php declares it implicitly. */
+    private function methodDeclReturnType(\Parser\Ast\MethodDecl $m): ?string
+    {
+        return $m->returnType ?? (\strtolower($m->name) === '__tostring' ? 'string' : null);
+    }
     private function methodDeclByRef(\Parser\Ast\MethodDecl $m): bool { return $m->returnsByRef; }
     private function methodDeclBodiless(\Parser\Ast\MethodDecl $m): bool { return $m->body === null; }
 
@@ -9676,6 +9747,7 @@ final class LowerFromAst implements Pass
         $thisCls = ($expr->object->kind === 'Variable' && $expr->object->name === 'this')
             ? $this->currentLowerClass : '';
         if ($thisCls !== '' && $this->methodIsStatic($thisCls, $expr->method)) {
+            $this->readStaticScope = true;
             $scope = $this->currentStaticClass !== ''
                 ? $this->currentStaticClass : $this->currentLowerClass;
             $decl = $this->resolveMethodDeclClass($thisCls, $expr->method);
@@ -9760,7 +9832,7 @@ final class LowerFromAst implements Pass
                 . '() from ' . $this->lowerScopeLabel();
         }
         if (!$mm->isStatic && !$hasThis && !$mm->isAbstract
-            && $this->lowerClosureDepth === 0 && !$this->lowerInPrelude) {
+            && ($this->lowerClosureDepth === 0 || $this->lowerInStaticClosure) && !$this->lowerInPrelude) {
             return 'Non-static method ' . $mm->declaringClass . '::' . $method . '() cannot be called statically';
         }
         return '';
@@ -9862,7 +9934,7 @@ final class LowerFromAst implements Pass
         // late-static scope to the callee, so the enclosing method must be
         // specialised per descendant too — else `parent::m()` reaching an LSB
         // ancestor binds `static` to the lexical class, not the called one.
-        if ($isSelfish) { $this->sawStaticUse = true; }
+        if ($isSelfish) { $this->sawStaticUse = true; $this->readStaticScope = true; }
         // ⚠ `methodIsStatic` answers FALSE for a method it cannot resolve, on
         // purpose — an unresolved `parent::m()` should still receive `$this`.
         // That default is only sound where a `$this` EXISTS. Inside a static

@@ -39,6 +39,11 @@ final class ObjectRuntime
     public const BT_CAP = 4096;
     /** log2 of an entry's bytes: {name, line, file}, plus {object, its method's name} when the program calls `debug_backtrace` ({@see LowerExceptions::useTrace}) */
     public static int $btShift = 4;
+    /** {@see EXC_SITE}'s program facts (LowerExceptions::useExceptions): the first class id past every class (the exit /
+     *  destroy markers' ids are past it) and the `file` / `line` slots Exception and Error share */
+    public static int $closureId = 1;
+    public static int $excFileOff = -1;
+    public static int $excLineOff = -1;
     /** The running context's state area (FiberRuntime), 0 = main never switched: a trace walks it, then its resumers'. */
     public const BT_CTX = 'nrt_bt_ctx';
     /** `bt_capture(obj, depth, off names, off lines, off files)`: the frames above the caller into a Throwable's trace vecs. */
@@ -47,6 +52,12 @@ final class ObjectRuntime
     public const BT_OBJS = '__nrt_bt_objs';
     /** `exc_site(e, line, file, off file, off line)`: a Throwable an internal body built (line 0) takes the user call site's file / line. */
     public const EXC_SITE = '__nrt_exc_site';
+    /** `hold_<k>(e, v)`: a frame's by-value argument `v` (k: `c` cell, `o` object, `a` array) retained into Throwable `e`'s `traceArgs` ({@see LowerExceptions::holdFrameArgs}). */
+    public const HOLD = '__nrt_hold_';
+    /** `px_<helper>(v, x)`: in a pad holding Throwable `x`, `<helper>(v)` (a release that may run a throwing destructor); a new exception takes `x` under it ({@see MERGE}). Answers the pad's exception. */
+    public const PX = '__nrt_px';
+    /** {@see HOLD}'s slot: the `traceArgs` offset Exception and Error share */
+    public static int $excArgsOff = -1;
     /** Live destructible objects in creation order (freed ones zeroed), count, capacity, sweep flag. */
     public const DTORS = 'nrt_dtors';
     public const DTOR_N = 'nrt_dtor_n';
@@ -89,7 +100,7 @@ final class ObjectRuntime
     {
         return $name === self::NEW || $name === self::RETAIN || $name === self::HANDLE || $name === self::RELEASE || $name === self::RELEASE_SLOW || $name === self::FREE
             || $name === self::CID_IN || $name === self::FIND
-            || $name === self::DTOR_REG || $name === self::DTOR_UNREG || $name === self::DTOR_SWEEP || $name === self::MERGE || $name === self::BT_CAPTURE || $name === self::EXC_SITE || $name === self::BT_OBJS
+            || $name === self::DTOR_REG || $name === self::DTOR_UNREG || $name === self::DTOR_SWEEP || $name === self::MERGE || $name === self::BT_CAPTURE || $name === self::EXC_SITE || \str_starts_with($name, self::HOLD) || \str_starts_with($name, self::PX) || $name === self::BT_OBJS
             || $name === self::REFILL || $name === self::QUAR || \str_starts_with($name, self::NEW_POOLED);
     }
 
@@ -147,6 +158,10 @@ final class ObjectRuntime
             $this->btCapture($b, $name === self::BT_OBJS);
         } elseif ($name === self::EXC_SITE) {
             $this->excSite($b);
+        } elseif (\str_starts_with($name, self::PX)) {
+            $this->px($b, \substr($name, \strlen(self::PX)));
+        } elseif (\str_starts_with($name, self::HOLD)) {
+            $this->hold($b, \substr($name, \strlen(self::HOLD)));
         } elseif ($name === self::REFILL) {
             $this->refill($b);
         } elseif ($name === self::QUAR) {
@@ -857,24 +872,82 @@ final class ObjectRuntime
         $b->br($loop);
     }
 
-    /** {@see EXC_SITE}: line 0 (an internal body built it) → the given file and line. */
+    /**
+     * {@see EXC_SITE}`(e, line, file)`: a Throwable (not an exit / destroy marker: a class id past every class's) whose
+     * line is 0 (an internal body built it) → the given file and line. The test lives here, not in each call site's pad.
+     */
     private function excSite(LirBuilder $b): void
     {
         $e = $b->param();
         $line = $b->param();
         $file = $b->param();
-        $offF = $b->param();
-        $offL = $b->param();
-        $at = $b->op('add', $e, $offL);
         $fix = $b->block();
         $skip = $b->block();
-        $b->cbr('eq', $b->ld($at, 0), 0, true, $fix, $skip);
+        $thr = $b->block();
+        $cid = $b->ld($b->ld($e, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+        $b->cbr('gt', $cid, self::$closureId, true, $skip, $thr);
+        $b->at($thr);
+        $b->cbr('eq', $b->ld($e, self::$excLineOff), 0, true, $fix, $skip);
         $b->at($fix);
-        $b->st($line, $at, 0);
-        $b->st($file, $b->op('add', $e, $offF), 0);
+        $b->st($line, $e, self::$excLineOff);
+        $b->st($file, $e, self::$excFileOff);
         $b->br($skip);
         $b->at($skip);
         $b->ret();
+    }
+
+    /**
+     * {@see HOLD}`<k>(e, v)`: a Throwable `e` (not an exit / destroy marker) holds argument `v` (`$k`: `c` a cell, `o` an
+     * object, `a` an array; a null object / the empty array holds nothing) in its `traceArgs`, as each pad did inline.
+     */
+    private function hold(LirBuilder $b, string $k): void
+    {
+        $e = $b->param();
+        $v = $b->param();
+        $skip = $b->block();
+        $go = $b->block();
+        $cid = $b->ld($b->ld($e, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+        $b->cbr('gt', $cid, self::$closureId, true, $skip, $go);
+        $b->at($go);
+        if ($k === 'c') {
+            $rc = $b->block();
+            $add = $b->block();
+            $b->cbr('hs', $v, $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_PTR)), false, $rc, $add);
+            $b->at($rc);
+            $b->call(CellRuntime::RETAIN, [$v], false);
+            $b->br($add);
+            $b->at($add);
+            $c = $v;
+        } else {
+            $add = $b->block();
+            $b->cbr('eq', $v, 0, true, $skip, $add);
+            $b->at($add);
+            $b->call($k === 'o' ? self::RETAIN : ArrayRuntime::RETAIN, [$v], false);
+            $c = $b->op('orr', $b->op('and', $v, $b->k(MemoryAbi::CELL_PAYLOAD_MASK)),
+                $b->k(MemoryAbi::cellHeader($k === 'o' ? MemoryAbi::CELL_TAG_OBJ : MemoryAbi::CELL_TAG_ARRAY)));
+        }
+        $arr = $b->call(ArrayRuntime::APPEND, [$b->ld($e, self::$excArgsOff), $c]);
+        $fl = $b->op('and', $b->ld($arr, MemoryAbi::ARRAY_FLAGS_OFFSET), $b->k(~MemoryAbi::ARRAY_ELEM_HINT_MASK));
+        $b->st($b->op('orr', $fl, $b->k(MemoryAbi::ARRAY_ELEM_HINT_CELL)), $arr, MemoryAbi::ARRAY_FLAGS_OFFSET);
+        $b->st($arr, $e, self::$excArgsOff);
+        $b->br($skip);
+        $b->at($skip);
+        $b->ret();
+    }
+
+    /** {@see PX}`<sym>(v, x)`: `<sym>(v)`, then a pending exception merged over `x` ({@see LowerExceptions::mergeExc}'s sequence, once). */
+    private function px(LirBuilder $b, string $sym): void
+    {
+        $v = $b->param();
+        $x = $b->param();
+        $b->call($sym, [$v], false);
+        $m = $b->block();
+        $done = $b->block();
+        $b->chkexc($m, $done);
+        $b->at($m);
+        $b->ret($b->call(self::MERGE, [$b->takeexc(), $x]));
+        $b->at($done);
+        $b->ret($x);
     }
 
     /** {@see MERGE}: the prelude `__mc_finally_chain` links `old` under `new` (it keeps its own count). */

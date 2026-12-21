@@ -195,9 +195,45 @@ final class Text
         }
     }
 
-    /** Append function `$name`'s encoded machine code. */
+    /**
+     * Folded functions (identical code folding): symbol → the offset of an earlier function whose machine code and
+     * relocations are identical (a reference to the function itself counts as one to that function). No bytes, no
+     * relocations, no marks of its own: the object writers define it as a second symbol at that offset; the unwind,
+     * DWARF and crash-table builders see the body once, under the first name. Nothing observes a code address but a
+     * call: closures compare as objects, reflection and PHP traces name functions through data the code itself
+     * stores, so a folded copy stores the same. NBE_OFF=icf keeps every copy.
+     * @var array<string, int>
+     */
+    public array $alias = [];
+    /** @var array<string, string> code + relocation digest → the first function with it */
+    private array $folds = [];
+
+    /**
+     * Every function symbol with its offset: the bodies and the folded copies ({@see $alias}).
+     * @return array<string, int>
+     */
+    public function symbols(): array
+    {
+        return $this->off + $this->alias;
+    }
+
+    /** Append function `$name`'s encoded machine code (or fold it into an identical one, {@see $alias}). */
     public function put(string $name, CodePiece $c): void
     {
+        if ($name !== 'main' && $c->bytes !== '' && !isset(Optimize::$off['icf'])) {
+            $rs = '';
+            foreach ($c->relocSym as $s) {
+                $rs .= ($s === $name ? '' : $s) . "\x1f";
+            }
+            $k = \sha1($c->bytes . "\x1e" . \implode(',', $c->relocAt) . "\x1e" . $rs, true);
+            $first = $this->folds[$k] ?? null;
+            if ($first !== null) {
+                $this->alias[$name] = $this->off[$first];
+                $this->size[$name] = $this->size[$first];
+                return;
+            }
+            $this->folds[$k] = $name;
+        }
         $at = \strlen($this->bytes);
         $this->off[$name] = $at;
         $this->size[$name] = \strlen($c->bytes);

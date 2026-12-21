@@ -554,10 +554,16 @@ is emitted and the code is unchanged.
 **line / file / trace.** `new` of a Throwable and every raise site store the node's line and the source file (two
 stores, at construction, as php). The trace is a **shadow stack**, built only when the program queries one
 (`Module::$needsBacktrace`, the LLVM path's gate): bss `nrt_bt` holds `{name, line}` entries (4096, indexed modulo),
-`nrt_bt_depth` the next callee's index. A frame loads its index at entry (and its entry address); each call to a
-program function stores the callee's php frame name (`f`, `C->m`, `C::m`, the declaring class) and the call line into
-the frame's entry and index + 1 into the depth word, before the `call`. Nothing runs after a return, so an exceptional
-exit needs no cleanup and an inlined callee keeps its frame (its entry load reads the caller's store). A capture
+`nrt_bt_depth` the next callee's index. A frame loads its index at entry (and its entry address); a frame with a named
+call outside its raise paths stores index + 1 into the depth word there and its own index back before each `ret` (an
+exceptional exit is a `ret` too, error-return model), so every callee reads index + 1; a frame whose named calls all sit
+on raise paths (a throw's constructor) brackets those calls instead (index + 1 before, index on both edges of the
+call's `chkexc`), so a small callee inlined into a loop only reads the word (an entry store and a ret store per copy
+chained the iterations through memory: 0.09 → 0.16 s on 9e7 calls). The protocol's ops (`LirOp::isTraceBook`) do not
+count toward inlining sizes. Each call to
+a program function stores the callee's php frame name (`f`, `C->m`, `C::m`, the declaring class), the call line and the
+file into the frame's entry, before the `call` (8 arm64 instructions; the depth word per call was 5 more, gone since
+2026-12-15). An inlined callee keeps its frame (its entry load reads the caller's store, its rets became branches). A capture
 (`__nrt_bt_capture`) copies the entries above the frame into the `traceNames` / `traceLines` vecs.
 A frame walk over fp was not taken: it needs a return-address → line table with relocations into text in both
 object writers, and inlined frames would vanish.
@@ -593,7 +599,6 @@ checks the assert message. 128/128 in `run.sh`, `--asm`, `NBE_EH_ASSERT=1`, `NBE
 - `getFile()` / `getTraceAsString()` called through `Exception` / `Throwable` dispatch reach `ErrorException::getFile`
   (`??` on a nullable string, M1); call them on a concrete class. `getTrace()` needs `backtrace.php` (substr / strpos,
   M2). Trace frames have no args (php prints them; the LLVM binary does not); a raise inside a builtin has no
-  builtin frame; a raise inside a runtime helper (cell TypeErrors) has line 0. A destructor run by a release reads a
-  possibly stale depth (its frame may be missing or follow a returned callee's).
+  builtin frame; a raise inside a runtime helper (cell TypeErrors) has line 0.
 - Handlers: function-name strings only (closures / callable arrays wait for M5); the previous handler is answered null.
 - LLVM path: a throwing destructor at scope exit skips the other locals (issue #750); native follows php.

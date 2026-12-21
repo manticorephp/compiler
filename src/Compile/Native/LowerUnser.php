@@ -96,13 +96,14 @@ trait LowerUnser
 
     /**
      * The row of slot `$k::$p` the generic store serves, null when the store stays code: what {@see cellStoreArm},
-     * {@see coercedStore} and {@see storeProperty} lower for it in the prelude frame, as data.
+     * {@see coercedStore} and {@see storeProperty} lower for it in the prelude frame, as data. `$lazy`: a lazy-ghost
+     * holder's slot too (the property table runs the initializer before the store; unserialize does not).
      * @return ?array<string, mixed>
      */
-    private function unserRow(string $k, string $p): ?array
+    private function unserRow(string $k, string $p, bool $lazy = false): ?array
     {
         $this->unserMemo();
-        $key = $k . '|' . $p;
+        $key = $k . '|' . $p . ($lazy ? '|z' : '');
         if (\array_key_exists($key, self::$unserRows)) {
             return self::$unserRows[$key];
         }
@@ -110,7 +111,7 @@ trait LowerUnser
         $cd = $this->ct->classes[$k];
         $meta = $cd->propertyMeta[$p] ?? null;
         if ($meta === null || $cd->propertyWidth($p) !== 8 || isset(Program::$tref[$k . '::' . $p]) || ($cd->propHooks[$p] ?? []) !== []
-            || isset($cd->virtualProps[$p]) || isset(ClassTable::$lazyHolders[$k])) {
+            || isset($cd->virtualProps[$p]) || (!$lazy && isset(ClassTable::$lazyHolders[$k]))) {
             return null;
         }
         // (declSlotType's rules, without its refusal)
@@ -363,15 +364,11 @@ trait LowerUnser
         $this->emit(new LirOp('cbr', -1, [$this->aluK('andi', $fl, self::UK_RO)], 0, true, '', 'ne', $ro->id, $dep->id));
         foreach ([[$ro, 'Cannot create dynamic property ', ''], [$dep, 'Creation of dynamic property ', ' is deprecated']] as [$b, $head, $tail]) {
             $this->start($b);
-            $this->rt->needsCname = true;
-            $m1 = $this->call(Runtime::CONCAT, [$this->lit($head), $this->call(CellRuntime::CNAME, [$cid], 's')], 's');
-            $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit('::$')], 's');
-            $m3 = $this->call(Runtime::CONCAT, [$m2, $k], 's');
-            $m4 = $this->call(Runtime::CONCAT, [$m3, $this->lit($tail)], 's');
-            $this->release($m1);
-            $this->release($m2);
-            $this->release($m3);
-            $this->raise('Error', $m4, true);
+            $parts = [[$this->lit($head), 's'], [$cid, 'n'], [$this->lit('::$'), 's'], [$k, 's']];
+            if ($tail !== '') {
+                $parts[] = [$this->lit($tail), 's'];
+            }
+            $this->raiseParts('Error', $parts);
             $this->start($this->f->newBlock());
             $this->br($done);
         }
@@ -394,9 +391,10 @@ trait LowerUnser
     /**
      * One row code's store of cell `$v` (borrowed) into object `$o` at row `$row` (code word `$cw`, TypeError suffix
      * `$sfx`): the conversion or php's TypeError, the value's count, the store, the init bit, the
-     * old value released. A REF slot the program cannot check here goes to `$code` before any effect.
+     * old value released. A REF slot the program cannot check here goes to `$code` before any effect. `$strict`: php's
+     * unserialize (only int widens to float); else a store's coercion ({@see LowerPtab}).
      */
-    private function unserArm(int $uc, int $o, int $row, int $cw, int $sfx, int $v, \Compile\Native\LirBlock $code): void
+    private function unserArm(int $uc, int $o, int $row, int $cw, int $sfx, int $v, \Compile\Native\LirBlock $code, bool $strict = true): void
     {
         $sa = $this->alu('add', $o, $this->ldw($row, 16));
         $mark = \count($this->tmpV);
@@ -462,11 +460,15 @@ trait LowerUnser
                 $this->emit(new LirOp('mov', $x, [$this->intPayloadOr($v, $slow)]));
                 $this->br($join);
                 $this->start($slow);
-                $this->unserStrict($v, [MemoryAbi::CELL_TAG_BIGINT], $sfx);
+                if ($strict) {
+                    $this->unserStrict($v, [MemoryAbi::CELL_TAG_BIGINT], $sfx);
+                }
                 $this->emit(new LirOp('mov', $x, [$this->call(CellRuntime::ARG_INT, [$v, $pre, $sfx], 'i')]));
                 $this->start($join);
             } else {
-                $this->unserStrict($v, $uc === self::UC_BOOL ? [MemoryAbi::CELL_TAG_BOOL] : [MemoryAbi::CELL_TAG_FLOAT, MemoryAbi::CELL_TAG_INT, MemoryAbi::CELL_TAG_BIGINT], $sfx);
+                if ($strict) {
+                    $this->unserStrict($v, $uc === self::UC_BOOL ? [MemoryAbi::CELL_TAG_BOOL] : [MemoryAbi::CELL_TAG_FLOAT, MemoryAbi::CELL_TAG_INT, MemoryAbi::CELL_TAG_BIGINT], $sfx);
+                }
                 $x = $this->call($uc === self::UC_BOOL ? CellRuntime::ARG_BOOL : CellRuntime::ARG_FLOAT, [$v, $pre, $sfx], $uc === self::UC_BOOL ? 'i' : 'f');
             }
             $this->raiseUsed['TypeError'] = true;
@@ -488,7 +490,9 @@ trait LowerUnser
             $this->br($join);
             $this->start($conv);
             $this->raiseUsed['TypeError'] = true;
-            $this->unserStrict($v, [MemoryAbi::CELL_TAG_PTR], $sfx);
+            if ($strict) {
+                $this->unserStrict($v, [MemoryAbi::CELL_TAG_PTR], $sfx);
+            }
             $this->emit(new LirOp('mov', $x, [$this->call(CellRuntime::ARG_STR, [$v, $this->lit('Cannot assign '), $sfx], 's')]));
             $this->start($join);
             // (the null string is immortal: a release of it is a no-op, as the old store's retain and release were)
@@ -616,11 +620,7 @@ trait LowerUnser
     private function unserTypeError(\Compile\Native\LirBlock $bad, int $v, int $sfx): void
     {
         $saved = $this->enterCold($bad);
-        $tn = $this->call(CellRuntime::VALNAME, [$v, $this->kInt(CellRuntime::K_CELL)], 's');
-        $m1 = $this->call(Runtime::CONCAT, [$this->lit('Cannot assign '), $tn], 's');
-        $m2 = $this->call(Runtime::CONCAT, [$m1, $sfx], 's');
-        $this->release($m1);
-        $this->raise('TypeError', $m2, true);
+        $this->raiseParts('TypeError', [[$this->lit('Cannot assign '), 's'], [$v, 'v'], [$sfx, 's']]);
         $this->cur = $saved;
     }
 

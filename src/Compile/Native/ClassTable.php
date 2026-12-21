@@ -294,6 +294,15 @@ final class ClassTable
     }
 
     /** The class whose `$method` body `$class` runs ('' = none): `resolveMethodClass`. */
+    /**
+     * The classes answering method `$method` (each → the class whose body it runs).
+     * @return array<string, string>
+     */
+    public function holdersOf(string $method): array
+    {
+        return $this->holders[$method] ?? [];
+    }
+
     public function resolve(string $class, string $method): string
     {
         return $this->holders[$method][$class] ?? '';

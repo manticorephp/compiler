@@ -1,0 +1,2 @@
+RequestParseBodyException: Request does not provide a content type
+bool(true)

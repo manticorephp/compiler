@@ -502,11 +502,9 @@ trait LowerObjects
             // a cell receiver: every instantiated class's body of the method ({@see LowerCellObjects::cellMethodCall});
             // a class the walk finds instantiated later gets it then ({@see lateCallees})
             self::$lateCell[$n->method] = true;
-            foreach ($ct->classes as $cd) {
-                if (!$cd->isAbstract && (self::walkLive($cd->name, $ct) || self::enumNamed($cd->name) !== null)) {
-                    $out[] = $ct->methodFn($cd->name, $n->method);
-                    $out[] = $ct->methodFn($cd->name, '__call');
-                }
+            foreach (self::cellArms('c' . $n->method, $ct, true) as $c) {
+                $out[] = $ct->methodFn($c, $n->method);
+                $out[] = $ct->methodFn($c, '__call');
             }
         } elseif ($n instanceof MethodCall_) {
             if ($n->direct !== '') {
@@ -537,10 +535,8 @@ trait LowerObjects
             // `clone` of a cell: every instantiated class's `__clone` / `__destruct` ({@see cloneCell}), later ones by lateCallees
             foreach (['__clone', '__destruct'] as $mm) {
                 self::$lateCell[$mm] = true;
-                foreach ($ct->classes as $cd) {
-                    if (!$cd->isAbstract && self::walkLive($cd->name, $ct)) {
-                        $out[] = $ct->methodFn($cd->name, $mm);
-                    }
+                foreach (self::cellArms('k' . $mm, $ct, false) as $c) {
+                    $out[] = $ct->methodFn($c, $mm);
                 }
             }
         } elseif ($n instanceof \Compile\Mir\Clone_) {
@@ -549,6 +545,43 @@ trait LowerObjects
                 $out[] = $ct->methodFn($c, '__destruct');
             }
         }
+        return $out;
+    }
+
+    /** @var array<string, int> a cell call's key → how many of {@see $newClasses} its last {@see cellArms} saw */
+    private static array $cellSeen = [];
+    /** @var string[] {@see $newClasses}' names in insertion order, as of {@see cellArms}' last look */
+    private static array $newList = [];
+
+    /**
+     * The concrete classes a cell call keyed `$key` dispatches over: on its first occurrence in the walk every live
+     * class (`$enums`: an enum named in the program too); after that only the classes instantiated since (the
+     * Throwables and enums do not change), so a method called on a cell at N sites scans the class table once, not N times.
+     * @return string[]
+     */
+    private static function cellArms(string $key, ClassTable $ct, bool $enums): array
+    {
+        /** @var string[] $out */
+        $out = [];
+        $n = \count(self::$newClasses);
+        if (!isset(self::$cellSeen[$key])) {
+            foreach ($ct->classes as $cd) {
+                if (!$cd->isAbstract && (self::walkLive($cd->name, $ct) || ($enums && self::enumNamed($cd->name) !== null))) {
+                    $out[] = $cd->name;
+                }
+            }
+        } elseif (self::$cellSeen[$key] < $n) {
+            if (\count(self::$newList) !== $n) {
+                self::$newList = \array_keys(self::$newClasses);
+            }
+            for ($i = self::$cellSeen[$key]; $i < $n; $i++) {
+                $c = self::$newList[$i];
+                if ($ct->has($c) && !$ct->classes[$c]->isAbstract) {
+                    $out[] = $c;
+                }
+            }
+        }
+        self::$cellSeen[$key] = $n;
         return $out;
     }
 
@@ -732,11 +765,7 @@ trait LowerObjects
         $mark = \count($this->tmpV);
         $this->pushTmp($cv, 'c');
         $saved = $this->enterCold($bad);
-        $tn = $this->call(CellRuntime::VALNAME, [$cv, $this->kInt(CellRuntime::K_CELL)], 's');
-        $m1 = $this->call(Runtime::CONCAT, [$this->lit('Cannot assign '), $tn], 's');
-        $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit(' to property ' . \ltrim($decl, '\\') . '::$' . $p . ' of type ' . $meta->typeHint)], 's');
-        $this->release($m1);
-        $this->raise('TypeError', $m2, true);
+        $this->raiseVal('TypeError', 'Cannot assign ', $cv, ' to property ' . \ltrim($decl, '\\') . '::$' . $p . ' of type ' . $meta->typeHint);
         $this->cur = $saved;
         $this->truncTmp($mark);
         $this->start($ok);
@@ -2722,11 +2751,7 @@ trait LowerObjects
             $r = $this->expr($n->object);
             $this->nullGuard($n->object, $r, 'Call to a member function ' . $n->method . '() on null');
             $cid = $this->ldw($this->ldw($r, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
-            $this->rt->needsCname = true;
-            $m1 = $this->call(Runtime::CONCAT, [$this->lit('Call to undefined method '), $this->call(CellRuntime::CNAME, [$cid], 's')], 's');
-            $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit('::' . $n->method . '()')], 's');
-            $this->release($m1);
-            $this->raise('Error', $m2, true);
+            $this->raiseParts('Error', [[$this->lit('Call to undefined method '), 's'], [$cid, 'n'], [$this->lit('::' . $n->method . '()'), 's']]);
             $this->start($this->f->newBlock());
             $k = self::kind($n->type);
             return $k === 'f' ? $this->fconst(0.0) : ($k === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : $this->kInt(0));
@@ -2763,11 +2788,7 @@ trait LowerObjects
                 $this->start($next);
             }
             $saved = $this->enterCold($bad);
-            $this->rt->needsCname = true;
-            $m1 = $this->call(Runtime::CONCAT, [$this->lit('Call to undefined method '), $this->call(CellRuntime::CNAME, [$cid], 's')], 's');
-            $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit('::' . $n->method . '()')], 's');
-            $this->release($m1);
-            $this->raise('Error', $m2, true);
+            $this->raiseParts('Error', [[$this->lit('Call to undefined method '), 's'], [$cid, 'n'], [$this->lit('::' . $n->method . '()'), 's']]);
             $this->cur = $saved;
         }
         if (\count($byFn) === 1) {
@@ -3012,6 +3033,54 @@ trait LowerObjects
             $k .= \pack('P', $id);
         }
         return \substr(\sha1($k), 0, 16);
+    }
+
+    /** Class sets up to this size test inline (movz + 3 movk + cmp + b.eq per id); a larger one binary-searches its table. */
+    private const CID_INLINE = 2;
+
+    /**
+     * Branch on class id `$cid` being one of `$ids` (an instanceof, a catch, a typed slot's object check): up to
+     * {@see CID_INLINE} compares inline, else one `__nrt_cid_in` over the set's sorted table (content-named, shared program-wide).
+     * A compare chain per id was 24 bytes each: a `\Throwable` parameter of a trampoline compared ~70 ids. The class a
+     * site names (`$hot`: the catch type, the instanceof / parameter class) is compared inline first: the exact class is the
+     * common case, and the search call cost a throw-and-catch loop 12 %.
+     * @param int[] $ids
+     * @param string[] $hot
+     */
+    private function cidIn(int $cid, array $ids, LirBlock $yes, LirBlock $no, array $hot = []): void
+    {
+        $ids = \array_values(\array_unique($ids));
+        \sort($ids);
+        if (\count($ids) > self::CID_INLINE) {
+            foreach ($hot as $h) {
+                $h = \ltrim($h, '\\');
+                if (!$this->ct->has($h) || $this->ct->isInterface($h) || !\in_array($this->ct->classId($h), $ids, true)) {
+                    continue;
+                }
+                $next = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$cid, $this->kInt($this->ct->classId($h))], 0, false, '', 'eq', $yes->id, $next->id));
+                $this->start($next);
+            }
+        }
+        if (\count($ids) <= self::CID_INLINE) {
+            foreach ($ids as $id) {
+                $next = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$cid, $this->kInt($id)], 0, false, '', 'eq', $yes->id, $next->id));
+                $this->start($next);
+            }
+            $this->br($no);
+            return;
+        }
+        $sym = 'nrt_isa_' . self::tabHash($ids);
+        if (!isset($this->data[$sym])) {
+            $bytes = '';
+            foreach ($ids as $id) {
+                $bytes .= \pack('P', $id);
+            }
+            $this->data[$sym] = $bytes;
+        }
+        $hit = $this->call(ObjectRuntime::CID_IN, [$cid, $this->adrSym($sym), $this->kInt(\count($ids))], 'i');
+        $this->emit(new LirOp('cbr', -1, [$hit], 0, true, '', 'ne', $yes->id, $no->id));
     }
 
     /**
@@ -3297,7 +3366,6 @@ trait LowerObjects
         // loop-carried local is typed from its entry value at the loop head (`$b = $acc; while ($b instanceof Acc) {
         // $b = $b->array; }` reads `$b` as Acc), so the static claim may name a class the object is not
         $ids = $this->instanceIds($n->class, $strict);
-        \sort($ids);
         $this->emit(new LirOp('const', $d, [], 0));
         if (\count($ids) === 0) {
             return $d;
@@ -3311,24 +3379,7 @@ trait LowerObjects
         $this->emit(new LirOp('ldh', $desc, [$o], MemoryAbi::OBJECT_DESCRIPTOR_OFFSET));
         $cid = $this->f->newVreg();
         $this->emit(new LirOp('ldh', $cid, [$desc], MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET));
-        if (\count($ids) <= 4) {
-            foreach ($ids as $id) {
-                $next = $this->f->newBlock();
-                $this->emit(new LirOp('cbr', -1, [$cid, $this->kInt($id)], 0, false, '', 'eq', $yes->id, $next->id));
-                $this->start($next);
-            }
-            $this->br($join);
-        } else {
-            $sym = 'nrt_isa_' . self::tabHash($ids);
-            $bytes = '';
-            foreach ($ids as $id) {
-                $bytes .= \pack('P', $id);
-            }
-            $this->data[$sym] = $bytes;
-            $tab = $this->adrSym($sym);
-            $hit = $this->call(ObjectRuntime::CID_IN, [$cid, $tab, $this->kInt(\count($ids))], 'i');
-            $this->emit(new LirOp('cbr', -1, [$hit], 0, true, '', 'ne', $yes->id, $join->id));
-        }
+        $this->cidIn($cid, $ids, $yes, $join, [(string)$n->class]);
         $this->start($yes);
         $this->emit(new LirOp('const', $d, [], 1));
         $this->start($join);
@@ -4778,8 +4829,7 @@ trait LowerObjects
                 $this->emit(new LirOp('mov', $d, [$this->nullStr()]));
                 $this->br($jn);
                 $this->start($bad);
-                $tn = $this->call(CellRuntime::VALNAME, [$cv, $this->kInt(CellRuntime::K_CELL)], 's');
-                $this->raise('TypeError', $this->call(Runtime::CONCAT, [$this->lit('Property ' . $p . ' read must be of type string, '), $tn], 's'), true);
+                $this->raiseParts('TypeError', [[$this->lit('Property ' . $p . ' read must be of type string, '), 's'], [$cv, 'v']]);
                 $this->start($this->f->newBlock());
                 $this->emit(new LirOp('mov', $d, [$this->nullStr()]));
                 $this->start($jn);
@@ -4839,6 +4889,13 @@ trait LowerObjects
         }
         $rk = self::kind($fd->returnType);
         $want = self::kind($n->type);
+        if ($fd->returnType->kind === Type::KIND_VOID || $fd->returnType->kind === Type::KIND_NULL) {
+            // `__get(): void` (FnStream, EasyHandle: it throws): the call, then php's null
+            if ($want !== 'c' && $want !== '') {
+                $this->rejectNode($n);
+            }
+            return $this->cellConst(MemoryAbi::CELL_NULL);
+        }
         if ($rk === 'i' || $rk === 'f') {
             if ($want === $rk) {
                 return $r;
@@ -5674,6 +5731,15 @@ trait LowerObjects
         return $r;
     }
 
+    /** @param string[] $cands */
+    private function anyArrayAccess(array $cands): bool
+    {
+        foreach ($cands as $c) {
+            if ($this->ct->isA($c, 'ArrayAccess')) { return true; }
+        }
+        return false;
+    }
+
     /**
      * `$o[$k]` (offsetGet, its result held by the site like a `__get`: an element read is a borrow), `isset`
      * (offsetExists), `$o[$k] = v` / `$o[] = v` (offsetSet, null key), `unset` (offsetUnset) on an ArrayAccess.
@@ -5684,6 +5750,15 @@ trait LowerObjects
         $o = $this->expr($obj);
         $this->holdIfFresh($obj, $o);
         $cands = $obj->type->kind === Type::KIND_OBJ ? $this->ct->concreteOf($obj->type) : null;
+        if ($cands !== null && \count($cands) > 1 && !$this->anyArrayAccess($cands)) {
+            // an interface none of whose implementors is an ArrayAccess (`$this->{$name}[] = v` past an expanded name that
+            // holds a ConnectionInterface): php's Error, named by the class the object is
+            $cid = $this->ldw($this->ldw($o, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+            $this->raiseClassMsg($cid, 'Cannot use object of type ', ' as array');
+            $this->truncTmp($mark);
+            $k = self::kind($want);
+            return $m !== 'offsetGet' ? $this->kInt(0) : ($k === 'f' ? $this->fconst(0.0) : ($k === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : $this->kInt(0)));
+        }
         if ($cands !== null && \count($cands) === 1 && !$this->ct->isA($cands[0], 'ArrayAccess')) {
             // the one class the object can be does not implement ArrayAccess: php's Error (the key is not evaluated)
             $this->raise('Error', $this->lit('Cannot use object of type ' . $cands[0] . ' as array'), false);

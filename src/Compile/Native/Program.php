@@ -229,8 +229,13 @@ final class Program
             $sb->ret();
             $lirs[] = $sb->f;
         }
+        // the callable analysis holds MIR nodes (millions of objects) its rounds no longer read
+        CallableFlow::reset();
         MemTrace::mark('lowering done, before static inits');
         $lower->staticInits($lirs);
+        foreach ($lower->raisePartFunctions() as $rf) {
+            $lirs[] = $rf;
+        }
         $rt->functions(Lower::runtimeRoots($lirs));
         foreach ($lower->raiseFunctions() as $rf) {
             $lirs[] = $rf;
@@ -302,6 +307,24 @@ final class Program
         $module->classes = [];
         \Compile\Stats::line('native MIR released');
         MemTrace::mark('MIR released');
+        MemTrace::reach('lirs', $lirs);
+        MemTrace::reach('data', [$data, $ptrData, $relocs, $rwData]);
+        MemTrace::reach('rt', $rt);
+        MemTrace::reach('module', $module);
+        MemTrace::reach('names', $names);
+        if (\getenv('NBE_MEM_REACH') === '1') {
+            foreach (\get_declared_classes() as $cn) {
+                if (!\str_starts_with($cn, 'Compile\\') && !\str_starts_with($cn, 'Manticore\\')) {
+                    continue;
+                }
+                foreach ((new \ReflectionClass($cn))->getStaticProperties() as $pn => $pv) {
+                    if (\is_array($pv) && \count($pv) > 1000 || \is_object($pv)) {
+                        MemTrace::reach('static ' . $cn . '::' . $pn, $pv);
+                    }
+                }
+            }
+        }
+        MemTrace::mark('after reach');
         $p = self::link($lirs, $rt, $data, \getenv('NBE_EH_ASSERT') === '1', $ptrData, $relocs, $rwData);
         $p->debug->names = $names;
         $p->debug->unit = $unit;

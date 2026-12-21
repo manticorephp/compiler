@@ -5,6 +5,7 @@ namespace Compile\Native\MachO;
 use Compile\Native\Debug;
 use Compile\Native\Dwarf;
 use Compile\Native\Inst;
+use Compile\Native\Reloc;
 use Compile\Native\Target;
 use Compile\Native\Text;
 use Compile\Native\Unwind;
@@ -138,24 +139,25 @@ final class ObjectWriter
             $symIdx[$name] = $n++;
             $bo += ($size + 15) & ~15;
         }
+        $fns = $t->symbols();
         /** @var array<string, bool> $undef */
         $undef = [];
         foreach ($t->relocSym as $name) {
-            if (!isset($t->off[$name]) && !isset($symIdx[$name])) {
+            if (!isset($fns[$name]) && !isset($symIdx[$name])) {
                 $undef[$name] = true;
             }
         }
         foreach ($relocs as $rows) {
             foreach ($rows as $name) {
-                if (!isset($t->off[$name]) && !isset($symIdx[$name])) {
+                if (!isset($fns[$name]) && !isset($symIdx[$name])) {
                     $undef[$name] = true;
                 }
             }
         }
         // functions: readable names, local (all but `main`) with a Debug; the mangled names, all external, without
         $local = $dbg !== null && !$shared;
-        $names = $local ? $dbg->symbolNames(\array_keys($t->off), $undef + ['main' => true]) : [];
-        foreach ($t->off as $name => $o) {
+        $names = $local ? $dbg->symbolNames(\array_keys($fns), $undef + ['main' => true]) : [];
+        foreach ($fns as $name => $o) {
             if ($local && $name !== 'main') {
                 $nlist[] = \pack('VCCvP', \strlen($strtab), 0x0E, 1, 0, $o);
                 $strtab .= '_' . $names[$name] . "\0";
@@ -164,7 +166,7 @@ final class ObjectWriter
         }
         // (shared: the data symbols above are external too, so no symbol is local)
         $nLocal = $shared ? 0 : $n;
-        foreach ($t->off as $name => $o) {
+        foreach ($fns as $name => $o) {
             if (!$local || $name === 'main') {
                 $nlist[] = \pack('VCCvP', \strlen($strtab), $shared && $name !== 'main' ? 0x1F : 0x0F, 1, 0, $o);
                 $strtab .= '_' . $name . "\0";
@@ -183,7 +185,13 @@ final class ObjectWriter
         $rel = [];
         $r0 = '';
         foreach ($t->relocAt as $i => $at) {
-            $r0 .= Text::le32($at & Text::OFF_MASK) . Text::le32($symIdx[$t->relocSym[$i]] | (1 << 27) | Target::machoReloc($at >> Text::TYPE_SHIFT));
+            $ty = $at >> Text::TYPE_SHIFT;
+            $add = $ty >> Reloc::ADDEND_SHIFT;
+            if ($add !== 0) {
+                // ARM64_RELOC_ADDEND (10) right before the PAGE21 / PAGEOFF12 it qualifies: the addend in r_symbolnum
+                $r0 .= Text::le32($at & Text::OFF_MASK) . Text::le32($add | (2 << 25) | (10 << 28));
+            }
+            $r0 .= Text::le32($at & Text::OFF_MASK) . Text::le32($symIdx[$t->relocSym[$i]] | (1 << 27) | Target::machoReloc($ty & Reloc::TYPE_MASK));
         }
         $rel[0] = $r0;
         $rel[2] = self::dataRelocs($pdOff, $relocs, $symIdx);

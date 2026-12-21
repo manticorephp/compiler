@@ -25,6 +25,12 @@ use Compile\Mir\Type;
 trait LowerCellObjects
 {
     private int $nCellRecv = 0;
+    /**
+     * class-id vreg → the descriptor vreg it was loaded from ({@see cellCid}), in the function being lowered: a class
+     * switch compares the descriptor's address (one per class in a native program) instead of the 64-bit class id
+     * @var array<int, int>
+     */
+    private array $cidDesc = [];
 
     /**
      * `$base[$k]` whose cell base is a fresh temp: the site holds the base ({@see holdCellResult}) and the access reads it
@@ -73,6 +79,7 @@ trait LowerCellObjects
         $this->emit(new LirOp('ldh', $desc, [$o], MemoryAbi::OBJECT_DESCRIPTOR_OFFSET));
         $cid = $this->f->newVreg();
         $this->emit(new LirOp('ldh', $cid, [$desc], MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET));
+        $this->cidDesc[$cid] = $desc;
         return $cid;
     }
 
@@ -116,8 +123,7 @@ trait LowerCellObjects
         $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'ne', $bad->id, $ok->id));
         if ($nonObj === null) {
             $saved = $this->enterCold($bad);
-            $tn = $this->call(CellRuntime::VALNAME, [$c, $this->kInt(CellRuntime::K_CELL)], 's');
-            $this->raise('Error', $this->call(Runtime::CONCAT, [$this->lit($errPrefix), $tn], 's'), true);
+            $this->raiseParts('Error', [[$this->lit($errPrefix), 's'], [$c, 'v']]);
             $this->cur = $saved;
         } else {
             $this->start($bad);
@@ -131,11 +137,14 @@ trait LowerCellObjects
         $name = $this->bindCellRecv($c);
         $only = $this->unserOnly;
         $this->unserOnly = null;
+        $po = $this->ptabOnly;
+        $this->ptabOnly = null;
         /** @var array<string, string[]> $groups */
         $groups = [];
         foreach ($this->ct->classes as $k => $_) {
             $k = (string)$k;
-            if ($this->cellArmClass($k) && ($base === '' || $this->ct->isA($k, $base)) && ($only === null || $this->unserCode($k, $only))) {
+            if ($this->cellArmClass($k) && ($base === '' || $this->ct->isA($k, $base)) && ($only === null || $this->unserCode($k, $only))
+                && ($po === null || \in_array($k, $po, true))) {
                 $groups[$key($k)][] = $k;
             }
         }
@@ -165,13 +174,25 @@ trait LowerCellObjects
         $this->armSeq[] = 0;
         $this->armSlots[] = [];
         $np = \count($this->armSeq);
+        // the descriptor's address against each class's descriptor symbol (adrp + add) costs less than its 64-bit class id
+        // (movz + 3 movk); every object of a class carries that class's one descriptor
+        $desc = $this->cidDesc[$cid] ?? -1;
         foreach ($groups as $ks) {
             $armB = $this->f->newBlock();
             $skip = null;
             if ($j < $last) {
                 foreach ($ks as $k) {
                     $next = $this->f->newBlock();
-                    $this->emit(new LirOp('cbr', -1, [$cid, $this->kInt($this->ct->classId($k))], 0, false, '', 'eq', $armB->id, $next->id));
+                    if ($desc >= 0 && $k !== 'Closure' && $k !== 'Generator') {
+                        // (Closure and Generator objects carry a descriptor per closure / generator body; a class no `new`
+                        // reached has none: a bare one, which no object carries, keeps the symbol defined)
+                        $sym = $this->ct->descSym($k);
+                        $this->ptrData[$sym] ??= \pack('P', $this->ct->classId($k)) . \str_repeat("\0", ClassTable::descriptorSize() + 32);
+                        $test = [$desc, $this->adrSym($sym)];
+                    } else {
+                        $test = [$cid, $this->kInt($this->ct->classId($k))];
+                    }
+                    $this->emit(new LirOp('cbr', -1, $test, 0, false, '', 'eq', $armB->id, $next->id));
                     $this->start($next);
                 }
                 $skip = $this->cur;
@@ -413,7 +434,7 @@ trait LowerCellObjects
      * private / protected from here); a non-object is "Call to a member function m() on <type>". The arguments are
      * evaluated inside each arm (php: after the method is found). The site gets an owned cell.
      */
-    private function cellMethodCall(MethodCall_ $n): int
+    private function cellMethodCall(MethodCall_ $n, string $base = ''): int
     {
         // the site's class: a cell, or the one class every target answers (the front end typed it so); void → a dropped cell
         $want = self::kind($n->type);
@@ -421,6 +442,16 @@ trait LowerCellObjects
         $m = $n->method;
         $mark = \count($this->tmpV);
         [$c, $owned] = $this->cellRecv($n->object, $n->args);
+        $tsp = $this->inCellHelper ? (self::$cellHelpers[$this->fn] ?? null) : null;
+        if ($tsp !== null && $tsp->tab) {
+            // a table-backed helper's body: the lookup (`k`), or the lookup and the call (`m`)
+            $d = $this->cellTabCall($n, $c, $tsp->kind === 'k');
+            $this->truncTmp($mark);
+            if ($owned) {
+                $this->cellDrop($c);
+            }
+            return $d;
+        }
         $shared = $this->cellShareMeth($n);
         if ($shared !== null) {
             // the arms are the shared helper's: the receiver and the arguments are the site's ({@see LowerCellShare})
@@ -428,7 +459,10 @@ trait LowerCellObjects
                 $this->cellShareCall($shared[1], $c, $n->line);
             }
             $sargs = \array_merge([new LoadLocal($this->bindCellRecv($c), Type::cell())], $n->args);
-            if (self::cellMethShort($n)) {
+            if (self::$cellHelpers[$shared[0]]->tab) {
+                $sargs = \array_merge($sargs, $this->cellTabScope());
+                $sargs[] = new \Compile\Mir\Call('__nat_dsite', [new \Compile\Mir\StringConst($this->dynSiteAt($n->line), Type::string_())], Type::int_());
+            } elseif (self::cellMethShort($n)) {
                 $sargs[] = new \Compile\Mir\StringConst($this->fd->file !== '' && $n->line > 0 ? ' in ' . $this->fd->file . ' on line ' . (string)$n->line : '', Type::string_());
             }
             $call = new \Compile\Mir\Call($shared[0], $sargs, $want === '' ? Type::void() : self::cellMethodResult($n->type));
@@ -441,10 +475,18 @@ trait LowerCellObjects
             }
             return $want === '' ? $this->kInt(0) : $d;
         }
-        $key = function (string $k) use ($m): string {
+        /** @var array<string, string[]> $calls `call:<__call fn>` → its classes (the `__call` arms of this site) */
+        $calls = [];
+        $callEntry = null;
+        $callArgs = '';
+        $inner = false;
+        $key = function (string $k) use ($m, &$calls): string {
             $fn = $this->ct->methodFn($k, $m);
             if ($fn === '') {
                 $call = $this->ct->methodFn($k, '__call');
+                if ($call !== '' && $m !== '__call' && !$this->cellCheck) {
+                    $calls['call:' . $call][] = $k;
+                }
                 return $call !== '' && $m !== '__call' ? ($this->cellCheck ? 'ok' : 'call:' . $call) : 'undef';
             }
             $meta = $this->ct->classes[$k]->methodMeta[$m] ?? null;
@@ -453,8 +495,38 @@ trait LowerCellObjects
             }
             return $this->cellCheck ? 'ok' : 'fn:' . $fn;
         };
-        $arm = function (string $k, Node $recv, int $cid) use ($n, $m, $key, $rk): int {
+        $arm = function (string $k, Node $recv, int $cid) use ($n, $m, $key, $rk, &$arm, &$calls, &$callEntry, &$callArgs, &$inner): int {
             $g = $key($k);
+            if (\str_starts_with($g, 'call:') && !$inner && \count($calls) > 1) {
+                // several `__call` bodies: the first such arm builds `[$m, [args]]` once and switches over the bodies;
+                // the others branch to it (an arm per class each built the argument array)
+                if ($callEntry !== null) {
+                    $this->br($callEntry);
+                    $this->start($this->f->newBlock());
+                    return $this->cellZero($rk);
+                }
+                $callEntry = $this->cur;
+                /** @var \Compile\Mir\ArrayElement_[] $els */
+                $els = [];
+                foreach ($n->args as $a) {
+                    $els[] = new \Compile\Mir\ArrayElement_(null, $a);
+                }
+                $mark = \count($this->tmpV);
+                $arr = $this->expr(new \Compile\Mir\ArrayLit($els, Type::vec(Type::cell())));
+                $this->pushTmp($arr, 'a');
+                $callArgs = "\0cargs" . (string)$this->nCellRecv++;
+                $this->locals[$callArgs] = $arr;
+                $this->localKind[$callArgs] = 'a';
+                $d = $this->cellJoinVreg($rk);
+                $join = $this->f->newBlock();
+                $inner = true;
+                $this->cidSwitch($calls, $cid, $recv instanceof LoadLocal ? $recv->name : '', $arm, $rk, $d, $join);
+                $inner = false;
+                $this->start($join);
+                $this->truncTmp($mark);
+                $this->arrRelease($arr);
+                return $d;
+            }
             if ($g === 'undef') {
                 $this->raiseClassMsg($cid, 'Call to undefined method ', '::' . $m . '()');
                 return $this->cellZero($rk);
@@ -475,7 +547,7 @@ trait LowerCellObjects
                 foreach ($n->args as $a) {
                     $els[] = new \Compile\Mir\ArrayElement_(null, $a);
                 }
-                $args = [new \Compile\Mir\StringConst($m, Type::string_()), new \Compile\Mir\ArrayLit($els, Type::vec(Type::cell()))];
+                $args = [new \Compile\Mir\StringConst($m, Type::string_()), $inner ? new LoadLocal($callArgs, Type::vec(Type::cell())) : new \Compile\Mir\ArrayLit($els, Type::vec(Type::cell()))];
             } else {
                 $fn = \substr($g, 3);
                 $static = $this->ct->classes[$k]->methodMeta[$m]->isStatic ?? false;
@@ -538,12 +610,23 @@ trait LowerCellObjects
                 $this->start($this->f->newBlock());
                 return $this->cellZero($rk);
             }
+            $void = $rt->kind === Type::KIND_VOID;
+            if ($tk !== $rk && ($void || ($tk !== '' && $rk === 's'))) {
+                // a `__call` forwarder (`: void`, or returning mixed / another class: Process\Pipe's PendingProcess where
+                // the site reads Throwable::getMessage) where the site reads what the other classes of the name answer: its
+                // cell (null when void) as that class, php's TypeError when it is not one
+                $cv = $void ? $this->cellConst(MemoryAbi::CELL_NULL) : $this->ownedCell($r, $rt);
+                if ($rk === 'i' || $rk === 'f') {
+                    return $this->typedResult($n->type, $cv);
+                }
+                return $this->unboxTo($n->type, $cv, $k . '::' . $m . '(): Return value must be of type ' . $n->type->toString() . ', ', ' returned', true);
+            }
             if ($tk !== $rk) {
                 $this->reject('method ' . $k . '::' . $m . ' into', $n->type->toString() . ' from ' . $rt->toString());
             }
             return $r;
         };
-        $d = $this->cellObjSwitch($c, $rk, $key, $arm, null, 'Call to a member function ' . $m . '() on ');
+        $d = $this->cellObjSwitch($c, $rk, $key, $arm, null, 'Call to a member function ' . $m . '() on ', $base);
         $this->truncTmp($mark);
         if ($owned) {
             $this->cellDrop($c);
@@ -555,6 +638,100 @@ trait LowerCellObjects
         return $d;
     }
 
+    /**
+     * A table-backed method-call helper's scope operands for the function being lowered: its class id (0 global code,
+     * {@see MemoryAbi::MTAB_SCOPE_ANY} for a bound closure, which sees every member as {@see visibleFrom} has it) and name.
+     * @return Node[]
+     */
+    private function cellTabScope(): array
+    {
+        $cls = $this->fnClass();
+        $scope = isset(self::$bound[$this->fn]) ? MemoryAbi::MTAB_SCOPE_ANY : ($cls === '' ? 0 : $this->ct->classId($cls));
+        return [new IntConst($scope, Type::int_()), new \Compile\Mir\StringConst($cls === '' ? '' : \ltrim($this->ct->classes[$cls]->display(), '\\'), Type::string_())];
+    }
+
+    /**
+     * The body of a table-backed method-call helper ({@see LowerCellShare::cellMethodHelpers}), `$c->m(args)` through the
+     * method-name table: the helper's inline cache by (class id, calling scope); on a miss (or a non-object)
+     * `__nat_meth_res` — the row's lookup and visibility from the scope operand, the cache fill, php's Error for a
+     * non-object or an undefined / inaccessible method. A lookup helper (`$lookup`) stops there: its site runs the arguments
+     * after it. Else the arguments (the helper's parameters) boxed into the frame's argument slots and one call of the
+     * entry's thunk `(env, argc, argv, object, entry)` (a `__call` class's entry holds `__nat_magic_call`); the value is the
+     * result cell converted to the helper's result type (owned).
+     */
+    private function cellTabCall(MethodCall_ $n, int $c, bool $lookup): int
+    {
+        $m = $n->method;
+        $live = $n->ownLive !== [] ? $n->ownLive : $this->stmtLive;
+        $p = $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
+        $scope = $this->expr(new LoadLocal('__scope', Type::int_()));
+        $sym = 'nrt_mic_' . $this->f->symbol . '_' . (string)$this->f->nextVreg;
+        $this->rt->bss[$sym] = MemoryAbi::MTAB_IC_SLOTS * MemoryAbi::MTAB_IC_ENTRY;
+        $ic = $this->adrSym($sym);
+        $e = $this->f->newVreg();
+        $got = $this->f->newBlock();
+        $miss = $this->f->newBlock();
+        $obj = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT)], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'ne', $miss->id, $obj->id));
+        $this->start($obj);
+        $key = $this->icKey($this->cellCid($c), $scope);
+        $this->emit(new LirOp('mov', $e, [$this->icSlot($ic, $key)]));
+        $this->emit(new LirOp('cbr', -1, [$this->ldw($e, 0), $key], 0, false, '', 'eq', $got->id, $miss->id));
+        $this->start($miss);
+        $r = $this->f->newVreg();
+        $this->emit(new LirOp('call', $r, [$c, $this->lit($m), $this->lit(\strtolower($m)), $scope, $this->expr(new LoadLocal('__sname', Type::string_())), $ic], 0, false, self::symbol(self::MRES)));
+        $this->checkExc($live);
+        $this->emit(new LirOp('mov', $e, [$r]));
+        $this->br($got);
+        $this->start($got);
+        if ($lookup) {
+            return $this->kInt(0);
+        }
+        // (the arguments are the helper's parameters: nothing between the lookup and the call refills the cache)
+        $th = $this->ldw($e, MemoryAbi::MTAB_IC_THUNK);
+        $env = $this->alu('and', $p, $this->ldw($e, MemoryAbi::MTAB_IC_MASK));
+        $mark = \count($this->tmpV);
+        /** @var array<int, array{0: string, 1: int}> $rel */
+        $rel = [];
+        /** @var int[] $vals */
+        $vals = [];
+        foreach ($n->args as $a) {
+            [$v, $raw] = $this->boxNode($a);
+            if ($this->cellOwned($a)) {
+                $this->pushTmp($v, 'c');
+                $rel[] = ['c', $v];
+            } elseif ($raw >= 0 && $this->rawRel($a) !== '') {
+                $this->pushTmp($raw, $this->rawRel($a));
+                $rel[] = [$this->rawRel($a), $raw];
+            }
+            $vals[] = $v;
+        }
+        $argc = \count($vals);
+        $base = $this->slotTop;
+        $argv = $this->kInt(0);
+        if ($argc > 0) {
+            $this->slotTop += $argc;
+            $this->f->frameSlots = \max($this->f->frameSlots, $this->slotTop);
+            $argv = $this->fslot($base);
+            foreach ($vals as $i => $v) {
+                $this->emit(new LirOp('st', -1, [$v, $argv], 8 * $i));
+            }
+        }
+        $this->emit(new LirOp('st', -1, [$this->expr(new LoadLocal('__site', Type::int_())), $this->adrSym(self::DYN_SITE)], 0));
+        $out = $this->cellMark($this->f->newVreg());
+        $this->emit(new LirOp('calli', $out, [$th, $env, $this->kInt($argc), $argv, $c, $e], 0, false, self::symbol(self::MMAGIC) . ',*'));
+        $this->slotTop = $base;
+        $this->checkExc($live);
+        $this->truncTmp($mark);
+        foreach ($rel as [$k, $v]) {
+            $this->releaseKind($k, $v);
+        }
+        if (self::kind($n->type) === '') {
+            $this->cellDrop($out);
+            return $this->kInt(0);
+        }
+        return $this->cellResult($n->type, $out);
+    }
     /**
      * The arguments of `$n` for target `$fd` (the front end typed them against no signature): an argument of
      * another type than its parameter goes through php's coercion as a cell ({@see LowerCells::cellArg}); too few
@@ -575,10 +752,7 @@ trait LowerCellObjects
             $post = ' and ' . ($req === $np ? 'exactly' : 'at least') . ' ' . (string)$req . ' expected';
             if ($this->inCellHelper && isset($this->localKind['__at'])) {
                 // a shared helper: the site's position is its last parameter
-                $m1 = $this->call(Runtime::CONCAT, [$this->lit($pre), $this->expr(new LoadLocal('__at', Type::string_()))], 's');
-                $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit($post)], 's');
-                $this->release($m1);
-                $this->raise('ArgumentCountError', $m2, true);
+                $this->raiseParts('ArgumentCountError', [[$this->lit($pre), 's'], [$this->expr(new LoadLocal('__at', Type::string_())), 's'], [$this->lit($post), 's']]);
             } else {
                 $this->raise('ArgumentCountError', $this->lit($pre . ($this->fd->file !== '' && $n->line > 0 ? ' in ' . $this->fd->file . ' on line ' . (string)$n->line : '') . $post), false);
             }
@@ -922,11 +1096,8 @@ trait LowerCellObjects
                 $next = $this->f->newBlock();
                 $this->emit(new LirOp('cbr', -1, [$cid, $this->kInt($ec)], 0, false, '', 'eq', $bad->id, $next->id));
                 $saved = $this->enterCold($bad);
-                $this->rt->needsCname = true;
-                $m1 = $this->call(Runtime::CONCAT, [$this->lit($p === 'name' || $p === 'value' ? 'Cannot modify readonly property ' : 'Cannot create dynamic property '), $this->call(CellRuntime::CNAME, [$cid], 's')], 's');
-                $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit('::$' . $p)], 's');
-                $this->release($m1);
-                $this->raise('Error', $m2, true);
+                $this->raiseParts('Error', [[$this->lit($p === 'name' || $p === 'value' ? 'Cannot modify readonly property ' : 'Cannot create dynamic property '), 's'], [$cid, 'n'],
+                    [$this->lit('::$' . $p), 's']]);
                 $this->cur = $saved;
                 $this->start($next);
             }
@@ -1178,11 +1349,7 @@ trait LowerCellObjects
             $ok = $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_ARRAY) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'ne', $bad->id, $ok->id));
             $saved = $this->enterCold($bad);
-            $tn = $this->call(CellRuntime::VALNAME, [$cv, $this->kInt(CellRuntime::K_CELL)], 's');
-            $m1 = $this->call(Runtime::CONCAT, [$this->lit('Cannot assign '), $tn], 's');
-            $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit($suffix)], 's');
-            $this->release($m1);
-            $this->raise('TypeError', $m2, true);
+            $this->raiseVal('TypeError', 'Cannot assign ', $cv, $suffix);
             $this->cur = $saved;
             $this->start($ok);
             $v = $this->aluK('andi', $cv, MemoryAbi::CELL_PAYLOAD_MASK);
@@ -1213,11 +1380,7 @@ trait LowerCellObjects
             $good = $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$ok], 0, true, '', 'eq', $bad->id, $good->id));
             $saved = $this->enterCold($bad);
-            $tn = $this->call(CellRuntime::VALNAME, [$cv, $this->kInt(CellRuntime::K_CELL)], 's');
-            $m1 = $this->call(Runtime::CONCAT, [$this->lit('Cannot assign '), $tn], 's');
-            $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit($suffix)], 's');
-            $this->release($m1);
-            $this->raise('TypeError', $m2, true);
+            $this->raiseVal('TypeError', 'Cannot assign ', $cv, $suffix);
             $this->cur = $saved;
             $this->start($good);
             $v = $this->f->newVreg();
@@ -1230,11 +1393,7 @@ trait LowerCellObjects
             $this->start($vj);
         } elseif ($pk === 'o' && \in_array(self::kind($val->type), ['i', 'f', 's', 'a'], true) && $val->type->kind !== Type::KIND_NULL) {
             // a scalar or array into an object slot (a dynamic name picked it): php's TypeError
-            $tn = $this->call(CellRuntime::VALNAME, [$cv, $this->kInt(CellRuntime::K_CELL)], 's');
-            $m1 = $this->call(Runtime::CONCAT, [$this->lit('Cannot assign '), $tn], 's');
-            $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit($suffix)], 's');
-            $this->release($m1);
-            $this->raise('TypeError', $m2, true);
+            $this->raiseVal('TypeError', 'Cannot assign ', $cv, $suffix);
             $this->start($this->f->newBlock());
             $this->truncTmp($mark);
             return;

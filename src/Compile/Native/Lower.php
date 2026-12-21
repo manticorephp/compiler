@@ -92,6 +92,7 @@ final class Lower
     use LowerRefl;
     use LowerRefs;
     use LowerNum;
+    use LowerPtab;
     use LowerUnser;
 
     /** @var array<string, bool> codegen builtins the native backend lowers itself (their stdlib twins are not compiled) */
@@ -361,7 +362,7 @@ final class Lower
                 $out .= '          e.g. ' . (\strlen($e) > 200 ? \substr($e, 0, 200) . '…' : $e) . "\n";
             }
         }
-        if (\getenv('NBE_REFUSE_ALL') === 'all') {
+        if (\getenv('NBE_REFUSE_ALL') !== '1') {
             foreach (self::$refusals as $fn => $msg) {
                 $out .= '  ' . $msg . "\n";
             }
@@ -492,6 +493,8 @@ final class Lower
         self::resetClosures();
         self::$lateCell = [];
         self::$lateIface = [];
+        self::$cellSeen = [];
+        self::$newList = [];
         self::$enumDefs = $m->enums;
         /** @var string[] $arms */
         $arms = [];
@@ -984,6 +987,7 @@ final class Lower
             }
         }
         self::$dead = \array_merge($arms, $uninitDead);
+        self::cellTabCover($ct, $seen);
         return $out;
     }
 
@@ -1164,6 +1168,7 @@ final class Lower
         }
         $this->exprDepth = 0;
         $this->f = $this->genPhase === 1 ? new LirFunc($fd->name . '$gen', self::symbol($fd->name . '$gen')) : new LirFunc($fd->name, self::symbol($fd->name));
+        $this->cidDesc = [];
         // a stdlib / prelude/native body (or a method of such a class) has no user file: its frames print bare, as php's internal ones
         $cut = \strpos($fd->name, '__');
         $internal = isset(StdlibSource::$internal['f:' . \strtolower($fd->name)])
@@ -1278,7 +1283,13 @@ final class Lower
         $this->refKinds();
         $this->refEntry();
         $this->numLocalsEntry($fd);
+        $coalescedInts = self::coalescedLocals($fd->body);
         foreach ($this->localKind as $name => $k) {
+            if ($k === 'i' && isset($coalescedInts[$name]) && !isset($this->locals[$name]) && !$this->isRef($name)) {
+                // an int / bool local tested by `??` may be read before any store (`$failed ?? false` after the `catch`
+                // that sets it): its slot starts at 0, the zero default that `??` answers for it
+                $this->emit(new LirOp('const', $this->local($name), [], 0));
+            }
             if (($k === 's' || $k === 'a' || $k === 'c' || $k === 'o') && !isset($this->locals[$name]) && !$this->isRef($name)) {
                 if ($k === 's') {
                     // a string local read before its first store is null: the readable null string
@@ -1327,6 +1338,7 @@ final class Lower
         if ($this->genPhase === 1) {
             $this->genSuspend();
         }
+        $this->traceExit();
         $this->prune();
         return $this->f;
     }
@@ -1671,11 +1683,30 @@ final class Lower
         return $k === Type::KIND_CELL || $k === Type::KIND_CLOSURE ? 'c' : '';
     }
 
+    /** @return array<string, bool> the locals read as the left of a `??` in `$n` */
+    private static function coalescedLocals(Node $n): array
+    {
+        $out = [];
+        $stack = [$n];
+        while ($stack !== []) {
+            $x = \array_pop($stack);
+            if ($x instanceof \Compile\Mir\NullCoalesce_ && $x->left instanceof LoadLocal) {
+                $out[$x->left->name] = true;
+            }
+            foreach (\Compile\Mir\Walk::children($x) as $c) {
+                if ($c !== null) {
+                    $stack[] = $c;
+                }
+            }
+        }
+        return $out;
+    }
+
     private function reject(string $what, string $type): never
     {
         if (\getenv('NBE_REJECT_TRACE') === '1') {
             // debug: which lowering refused (debugging.md)
-            \fwrite(\STDERR, 'at ' . $this->f->file . ':' . (string)$this->curLine . ': ' . $what . ' : ' . $type . "\n" . (new \Exception())->getTraceAsString() . "\n");
+            \fwrite(\STDERR, 'at ' . $this->f->file . ':' . (string)$this->curLine . ' in ' . $this->fn . ': ' . $what . ' : ' . $type . "\n" . (new \Exception())->getTraceAsString() . "\n");
         }
         $at = '';
         if (\getenv('NBE_REFUSE_ALL') !== false && \getenv('NBE_REFUSE_ALL') !== '') {
@@ -1928,6 +1959,13 @@ final class Lower
             $this->emit(new LirOp('mov', $d, [$r]));
             $this->start($join);
             return $d;
+        }
+        if ($this->mergeX >= 0 && $result === '' && \count($args) === 1 && \str_starts_with($sym, '__nrt_') && $this->helperMayThrow($sym)) {
+            // a pad's release that may run a throwing destructor: the release and the merge over the pad's exception in
+            // one shared helper (inline, the test, the take and the merge call were ~7 instructions a release)
+            $this->emit(new LirOp('call', $this->mergeX, [$args[0], $this->mergeX], 0, false, ObjectRuntime::PX . $sym));
+            $this->goOn($this->f->newBlock());
+            return -1;
         }
         $d = $result === 'f' ? $this->f->newFvreg() : ($result === '' ? -1 : $this->f->newVreg());
         $this->emit(new LirOp('call', $d, $args, 0, false, $sym));
@@ -2383,6 +2421,9 @@ final class Lower
                 $this->cellIncDec($n);
                 return;
             }
+            if ($this->floatIncDec($n) >= 0) {
+                return;
+            }
             $this->int($n);
             if ($this->isRef($n->name)) {
                 $this->refIncDec($n, false);
@@ -2622,8 +2663,8 @@ final class Lower
             return;
         }
         $main = $this->fn === '__main';
-        if ($v !== null && $this->fd->returnType->kind === Type::KIND_NULL && !$main) {
-            // a function the front end typed null (every return a bare null): no caller reads the word ({@see boxNode})
+        if ($v !== null && ($this->fd->returnType->kind === Type::KIND_NULL || $this->fd->returnType->kind === Type::KIND_VOID) && !$main) {
+            // a function the front end typed null / void (every return a bare null or a void call): no caller reads the word ({@see boxNode})
             if (!($v instanceof \Compile\Mir\NullConst)) {
                 $this->stmt($v);
             }
@@ -2642,7 +2683,19 @@ final class Lower
                 $this->leaveArena();
             }
             $this->mainExit();
-            $this->emit($this->nullRet && $this->genPhase !== 1 ? new LirOp('ret', -1, [$this->cellConst(MemoryAbi::CELL_NULL)]) : new LirOp('ret'));
+            // a bare `return;` of a function that returns a value elsewhere: that return type's null (`f(): ?string`, a cell)
+            $rk = $this->genPhase !== 1 && !$main && !$this->fd->isGenerator ? self::kind($this->fd->returnType) : '';
+            if ($this->nullRet && $this->genPhase !== 1) {
+                $this->emit(new LirOp('ret', -1, [$this->cellConst(MemoryAbi::CELL_NULL)]));
+            } elseif ($rk === 'c') {
+                $this->emit(new LirOp('ret', -1, [$this->cellConst(MemoryAbi::CELL_NULL)]));
+            } elseif ($rk === 's') {
+                $this->emit(new LirOp('ret', -1, [$this->nullStr()]));
+            } elseif ($rk === 'o') {
+                $this->emit(new LirOp('ret', -1, [$this->kInt(0)]));
+            } else {
+                $this->emit(new LirOp('ret'));
+            }
             return;
         }
         $k = self::kind($this->fd->returnType);
@@ -4021,6 +4074,11 @@ final class Lower
             if ($fk === 'o' || $fk === 'a' || ($fk === 's' && !self::literalTree($n))) {
                 return $this->rcTernary($n, $fk);
             }
+            if ($fk === '' && $n->type->kind === Type::KIND_VOID && $n->then !== null) {
+                // a void conditional reached as a value (the else arm of the dispatch `$obj::m()` lowers to, or a tail of one): its arms are statements
+                $this->stmtInner($n);
+                return $this->kInt(0);
+            }
             if ($fk === '' || $fk === 'c') {
                 $this->rejectNode($n);
             }
@@ -4058,7 +4116,12 @@ final class Lower
             }
             if ($this->cellIncDecNode($n)) {
                 $c = $this->cellIncDec($n);
-                return $n->type->kind === Type::KIND_CELL ? $c : $this->call(CellRuntime::TO_INT, [$c], 'i');
+                return $n->type->kind === Type::KIND_CELL ? $c
+                    : ($n->type->kind === Type::KIND_FLOAT ? $this->call(CellRuntime::TO_FLOAT, [$c], 'f') : $this->call(CellRuntime::TO_INT, [$c], 'i'));
+            }
+            $fd = $this->floatIncDec($n);
+            if ($fd >= 0) {
+                return $fd;
             }
             $this->int($n);
             if ($this->isRef($n->name)) {
@@ -4128,17 +4191,17 @@ final class Lower
             $this->switchLoose($n);
             return;
         }
-        if (!$fast && ($sk === 'c' || $sk === 's')) {
+        if (!$fast && \in_array($sk, ['c', 's', 'i', 'f'], true)) {
             // a computed cell subject (`switch ($o->p ?? null)`): evaluated once into a synthetic local, compared loosely,
             // an owned cell dropped on the way into the picked body. A computed string beside a non-literal arm (symfony
             // Yaml `switch ($line[$cursor])` with `case $quotation:`) goes the same way, boxed: the cell holds a fresh
-            // string's count
+            // string's count; so does a computed scalar compared loosely (Carbon `switch (round($fraction, 6))`)
             $c = $this->cellOf($n->subject);
-            $own = $sk === 's' ? $this->freshStr($n->subject) : $this->cellOwned($n->subject);
+            $own = $sk === 's' ? $this->freshStr($n->subject) : ($sk !== 'c' || $this->cellOwned($n->subject));
             $name = "\0swsub" . (string)$this->nCellRecv++;
             $this->locals[$name] = $c;
             $this->localKind[$name] = 'c';
-            $sw = new \Compile\Mir\Switch_(new LoadLocal($name, $sk === 's' ? Type::cell() : $n->subject->type), $n->arms);
+            $sw = new \Compile\Mir\Switch_(new LoadLocal($name, $sk === 'c' ? $n->subject->type : Type::cell()), $n->arms);
             $this->switchLoose($sw, $own ? $c : -1);
             return;
         }

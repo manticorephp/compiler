@@ -124,7 +124,7 @@ trait LowerClasses
             $m->isStatic,
             $m->isAbstract,
             $m->isFinal,
-            $m->returnType === null ? '' : $m->returnType,
+            (string)$this->methodDeclReturnType($m),
             $params,
             $this->attrNames($m->attributes),
             $declaringClass,
@@ -201,7 +201,7 @@ trait LowerClasses
                     $p->name, $p->promoted, false, $ro,
                     $p->typeHint === null ? '' : $p->typeHint,
                     $p->default !== null, $decl->name,
-                    $this->attrNames($p->attributes));
+                    $this->attrNames($p->attributes), $p->default instanceof \Parser\Ast\ArrayLit);
             }
         }
         foreach ($decl->properties as $prop) {
@@ -211,7 +211,7 @@ trait LowerClasses
                 $prop->name, $vis, $prop->isStatic, $ro,
                 $prop->typeHint === null ? '' : $prop->typeHint,
                 $prop->default !== null, $decl->name,
-                $this->attrNames($prop->attributes));
+                $this->attrNames($prop->attributes), $prop->default instanceof \Parser\Ast\ArrayLit);
         }
         $seenTraitProp = [];
         foreach ($this->usedTraitsFlat($decl) as $traitName) {
@@ -229,7 +229,7 @@ trait LowerClasses
                     $tprop->name, $vis, $tprop->isStatic, $tprop->isReadonly,
                     $tprop->typeHint === null ? '' : $tprop->typeHint,
                     $tprop->default !== null, $decl->name,
-                    $this->attrNames($tprop->attributes));
+                    $this->attrNames($tprop->attributes), $tprop->default instanceof \Parser\Ast\ArrayLit);
             }
         }
         return $out;
@@ -572,7 +572,7 @@ trait LowerClasses
                         if (!isset($types[$p->name])) { $names[] = $p->name; $promNew[] = $p->name; }
                         $pdoc = $this->docTagType($m->docComment, '@param', $p->name) ?? \Analyze\DocType::promotedVar($p);
                         $peff = $this->effectiveHint($p->typeHint, $pdoc);
-                        $types[$p->name] = $this->lowerTypeHint($peff);
+                        $types[$p->name] = $this->lowerTypeHint($peff)->eraseTypeVars();
                         // untyped promoted param is `mixed`, same as an untyped property
                         if ($peff === null || $peff === '') { $types[$p->name] = Type::cell(); }
                         $arrHinted[$p->name] = $this->isBareArrayHint($peff) || $types[$p->name]->isArray();

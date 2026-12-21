@@ -1,0 +1,4 @@
+hi
+NULL
+2 6
+count(): Argument #1 ($value) must be of type Countable|array, Bag given

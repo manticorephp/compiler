@@ -746,3 +746,359 @@ fresh `HOME` / `MANTICORE_HOME`, object / ThinLTO / build caches off.
 Native split (`MANTICORE_PHASE_TRACE=1`): stdlib index 92 ms (lexing all of `src/Runtime`, the largest single
 item: a disk cache keyed by compiler + file hash, like `PreludeDemand::definedFunctions`, is the next step),
 front end ~100 ms (one round, a 19.6 KB unit), backend 33 ms (115 functions), emit 10 ms, link 50 ms.
+
+### Measured: default output size (2026-12-15, `spike/native-backend-3`)
+
+The native backend has one pipeline: `-O` does not reach it (`Optimize::run` is the same at every level), so the size
+work goes into what it always emits. Instruction census of the symfony-demo binary at eeb11ae8f (`objdump` over the
+whole 524 MB `__text`, 131.1 M instructions):
+
+| what | instructions | share |
+|---|---|---|
+| shadow-stack bookkeeping per traced call (name 4, line 2, file 4, depth word 3; ~1.9 M traced calls) | ~24.7 M | ~19 % |
+| `adrp` (each with its `add`): 10.5 M, of which `nrt_bt` / depth word 2.2 M | ~21 M | ~16 % |
+| `add #32` after a string literal's adrp + add (the header) | 5.8 M | 4.4 % |
+| `mov` register-register (5.7 % into x0–x7: argument set-up), immediate 5.3 %, `xzr` 3.5 % | 24.8 M | 19 % |
+| `movk` (64-bit constants: class ids, NaN-box tags) | 7.8 M | 6 % |
+| spill `ldr` / `str` `[sp]` (+ 2.5 M prologue / epilogue pairs) | 4.9 M | 3.8 % |
+| far spill slots (> 4 KB frames: `mov` + `add xN, sp, xM` per access) | ~1.8 M | ~1.5 % |
+| dead constant defs overwritten in the block | ~0.1 % | |
+
+By symbol: user functions 63 %, closures 11 %, LSB clones 8 %, `__cellmm_` 7 %, `__cellp_R` 3.7 %, `__ndyn` 2.5 %,
+`__cellp_D` 1.8 %, `nrt_ocmp_in` 5.8 MB (1.1 %).
+
+What changed (one commit each, a guard in `tests/native` each):
+
+| change | guard |
+|---|---|
+| an `adr` offset ≤ 4095 rides in the PAGE21 / PAGEOFF12 addend (`ARM64_RELOC_ADDEND`, ELF RELA): a literal is adrp + add | `trace_call_size.sh` (no `add #0x20`) |
+| the depth word is stored at frame entry and restored before each `ret`, not before every call (13 → 8 per traced call); a frame whose named calls all sit on raise paths brackets them instead, and the protocol's ops do not count toward inlining | `trace_call_size.sh` (g: 3535 → 2739 instructions; no store before f's first branch) |
+| a call site's edge into an internal body passes the Throwable to `__nrt_exc_site` only; the marker class test and the line / file offsets live in the helper (~20 instructions less per site pad) | `site_pad_size.sh` (g: 6854 → 5852) |
+
+| app | `__text` before → after | build wall | peak RSS |
+|---|---|---|---|
+| symfony-demo | 524.4 → 473.3 MB (−9.7 %) | 497 → 509 s (machine load) | 7.7 → 7.7 GB |
+| laravel-app | 829.5 → 716.9 MB (−13.6 %) | 834 → 853 s (machine load) | 8.8 → 9.1 GB |
+
+Run time unchanged: bench/cases unserialize, fib, oop, dyn_dispatch, throw_catch, closures, strcat, json_decode_object,
+best-of-7 user time equal to 10 ms; a traced loop of 9e7 small inlined calls 0.09 → 0.08 s, a traced loop through an
+inlined wrapper with a real call 0.26 → 0.27 s. Next by size: the name / line / file stores per traced call (8 instructions; the
+callee could write its own name), spill-slot reuse (far slots and frame size), `mov` coalescing at call arguments.
+
+### Measured: build phases and the second size round (2026-12-15, `spike/native-backend-3` from 917f39a1f)
+
+Where the symfony-demo build goes (`-j 0` = 8 jobs on 10 cores, `NBE_CACHE=0 NBE_REFUSE_ALL=stub`,
+`MANTICORE_PHASE_TRACE=1 NBE_TIME=1 NBE_MEM_TRACE=1`; seconds, parent RSS):
+
+| phase | at 917f39a1f | after | notes |
+|---|---|---|---|
+| front end to `InferTypes` | 0–101 | same | shared with LLVM |
+| TypeCheck, narrow rounds, `NarrowReturns` (full) | 101–165 | same | NarrowReturns 47 s; each narrow `InferTypes` 14–16 s |
+| escape, SpillFreshBases, OwnershipFlow, Verify | 165–185 | same | 3.4 GB |
+| native extern walk (serial) | 34 s | 23 s | stdlib demand check, every round |
+| native fixups (serial) | 10 s | 9 s | |
+| native reach walk (serial) | 37 s | 24 s | 157889 functions both |
+| pre-fork (Lower ctor, `useTrace`, chunking) + lowering in 8 workers | 59 s | 52 s | workers 232 → 211 CPU s |
+| merge, late functions, MIR release, eh leaves, strip, inline graph | 37 s | 30 s | parent peak 5.9 → 5.3 GB here |
+| inline + optimize + regalloc + isel (8 workers) | 71 s | 63 s | CPU: opt 185, regalloc 101, inline 54, ranges 54, isel 42 |
+| objects, emit, link | ~15 s | ~15 s | |
+
+Both walks spent most of their time in one place: a method call on a cell receiver scanned the whole class table
+(`isA`, `walkLive`, `methodFn` per class) at every site. `LowerObjects::cellArms` scans it once per method name and
+afterwards only the classes instantiated since (Throwables and enums do not change).
+
+Size changes (one commit each, a guard in `tests/native` each):
+
+| change | guard |
+|---|---|
+| a traced callee writes its own frame name into its caller's entry at entry, not every call site; an inlined copy writes into the call site's entry (`Inline::inlineAt` retargets the `btn` store to the last `btl` store's entry) | `trace_call_size.sh` (g 2739 → 2445) |
+| a pad's held trace arguments go into the Throwable through `__nrt_hold_{c,o,a}` (one call each) instead of an inline class test, retain, box, append and stamp | `hold_args_size.sh` (h 497 → 458, no inline `nrt_a_append`) |
+| in a landing pad, a release that may run a throwing destructor and the merge of a new exception over the pad's go through one `__nrt_px<helper>` call; a `chkexc` whose two edges meet is a plain branch | `pad_merge_size.sh` (g 339 → 279, no inline `nrt_exc_merge`) |
+| arm64: a data word read or written once through its symbol is `adrp` + `ldr/str [x, sym@PAGEOFF]` (`Reloc::PAGEOFF12_LD64`: Mach-O PAGEOFF12, ELF `R_AARCH64_LDST64_ABS_LO12_NC`) | `adr_fold_size.sh` (g 346 → 343; ELF not linked yet) |
+| spilled values whose intervals never overlap share a stack slot (`RangeScan::shareSlots`, interval colouring in start order) | `spill_share_size.sh` (frame 464 → 208 bytes) |
+| a traced frame stores its file into its entry once at entry (only its own code writes that word); a frame whose named calls sit on raise paths only stores it beside each bracketed call | `trace_call_size.sh` (g 2445 → 2046) |
+
+The first change broke a protocol assumption: a callee that names its own frame writes into the entry below the depth
+word's index, which is its caller's only when the caller bumped the word. A destructor run by a release helper, or a raise
+helper's Throwable constructor, from a frame that had not (no named call on its hot path) renamed that frame's caller's
+entry (`raise_shared`: `Error->__construct()` in place of `rdt()`). A call to a runtime helper that may run program code
+(`Runtime::runsCode`: an indirect call, `__toString` or a PHP function) now counts as a named call for the entry-or-bracket choice (`traceExit`); a raise helper
+`nrt_raise_<id>` sets the word to its capture depth + 1 around the constructor itself and restores it, so raise sites stay
+unbracketed (bracketing them cost 7 % on the unserialize bench: a store-back block beside every null check); case
+`trace_helper_frame` (the destructor's own frame now shows, as in php; the base showed none).
+
+| app | `__text` | build wall | max RSS / peak footprint |
+|---|---|---|---|
+| symfony-demo, 917f39a1f | 473.3 MB | 450 s | 6.23 / 8.08 GB |
+| symfony-demo, after the first five (5c157509e) | 422.9 MB (−10.7 %) | 402 s | 5.56 / 7.88 GB |
+| symfony-demo, all six (40817a2f7) | 415.3 MB (−12.3 %) | 397 s | 6.05 / 7.92 GB |
+| Laravel, 917f39a1f (earlier session) | 716.9 MB | 853 s | 9.1 GB |
+| Laravel, all six (40817a2f7) | 634.7 MB (−11.5 %) | 689 s | 7.17 / 11.87 GB |
+
+Both apps serve byte-identical to php afterwards (demo: blog, post, login, login POST, admin, edit, edit POST; Laravel:
+`/`, `/up`). Bench (55 cases, best of 7, vs 917f39a1f): geomean 0.999; unserialize back to 1.00 after the raise-helper
+change above. `typed_coerce` and `crc32` were ~5 % slower: a traced leaf called in a loop paid the callee-side name
+store (load the depth word, mask, step back one entry, mask again, store: about five instructions more per call than the
+caller's store into an entry it already holds). A leaf (no call of a compiled function, method call, invocation or `new`
+in its MIR: `LowerExceptions::leafBody`) now keeps the call-site store; a guard entry in front of `nrt_bt` would save
+one of those instructions only. After it: geomean 0.996, `typed_coerce` 0.99, `crc32` 0.98 (A/B alternating, 21 runs,
+equal min on the noisy small cases); symfony-demo `__text` 415.3 → 415.5 MB (+0.04 %), bench cases' `__text` sum
+equal (10.766 → 10.764 MB). Linux arm64 (lima): trace, exc_, str, fiber_, gen_, crash_, json groups pass (one
+`new_dyn_registry` leak line fails with 917f39a1f too); the ELF objects carry `R_AARCH64_LDST64_ABS_LO12_NC`.
+
+By family (symfony-demo, 917f39a1f → 5c157509e, MB): user functions 218.4 → 186.5, LSB clones 39.6 → 35.4, rtramp
+36.9 → 32.5, other `__mc_` 36.2 → 34.2, `__cellmm_` 33.0 → 30.7, closures 29.6 → 26.5, `__ndyn` 26.6 → 25.1,
+`__cellp_R` 12.7, `__cellp_D` 9.8 (unchanged: not traced).
+
+Next by size: an rtramp argument read (~38 instructions with the missing-key raise and the reference unwrap, 7.7 % of the
+demo in rtramps); `__nrt_a_alloc` inlined at a literal site keeps a `mul` and the size-class arithmetic of constant
+arguments (its `esz` / `cap` have two defs, so `LocalOpt` does not fold them across blocks); the class-descriptor compare
+chains (`adrp`, `add`, `cmp`, `b.eq` per arm: 5 M `b.eq` in the demo) as a table; `mov` is 21 % of all instructions.
+Next by build time: the extern walk could be skipped in the final stdlib round when the reach walk reports the same
+demand; the front end (185 s of 400) is shared with LLVM.
+
+### Measured: the third size round (2026-12-16, `spike/native-backend-3` from cba2bc50e)
+
+Census of the symfony-demo at cba2bc50e (`__text` 415.5 MB, 104.3 M instructions, 252528 text symbols). By family:
+user functions 157.0 MB (37.8 %), LSB clones 34.6 (8.3 %; Twig `Node::__toString` alone 10.7 MB in copies), rtramps
+32.4 (7.8 %, 30436 functions), closures 27.1, scoped `__cellmm_` 20.5 + shared 9.2, other `__mc_` 19.3, closure
+`__ndyn` 14.6 (4 functions), scoped `__cellp_R` 12.7 (16 × ~1 MB), scoped `__cellp_` 10.8, `__mc_unser` 10.6,
+`__ndyn` 10.4, `__mc_pset` 8.2, scoped `__cellp_D` 7.5, `nrt_ocmp_in` 5.8 (one function). 41 functions of 1 MB or more
+hold 82 MB. Opcodes: `mov` 21.4 %, `cmp` 8.7 %, `add` 8.5 %, `adrp` 7.0 %, `b` 6.8 %, `bl` 6.6 %, `movk` 6.4 %.
+Class-id compares (`mov` + 3 `movk` + `cmp` + `b.eq`, 24 bytes each): 842 k compares in 429 k runs towards one target
+(a set membership: instanceof, catch, typed slot), 420 k of them in runs of three or more; rtramps 196 k, LSB 217 k.
+
+Changes (one commit each, a guard in `tests/native` each, all run by a full host `run.sh`):
+
+| change | guard |
+|---|---|
+| a class-set test past two ids (instanceof, instanceof of a cell, typed object slot, closure binding, catch) binary-searches one sorted, content-named id table (`__nrt_cid_in`); the class the site names is compared inline first (the exact class is the common case: without it a throw-and-catch loop paid 12 %) | `cid_in_size.sh` (72 → 0 bytes per class) |
+| a reflection trampoline reads each argument of its pack through one `__nrt_x_elem_at` call (lookup, hint conversion, reference unwrap; the missing key raises beside it) | `rtramp_arg_size.sh` (157 → 61 bytes per argument) |
+| a method scope that sees no non-public declaration of the property (none declared in its line, none of its ancestors) shares the global property read / isset helper instead of a scoped copy | `read_scope_share_size.sh` (14 → 3 helpers) |
+| `static::class` in an instance method of a class reads `get_class($this)`: no per-descendant LSB copy of the method for it (shared front end, `LowerExprs`) | `lsb_static_class_size.sh` (100 → 60 copies) |
+| `==` / `<=>` of two objects of one plain class (no compare mark or keys) find the class's property table (`{offset, kind, box, init word, init bit}` per property, identical layouts shared) by binary search and walk it in one loop | `ocmp_size.sh` (1222 → 0 bytes per class) |
+
+| app | `__text` | build wall | max RSS / peak footprint |
+|---|---|---|---|
+| symfony-demo, cba2bc50e | 415.5 MB | 431 s | 5.78 GB |
+| symfony-demo, first four (0f36e2520) | 323.8 MB (−22.1 %) | 390 s | 5.18 / 7.36 GB |
+| symfony-demo, all five (836817672) | 318.1 MB (−23.4 %) | 407 s (load 30+) | 4.91 / 6.94 GB |
+| Laravel, cba2bc50e | 634.7 MB | 689 s | 7.17 / 11.87 GB |
+| Laravel, all (47e3890ec) | 579.2 MB (−8.7 %) | 693 s | 6.62 / 11.70 GB |
+
+The LLVM build of the demo is ~338 MB: the default native output is now below it.
+
+By family (symfony-demo, cba2bc50e → all five, MB): user functions 157.0 → 136.9, LSB clones 34.6 → 8.1, rtramps 32.4 →
+18.1, closures 27.1 → 22.3, scoped `__cellmm_` 20.5 → 14.0 (their arms no longer carry the class-set chains), scoped
+`__cellp_` 10.8 → 0.8, scoped `__cellp_R` 12.7 → 8.4 (16 → 10 functions), scoped `__cellp_Rq` 3.8 → 2.8, shared
+`__cellmm_` 9.2 → 6.9, `nrt_ocmp_in` 5.8 → 0.02; `__mc_unser` 10.6, `__ndyn` 10.4 → 9.6, closure `__ndyn` 14.6 → 13.2,
+`__mc_pset` 8.2 → 7.8, scoped `__cellp_D` 7.5 unchanged.
+
+Both apps serve byte-identical to php afterwards (demo: blog, post, page 2, rss, login, login POST, admin, edit, edit
+POST, edit after; Laravel: `/`, `/up`). Native suite 798/0 plus every size guard; arraytypes gate clean. Bench (55
+cases, best of 7, vs cba2bc50e, machine load 8–35 from other sessions): geomean 0.993; the outliers rerun A/B
+alternating 21 times: `throw_catch` 1.13 → 0.98–1.00 after the inline named-class compare; `sort` 1.07–1.09,
+`ksort_asort` 1.03–1.05, `json_deep` / `json_decode_records` 1.04 with every function on their path byte-identical
+to the base (instructions equal, `adrp` pages differ: `nrt_ocmp_in` shrank 13.8 KB in front of them, a layout shift;
+padding the base the other way moved `sort` 18.6–19.5 ms); `refslot` 0.65, `dijkstra` 0.88, the rest within ±3 %.
+
+Not done, and why:
+
+- the scoped store / unset helpers (`__ndyn`, `__cellp_u`) and the scoped method-call helpers (`__cellmm_`): their
+  messages name the calling scope (`Cannot modify readonly property X::$p` from scope / "Call to private method
+  X::m() from scope S"), so a shared helper needs the scope name as a run-time argument;
+- LSB copies made by a forwarding `self::` / `parent::` call (`sawStaticUse` at the call): a method that only forwards
+  to a method that never reads `static` needs no copy, which wants a fixpoint over the call graph before the drain; the
+  remaining 8.1 MB is a long tail (375 bases, the largest 1.1 MB);
+- `__mc_pset` (8609 per-property setters, ~120 instructions each with the type check and the TypeError message):
+  a shared cold raise helper would save ~0.7 MB.
+
+The structural ceiling. What still separates this output from a compact one is whole-program dispatch by name,
+materialized per scope: the dynamic property switches (`__cellp_R/D/Rq`, `__ndyn`, closure `__ndyn`, about 45 MB in a
+few dozen functions of 1–4.6 MB each) compare the name against every declared property and then the class id against
+every class that declares it. A per-class name → slot table (hashed, built at compile time beside the descriptor) read
+by one runtime helper would turn those 45 MB into tables of a few MB, at the price of a hash probe per dynamic access
+(today's switch is a string compare chain, so probably not slower). The same table would serve `__mc_pset` / `pget`
+and the unserialize stores. The rest is user code (137 MB, 43 %): `mov` is a fifth of all instructions (spill traffic
+of a linear-scan allocator without rematerialization of constants), and a class id is a 64-bit hash (4 instructions
+per compare; dense per-program ids would make it 1–2 and allow range tests for a class and its subclasses).
+Laravel shows the same shape louder: method calls on a cell receiver (`__cellmm_`, shared 66 MB + scoped 66 MB, 23 %)
+and closures (89 MB) lead, and its scoped dynamic reads (`__cellp_R/D/Rq`, 66 MB in 141 functions) did not collapse:
+almost every Laravel class declares some non-public property, so a dynamic name keeps its scope. A per-class method
+table by name (the same hashed table, methods beside properties) is the matching structural step for `__cellmm_`.
+Estimated from the families those two tables replace: the demo near 260 MB, Laravel near 400 MB; peepholes on what
+remains are worth a few percent each.
+
+### Measured: the fourth size round (2026-12-17, `spike/native-backend-3` from 0bde982fc)
+
+Census at 0bde982fc (after name tables stage 2). symfony-demo `__text` 266.0 MB (nm families, 253.7 MB): user
+functions 153.3 MB (60 %), closures 20.4, rtramps 17.3, `__mc_unser` 10.0, LSB clones 7.7, `__mc_pset` 7.4 (8609),
+shared `__cellmm_` 4.5. 66.5 M instructions: `mov` 16.3 M (2.66 M of them `mov xN, xzr`), `bl` 5.4 M, `adrp` 4.7 M;
+spill traffic through x16: `mov x16, xzr; str x16` 392 k, `ldr x16; mov xN, x16` 446 k; 12684 `get_debug_type` calls,
+10008 of them in `__mc_pset` typed-slot messages. Laravel `__text` 423.1 MB (403.5 MB in families): user 161.7,
+closures 64.8 (rebound closures of 2.2–5.6 MB each: `$this->$k` in a `Closure::bind` body lowered the switch over
+every class inline), shared `__cellmm_` 50.4 (1594 helpers over 20 KB, 47.7 MB: names few classes declare and dozens
+of `__call` classes answer stayed switches under the table threshold), LSB 23.7, rtramps 22.4, scoped `__cellmm_` 18.5;
+magic method bodies `__serialize` 12.2 MB, `__get` 5.4, `__isset` 3.4 (each with its own scoped helpers).
+
+Changes (one commit each, a guard in `tests/native` each):
+
+| change | guard |
+|---|---|
+| magic methods share their class scope's dynamic-name and cell-call helpers (`dynScope` keeps only clone, hook and `__mc_` bodies apart) | `magic_share_size.sh` (84480 → 12320 bytes) |
+| arm64 isel: a spilled zero stores `xzr`; a spilled move source loads into the destination's register; x16 reuses the constant it already holds | `spill_move_size.sh` (1411 zero spills, 1535 load-move pairs → 0 / 1) |
+| the typed array-slot guard's TypeError (`TypeCheck::arrayPropGuard`: `'Cannot assign ' . get_debug_type($v) . …`) is one shared cold raise naming the value (`raiseVal`); it also prints `true` / `false` as php does where it printed `bool` | `prop_type_raise_size.sh` (0 `get_debug_type` calls) |
+| a class answering a name through `__call` counts toward the method-table threshold (name-tables.md) | `mtab_call_size.sh` (2388 → 420 bytes) |
+| a rebound closure's `$this->$k` read and isset call the bound scope's shared helper (the bound scope sees every member) | `rebound_dyn_size.sh` (62.5 → 7.0 KB) |
+| a raise whose message names a value or a class calls `nrt_raisep[n]_<shape>_<cid>(parts…, line, file[, depth])`: lookups, concatenations and releases leave the site's cold block | `raise_parts_size.sh` (40 raising functions 134.2 → 99.8 KB) |
+| `get_defined_vars()` demands `__mc_gdv_filter` statically: Laravel ran the whole front end twice for it (build time, not size) | `cases/get_defined_vars_demand.php` under `NBE_ROUNDS=1` |
+
+| app | `__text` | build wall | max RSS / peak footprint |
+|---|---|---|---|
+| symfony-demo, 0bde982fc | 266.0 MB | 343.0 s | 4.91 / 7.33 GB |
+| symfony-demo, 006bdee82 | 245.0 MB (−7.9 %) | 342.3 s | 5.15 / 7.41 GB |
+| Laravel, 0bde982fc | 423.1 MB | 584.4 s | 6.61 / 10.97 GB |
+| Laravel, 006bdee82 | 318.1 MB (−24.8 %) | 348.6 s (−40 %) | 5.81 / 7.88 GB |
+
+The demo's RSS line is page residency, not the heap: the main process's live heap is lower at every memtrace point
+(inline graph 3745 → 3726 MB, inline loop done 4528 → 4471 MB) and its peak is the inline loop, whose rss moved with
+the machine's memory pressure (after the loop: 1287 MB base, 1854 MB new, live equal). Both apps' default output is
+now below the LLVM build (demo ~338 MB).
+
+By family, MB (demo / Laravel): closures 20.4 → 15.6 / 64.8 → 32.4; shared `__cellmm_` 4.5 → 0.9 / 50.4 → 16.5;
+scoped `__cellmm_` 0.85 → 0 / 18.5 → 16.6; user functions 153.3 → 146.0 / 161.7 → 136.5; `__mc_pset` 7.4 → 5.3 /
+4.1 → 3.4; rtramps 17.3 / 22.4 → 17.6; LSB 7.7 → 6.9 / 23.7 → 22.6.
+
+Build phases after the round (`MANTICORE_PHASE_TRACE=1 NBE_TIME=1`, `-j 0`, cache off, s; base in parentheses):
+
+| phase | demo | Laravel |
+|---|---|---|
+| stdlib index | 2.9 (3.3) | 2.4 (2.4) |
+| front end, input → Verify | 176.1 (169.3) | 148.5 (156.8 + 32.6 extern walk + 143.1: two rounds) |
+| extern walk | 25.4 (21.7) | 32.3 (32.5) |
+| fixups + reach walk | 32.3 (31.0) | 41.1 (43.5) |
+| lowering (fork + workers + merge) | 34.4 (36.1) | 33.2 (35.7) |
+| MIR released, EH leaves / strip | 12.0 (13.6) | 14.9 (19.4) |
+| inline built | 7.3 (8.6) | 10.5 (15.1) |
+| inline + optimize + regalloc + isel loop | 34.5 (42.0) | 49.0 (74.7) |
+| select, encode, emit, link | 11.2 (11.7) | 11.0 (13.4) |
+| wall | 342.3 (343.0) | 348.6 (584.4) |
+
+What no longer depends on output size: the front end (≈ 150–175 s, half the wall), the stdlib index and the
+extern / reach walks (≈ 60–75 s) are functions of the PHP input; the lowering is of the reachable MIR (≈ 34 s either
+app, its ops fell 23.3 → 21.7 M demo, 46.2 → 33.6 M Laravel). What still tracks the output: inline + optimize (the
+loop fell 18 % demo, 34 % Laravel with the code), EH and encoding (≈ 20 s). Front-end variance between runs is
+±10 s on this shared machine (load 3–8), so the demo's +7 s there is not this round's (no front-end change in it).
+
+Bench (60 cases, best of 7, interleaved against 0bde982fc, load 3–7): geomean 0.997; every case within ±4 % but
+`json_escape_heavy` 13 → 14 ms (1.077 at 1 ms resolution; 21 reps the same; instructions retired 199.74 → 199.72 M),
+`bcmath_big` 0.86, `sort` 0.93. `cell_mcall_mega` 1.03 at 32 → 33 ms (instructions 624.8 → 608.8 M).
+
+Smoke: demo blog, post, page 2, rss, login, login POST, admin, edit, edit POST (303), edit after, post after: byte-
+identical to php (`php -S` + the plain Symfony front controller) up to the render timestamp, the port and the form
+token; Laravel `/` and `/up` byte-identical. Native suite 804/0 plus every size guard; arraytypes gate clean.
+
+Open:
+
+- the static stdlib demand misses `get_debug_type` / `is_scalar` for a typed-array property store
+  (`TypeCheck::arrayPropGuard`) and the reflection prelude's closure for `ReflectionProperty`; neither app hits them
+  (a program that does pays one more front-end round; `NBE_ROUNDS=1` names them);
+- the LLVM backend likely still prints `bool` in the typed-slot TypeError (shared front-end message), unverified;
+- next by size: the rebound-closure stores and unsets beside the reads (Laravel closures still 32 MB), `__cellmm_`
+  scoped 16.6 MB (the scope name as a run-time argument), LSB 22.6 MB, rtramps 17.6 MB.
+
+### Measured: the fifth size round (2026-12-20, `spike/native-backend-3` from 4924070db)
+
+Census of the Laravel binary (`__text` 318.7 MB, 112 k user functions 158.2 MB, closures 34.0, LSB 23.8, scoped
+`__cellmm_` 19.7 + 16.3, rtramps 18.5, `__mc_unser` 9.2) found two closures / methods that were not outlined at all:
+`$o->$n = v;` as a `switch` arm statement (`Carbon::set` 1.33 MB, three copies with the LSB clone) and
+`$clone->$p = null;` (`Query\Builder::cloneWithout`'s closure, 2.75 MB: a store of a `null` literal has no value kind, so
+`dynOutEligible` refused it). A profile (`sample`) of the build then showed the serial walks were quadratic.
+
+| change | guard |
+|---|---|
+| `outlineDynStores` also walks a `Switch_` arm's statement list (its bodies are lists, not `Block`s) | `dyn_switch_size.sh` (242 → 15 blocks) |
+| a null store through a dynamic name is a helper `(o, n)` storing the literal | same guard's `wipe` (98 → 30 blocks) |
+| `reboundScan` (run per node of every reached function; a `->call(` / `->bindTo(` of an untyped receiver fails open) scanned all 177 k functions with a fresh `array_keys` per bind site: the closure list is built once and a site with a known operand class runs once | reach walk 37.2 → 14.6 s |
+| `callableRound`'s per-function `hasPrefix` ran 3 821 `str_starts_with` per function; the class prefix is a probe of the class set at each `__` of the name | extern walk 34.7 → 12.8 s |
+
+Laravel (`-O 0 -j 4`, `NBE_REFUSE_ALL=stub`, 4924070db → cc47623fb + the prefix commit): `__text` 318.66 → 313.32 MB
+(−1.7 %: user 158.2 → 155.8, closures 34.0 → 31.2); build wall with a warm compile cache 356.0 → 327.0 s (−8.1 %), peak
+footprint 7.17 → 7.19 GB; the two walks together 72 s → 27 s (front end 185–196 s, load-dependent ±10 s). `/up`, `/`,
+`/hello` 200. Native suite 804/0 at the second commit.
+
+Not done (measured, no cheap win): the front end is still ~190 s of the wall, eight full `InferTypes` runs (23.7, 12.3,
+11.4, 12.2, 12.0 inside `TypeCheck`'s claim-drop redo, 18.3, 13.3 and 12.4 inside `NarrowReturns (full)`, whose rounds 6
+and 7 narrow nothing: a closing full run after the light rounds, then one more because that run moved a fact). A `sample`
+profile of them is flat (string-keyed lookups ~12 %, no frame pointers through the runtime, callers unattributable). The
+claim-drop redo re-infers the whole module for the callees of a few dropped claims: a light round seeded by those
+callees needs the last full run's `InferTypes` instance kept across `FuseSplitJoin` and `TypeCheck`. Scoped
+`__cellmm_` helpers keyed by scope (4 960 + 1 366): only names below `MTAB_MIN_CLASSES` keep them; a scope with no relation
+to any non-public declarer cannot share the global helper because the error text names the calling scope. LSB (496
+`Illuminate\Console\Command` subclasses × `execute`, `__call`, …) and rtramps (every method of every rooted class once
+`invoke` is reachable) need a design change, not a tweak. Found on the way, not fixed: `__set` recursion guard is
+missing on both backends (`$this->$n = $v` inside `__set` of a class with `AllowDynamicProperties` recurses on native, php
+creates the property), and `isset($o->p)` after a dynamic `unset` of a typed non-nullable property says set on both.
+
+### Measured: front-end inference rounds (2026-12-20, `spike/native-backend-3` from 2db1267c6)
+
+The claim-drop redo after `TypeCheck` was a whole-module `InferTypes` run for the callees of a few dropped docblock
+claims. It is now a light round (`InferTypes::reinferAfterClaimDrop`, seeded by `TypeCheck::$droppedFns` and their
+neighbours) through the instance of the `InferTypes native` run, kept alive across `FuseSplitJoin` and `TypeCheck`;
+`NarrowReturns (full)` then has to close on a full run (`needsFullInfer`), which it already did on Laravel.
+
+Comparing a light flow with a full one found that a full run is not idempotent in two places, each wrapping the same
+value once more per run: `coercePromotedParams` prepended `$p = box($p)` once per `InferTypes` instance (its dedup key
+lived on the instance: `Container::getAlias` carried 8 copies), and `TypeCheck::arrayPropGuard` / `intToFloatValue`
+re-wrapped their own run-time guard on every `TypeCheck` run (3 nested `is_scalar` tests on one property store). Both
+now see the guard already planted. With them fixed, `MANTICORE_TYPE_DIGEST=<file>` (one line per function: signature +
+a crc of every node type, then every property type; stops after the front end) is byte-identical between the light
+flow and `MANTICORE_INFER_LIGHT=0` (the old full redo) over all 143 510 Laravel functions, and the two Laravel binaries
+have the same size for every one of 264 297 symbols.
+
+| Laravel (`-O 0 -j 4`, `NBE_REFUSE_ALL=stub`, same compiler, A/B by `MANTICORE_INFER_LIGHT`) | full redo | light |
+|---|---|---|
+| `TypeCheck` (two checks + redo) | 26.9 s | 15.9 s |
+| the redo | 12.9 s (full run) | 0.4 s (light) |
+| full `InferTypes` runs from `InferTypes native` to `Verify` | 5 | 4 |
+| `NarrowReturns (full)` | 48.5 s (3 runs) | 51.2 s (3 runs) |
+| front end (to `Verify`) | 201.8 s | 201.0 s |
+
+The host was loaded by another process throughout (the same compiler's backend took 114–230 s from run to run, and
+every pass of the light run was ~5 % slower than the full one: `InferTypes #1` 27.5 vs 25.9 s), so the per-pass
+deltas are the result: one full inference (~13 s) less, ~11 s net. Unloaded baseline at 2db1267c6: front end
+192.8 s, build 330.1 s; at a quieter moment the variant below (first narrow round light too): front end 193.2 s, build 327.3 s. `/up`, `/api/ping`,
+`/counter`, `/hello`, `/` 200.
+
+Tried and not kept:
+- `NarrowReturns` round 1 as a light round through the same instance: the closing full run then narrowed 25 more and
+  needed a second closing run, so the pass still ran 3 full inferences (no gain).
+- the `InferTypes native` run as a light round through `Monomorphize`'s instance seeded by what
+  `eraseUnknownParams` retyped (2.6 s instead of 13 s): the digest differed in 3 functions, one of them a store
+  base typed `vec[int]` while its local is `vec[cell]` everywhere else (`Cron\AbstractField::isInIncrementsOfRanges`).
+  A body's inference reads node types the previous run left, so the order of runs matters; not shippable without
+  making that order-independent.
+- dropping the confirming full run of `NarrowReturns`: a run that moved no fingerprint can still change node types
+  outside it, so a skipped run is not provably a no-op.
+
+Found on the way, not fixed: in the full flow the native erasure + full run types
+`Symfony\Component\Config\Resource\SkippingResourceChecker::$skippedResourceTypes` (`= array_flip(class-string[])`)
+`vec[int]`; the light experiment typed it `assoc[string, int]`. A standalone repro is green on both backends.
+
+## Memory profile of a native build (Laravel, `-O 0 -j 4`, 2026-12-21)
+
+| what | size |
+|---|---|
+| parent peak RSS (`/usr/bin/time -l`; was 7.3 GB before `CallableFlow::reset()`) | 5.5 GB |
+| lowering workers, footprint (sum of the tree) | ~10.7 GB |
+| RSS sum of the tree during inline | 13–14.6 GB |
+
+- The parent's RSS − live-heap gap is ~1.4 GB of allocator fragmentation plus ~1.3 GB outside malloc.
+  `malloc_zone_pressure_relief` and `MANTICORE_PHASE_RECLAIM=1` change nothing.
+- MIR bodies are already dropped during lowering (`bodies dropped` frees ~0.14 GB). What stayed
+  alive was static state: `CallableFlow` held ~3 M MIR nodes until `reset()` ran before
+  `lowering done`.
+- `LirFunc::$skel` is a varint string (`Skel::pack` / `Skel::unpack`), not an int array: −0.6 GB live.
+- Tools: `NBE_MEM_TRACE=1` (labels, `NBE_MEM_TRACE_STOP=<label>`); `NBE_MEM_REACH=1` prints what is
+  reachable from the lowering results and from every static. Parent-only: worker footprints add on top.
+- Host load skews wall time and footprint (swap showed once); compare parent RSS from the memtrace.

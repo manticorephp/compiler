@@ -389,6 +389,7 @@ trait LowerRefl
         [$sf, $sc, $sb, $sp] = [$this->f, $this->cur, $this->bt, $this->padList];
         $this->padList = [];
         $this->f = $b->f;
+        $this->cidDesc = [];
         $this->cur = $b->cur;
         $this->bt = false;
         $r = $rk === 'f' ? $this->f->newFvreg() : $this->f->newVreg();

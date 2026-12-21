@@ -1,0 +1,19 @@
+690
+shape-own Circ / circ-secret
+shape-own Hex / shape-secret Hex
+magic hidden()
+magic undefinedOne(5,b)
+made 7
+42
+8
+TypeError: Typed::twice(): Argument #1 ($x) must be of type int, string given, called in F
+ArgumentCountError: Too few arguments to function Typed::need(), 1 passed in CASES/cell_mtab.php on line 39 and exactly 2 expected
+Error: Call to undefined method Typed::nope()
+Error: Call to a member function area() on null
+Error: Call to a member function area() on int
+Error: Call to protected method Shape::secret() from scope Other
+Error: Call to private method Shape::own() from scope Other
+Error: Call to undefined method Typed::hidden()
+Error: Call to protected method Shape::secret() from global scope
+Error: Call to undefined method Typed::undefinedOne()
+Error: Call to private method Lock::own() from scope Shape

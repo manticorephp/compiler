@@ -158,10 +158,24 @@ trait InferNodes
             if (isset($this->cellLoopBoxedParams[$key])) { continue; }
             $this->cellLoopBoxedParams[$key] = true;
             $slot = $isCell ? Type::cell() : Type::float_();
+            if (self::hasEntryCoercion($fn->body, $p->name, $slot)) { continue; }
             $stmts = [$this->boxBackStore($p->name, $p->type, $slot)];
             foreach ($fn->body->stmts as $s) { $stmts[] = $s; }
             $fn->body = new Block($stmts, Type::void());
         }
+    }
+
+    /** An earlier inference run (another instance) already prepended `$name = coerce($name)` into `$slot`. */
+    private static function hasEntryCoercion(Block $body, string $name, Type $slot): bool
+    {
+        foreach ($body->stmts as $s) {
+            if (!($s instanceof StoreLocal) || !($s->value instanceof LoadLocal) || $s->value->name !== $s->name
+                || $s->declaredType === null) {
+                return false;
+            }
+            if ($s->name === $name && $s->declaredType->kind === $slot->kind) { return true; }
+        }
+        return false;
     }
 
     private function isParamName(FunctionDef $fn, string $name): bool
@@ -3082,6 +3096,15 @@ trait InferNodes
                 && ($node->type->kind === Type::KIND_CELL || $node->type->kind === Type::KIND_UNKNOWN)
                 && $this->fixedArrayGetPlain($at->class)) {
                 $node->type = $bound;
+            }
+        } elseif ($at->kind === Type::KIND_OBJ && ($at->class ?? '') !== '' && $node->type->kind === Type::KIND_UNKNOWN) {
+            // an interface / base that is not ArrayAccess itself, held by an implementor that is (`Application $app`):
+            // whatever that class's offsetGet answers
+            foreach ($this->classes as $sub) {
+                if ($this->classImplementsT($sub->name, $at->class) && $this->classImplementsT($sub->name, 'ArrayAccess')) {
+                    $node->type = Type::cell();
+                    break;
+                }
             }
         }
         return $node->type;

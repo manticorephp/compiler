@@ -25,6 +25,7 @@ final class CellHelperSpec
         public bool $short = false,
         /** a property read (`r`) of a rebound closure's `$this`: the parameter is named `this` and the body lowers it as the bind's object */
         public bool $thisRecv = false,
+        public bool $tab = false,
     ) {
     }
 }

@@ -1,0 +1,12 @@
+init Box
+7 NULL 'dflt' 'p'
+init Kid
+N Y array (
+  0 => 1,
+)
+init Kid
+42 array (
+  0 => 1,
+)
+Typed property Box::$n must not be accessed before initialization N
+3

@@ -408,6 +408,14 @@ final class NarrowReturns implements Pass
         // returned array's pointer as `int(<ptr>)`.
         $returns = $this->nonNullReturns($returns);
         if (\count($returns) === 0) { return false; }
+        // A return of the function's own call (`return $this->sortMiddleware(…)`) answers whatever the other returns
+        // do: it proves nothing, and its `unknown` vetoed them (Laravel's SortedMiddleware::sortMiddleware stayed
+        // unknown, which the native backend cannot lower).
+        $own = [];
+        foreach ($returns as $ret) {
+            if (!$this->isSelfCall($fn, $ret->value)) { $own[] = $ret; }
+        }
+        if ($own !== []) { $returns = $own; }
         $first = $returns[0]->value->type;
         // An OBJECT return. This pass was built for bare-`array` erasure, so it
         // only ever narrowed arrays — a function returning an object, or a union
@@ -659,6 +667,17 @@ final class NarrowReturns implements Pass
             $out[] = $ret;
         }
         return $out;
+    }
+
+    /** `$v` is an untyped call of `$fn` itself: `f(…)`, `$this->m(…)`, `self::m(…)` / `static::m(…)`. */
+    private function isSelfCall(FunctionDef $fn, Node $v): bool
+    {
+        if ($v->type->kind !== Type::KIND_UNKNOWN) { return false; }
+        if ($v instanceof \Compile\Mir\Call) { return $v->function === $fn->name; }
+        $m = '';
+        if ($v instanceof \Compile\Mir\MethodCall_ && $v->object instanceof \Compile\Mir\LoadLocal && $v->object->name === 'this') { $m = $v->method; }
+        if ($v instanceof \Compile\Mir\StaticCall_) { $m = $v->method; }
+        return $m !== '' && \strlen($fn->name) > \strlen($m) + 2 && \strcasecmp(\substr($fn->name, -\strlen($m) - 2), '__' . $m) === 0;
     }
 
     /** An object, or a static union of object classes. */

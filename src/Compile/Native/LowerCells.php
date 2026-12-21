@@ -790,9 +790,14 @@ trait LowerCells
                 $r = $this->f->newVreg();
                 $this->emit(new LirOp('cset', $r, [$v], 0, true, '', 'eq'));
             } elseif (($fn === 'is_null' || $fn === 'is_string') && $ak === 's' && !$this->freshStr($a)) {
-                // a `?string` local holds null as the null string (`$r = null` before a conditional string store)
+                // a `?string` holds null as the null string (`$r = null` before a conditional string store), or as
+                // the word 0 when never written (an untyped property with no default, inferred string)
+                $isNull = $fn === 'is_null';
                 $r = $this->f->newVreg();
-                $this->emit(new LirOp('cset', $r, [$v, $this->nullStr()], 0, false, '', $fn === 'is_null' ? 'eq' : 'ne'));
+                $this->emit(new LirOp('cset', $r, [$v, $this->nullStr()], 0, false, '', $isNull ? 'eq' : 'ne'));
+                $z = $this->f->newVreg();
+                $this->emit(new LirOp('cset', $z, [$v], 0, true, '', $isNull ? 'eq' : 'ne'));
+                $r = $this->alu($isNull ? 'orr' : 'and', $r, $z);
             }
             // a fresh value read to a scalar is released once read (a call's result: php's temporary)
             if ($ak === 'o' && $this->freshObj($a) && self::enumOf($a->type) === null) {
@@ -1095,12 +1100,33 @@ trait LowerCells
             return true;
         }
         if (($this->localKind[$n->name] ?? '') === 'c') {
-            if ($n->type->kind !== Type::KIND_INT) {
+            if ($n->type->kind !== Type::KIND_INT && $n->type->kind !== Type::KIND_FLOAT) {
                 $this->rejectNode($n);
             }
             return true;
         }
         return false;
+    }
+
+    /**
+     * `$x++` / `--$x` on a float local (no overflow: +-1.0); the value is the old double (postfix) or the new
+     * one, -1 when `$n` is no float local step.
+     */
+    private function floatIncDec(IncDec $n): int
+    {
+        if ($n->type->kind !== Type::KIND_FLOAT || ($this->localKind[$n->name] ?? '') !== 'f' || $this->isRef($n->name)) {
+            return -1;
+        }
+        $l = $this->local($n->name);
+        $op = $n->op === '+' ? 'fadd' : 'fsub';
+        if ($n->prefix) {
+            $this->emit(new LirOp($op, $l, [$l, $this->fconst(1.0)]));
+            return $l;
+        }
+        $d = $this->f->newFvreg();
+        $this->emit(new LirOp('mov', $d, [$l]));
+        $this->emit(new LirOp($op, $l, [$d, $this->fconst(1.0)]));
+        return $d;
     }
 
     /**
@@ -1419,7 +1445,10 @@ trait LowerCells
             $this->ownDrops($n, '');
             return $r;
         }
+        // a class only a docblock names is no php type: the returned object stands, whatever its class
+        $this->looseObj = $this->fd->returnHint === '';
         $r = $this->unboxTo($rt, $c, $this->fnDisplay($this->fd) . '(): Return value must be of type ' . self::hintText($rt, $nul), ' returned', $nul);
+        $this->looseObj = false;
         $this->truncTmp($mark);
         // (an enum or an Ffi\Ptr is a word, not a counted object: kind 'i')
         $ptr = $rt->kind === Type::KIND_ARRAY || ($rt->kind === Type::KIND_OBJ && self::kind($rt) === 'o');
@@ -1477,11 +1506,7 @@ trait LowerCells
             $cid = $this->ct->has($en->name) ? $this->ct->classId($en->name) : $en->classId;
             $this->emit(new LirOp('cbr', -1, [$this->cellCid($c), $this->kInt($cid)], 0, false, '', 'ne', $bad->id, $ok->id));
             $saved = $this->enterCold($bad);
-            $tn = $this->call(CellRuntime::VALNAME, [$c, $this->kInt(CellRuntime::K_CELL)], 's');
-            $m1 = $this->call(Runtime::CONCAT, [$this->lit($prefix . (\str_ends_with($prefix, ' ') ? '' : ', ')), $tn], 's');
-            $m2 = $this->call(Runtime::CONCAT, [$m1, $this->sfx($suffix)], 's');
-            $this->release($m1);
-            $this->raise('TypeError', $m2, true);
+            $this->raiseParts('TypeError', [[$this->lit($prefix . (\str_ends_with($prefix, ' ') ? '' : ', ')), 's'], [$c, 'v'], [$this->sfx($suffix), 's']]);
             $this->cur = $saved;
             $this->start($ok);
             return $this->enumOrdinal($this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK));
@@ -1512,6 +1537,9 @@ trait LowerCells
      * Cell `$c` into an array / object slot `$t`: its payload (a borrow of the cell's count) when the tag (and for an
      * object the class) fits, else the boundary TypeError.
      */
+    /** A param's class that only a docblock claims ({@see \Compile\Mir\Param::$docClassClaim}) is not checked against a cell argument: php checks no docblock. */
+    private bool $looseObj = false;
+
     private function unboxPtr(Type $t, int $c, string $prefix, string $suffix): int
     {
         $isArr = $t->kind === Type::KIND_ARRAY;
@@ -1527,13 +1555,12 @@ trait LowerCells
         if ($isArr) {
             $this->br($ok);
         } else {
-            $cid = $this->ldw($this->ldw($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
-            foreach ($this->ct->idsOf((string)$t->class) as $id) {
-                $next = $this->f->newBlock();
-                $this->emit(new LirOp('cbr', -1, [$cid, $this->kInt($id)], 0, false, '', 'eq', $ok->id, $next->id));
-                $this->start($next);
+            if ($this->looseObj) {
+                $this->br($ok);
+            } else {
+                $cid = $this->ldw($this->ldw($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+                $this->cidIn($cid, $this->ct->idsOf((string)$t->class), $ok, $bad, [(string)$t->class]);
             }
-            $this->br($bad);
         }
         $saved = $this->enterCold($bad);
         $this->raiseUsed['TypeError'] = true;
@@ -1676,8 +1703,10 @@ trait LowerCells
             $this->br($join);
             $this->start($slow);
         }
+        $this->looseObj = $p->docClassClaim;
         $v = $this->unboxTo($p->type, $c, $this->fnDisplay($fd) . '(): Argument #' . (string)($pi + 1 - (\count($fd->params) > 0 && $fd->params[0]->name === 'this' ? 1 : 0)) . ' ($' . $p->name . ') must be of type '
             . self::hintText($p->type, $nul), $suffix, $nul || $this->internalArg);
+        $this->looseObj = false;
         if ($borrow) {
             $this->emit(new LirOp('mov', $d, [$v]));
             $this->emit(new LirOp('mov', $h, [$v]));
@@ -2667,11 +2696,7 @@ trait LowerCells
                 $this->emit(new LirOp('ldh', $desc, [$o], MemoryAbi::OBJECT_DESCRIPTOR_OFFSET));
                 $cid = $this->f->newVreg();
                 $this->emit(new LirOp('ldh', $cid, [$desc], MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET));
-                if ($this->rt !== null) {
-                    $this->rt->needsCname = true;
-                }
-                $m1 = $this->call(Runtime::CONCAT, [$this->lit('Cannot use object of type '), $this->call(CellRuntime::CNAME, [$cid], 's')], 's');
-                $this->raise('Error', $this->call(Runtime::CONCAT, [$m1, $this->lit(' as array')], 's'), true);
+                $this->raiseParts('Error', [[$this->lit('Cannot use object of type '), 's'], [$cid, 'n'], [$this->lit(' as array'), 's']]);
             } elseif ($key !== null) {
                 $this->unsetStrFetch($key);
             } else {
@@ -2799,6 +2824,20 @@ trait LowerCells
         if ($this->freshStr($dp->name) || self::kind($dp->name->type) !== 's') {
             $this->holdCellResult($this->boxPayload($name, MemoryAbi::CELL_TAG_PTR));
         }
+        return $this->bagTakeStoreChain($n, $o, $name);
+    }
+
+    /**
+     * `$o->p[$k][] = v` on a declared-nowhere (bag) property: the bag's cell taken out, the levels written into it, put back
+     * (a level below the property is a nested write, not {@see bagStoreElement}'s single one).
+     */
+    private function bagPropStoreChain(\Compile\Mir\StoreElement $n, \Compile\Mir\PropertyAccess_ $root): int
+    {
+        return $this->bagTakeStoreChain($n, $this->bagRecv($root->object, 'store'), $this->lit($root->property));
+    }
+
+    private function bagTakeStoreChain(\Compile\Mir\StoreElement $n, int $o, int $name): int
+    {
         $this->late[self::BAG_GET] = true;
         $this->late[self::BAG_SET] = true;
         $cur = $this->orNull($this->call(self::BAG_GET, [$o, $name], 'i'));
@@ -3175,13 +3214,18 @@ trait LowerCells
             $b->ret($two2);
             $b->at($notClo);
         }
+        /** @var array<int, string> $plain class id → its property table symbol */
+        $plain = [];
         foreach ($this->usedClasses as $c => $_) {
-            $cd = $this->ct->classes[$c];
+            $mark = $this->cmpMark((string)$c);
+            if ($mark === '' && $this->cmpKeys((string)$c) === []) {
+                $plain[$this->ct->classId($c)] = $this->ocmpTable((string)$c);
+                continue;
+            }
             $y1 = $b->block();
             $n1 = $b->block();
             $b->cbr('eq', $cx, $b->k($this->ct->classId($c)), false, $y1, $n1);
             $b->at($y1);
-            $mark = $this->cmpMark((string)$c);
             if ($mark === 'CompareNone') {
                 // php's class has no properties: two instances are equal whatever hidden state this one keeps (a HashContext)
                 $b->ret($same);
@@ -3202,44 +3246,11 @@ trait LowerCells
                 $b->at($n1);
                 continue;
             }
-            if ($this->cmpKeys((string)$c) !== []) {
-                $this->ocmpKeyed($b, $x, $y, (string)$c, (string)$c, $mode, $same);
-                $b->at($n1);
-                continue;
-            }
-            foreach ($cd->propertyNames as $prop) {
-                $off = $this->slotOf($c, $prop);
-                $pt = $this->slotType($c, $prop);
-                $pk = self::kind($pt);
-                $after = null;
-                $bit = $cd->initMapBit($prop);
-                if ($bit >= 0) {
-                    // an uninitialized typed property: both sides uninitialized skip it, one side alone is uncomparable (php)
-                    $io = $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS);
-                    $mk = 1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS);
-                    $ix = $b->op('and', $b->ld($x, $io), $b->k($mk));
-                    $iy = $b->op('and', $b->ld($y, $io), $b->k($mk));
-                    $after = $b->block();
-                    $both = $b->block();
-                    $chk = $b->block();
-                    $one = $b->block();
-                    $b->cbr('eq', $ix, $iy, false, $both, $one);
-                    $b->at($one);
-                    $u1 = $b->f->newVreg();
-                    $b->emit(new LirOp('lsli', $u1, [$order], 1));
-                    $b->ret($u1);
-                    $b->at($both);
-                    $b->cbr('eq', $ix, 0, true, $after, $chk);
-                    $b->at($chk);
-                }
-                $this->ocmpProp($b, $b->ld($x, $off), $b->ld($y, $off), $pt, $pk, $mode);
-                if ($after !== null) {
-                    $b->br($after);
-                    $b->at($after);
-                }
-            }
-            $b->ret($same);
+            $this->ocmpKeyed($b, $x, $y, (string)$c, (string)$c, $mode, $same);
             $b->at($n1);
+        }
+        if ($plain !== []) {
+            $this->ocmpWalk($b, $x, $y, $cx, $mode, $order, $same, $plain);
         }
         // no class arm: an enum case singleton, equal only to itself, else uncomparable (php's enum handler)
         $self = $b->block();
@@ -3252,6 +3263,160 @@ trait LowerCells
         $b->emit(new LirOp('lsli', $unc, [$order], 1));
         $b->ret($unc);
         return $b->f;
+    }
+
+    private const OCMP_ROW = 40;
+
+    /**
+     * Class `$c`'s compare layout for {@see ocmpWalk}: `{n}` then per property in declaration order
+     * `{slot offset, CellRuntime kind, box (0 none / 1 array / 2 object), init-map word offset (0 = none), init bit}`.
+     * Identical layouts share one symbol.
+     */
+    private function ocmpTable(string $c): string
+    {
+        $cd = $this->ct->classes[$c];
+        $t = \pack('P', \count($cd->propertyNames));
+        foreach ($cd->propertyNames as $prop) {
+            $pt = $this->slotType($c, $prop);
+            $pk = self::kind($pt);
+            $kind = match ($pk) {
+                'f' => CellRuntime::K_FLOAT,
+                's' => CellRuntime::K_STR,
+                'i' => $pt->kind === Type::KIND_BOOL ? CellRuntime::K_BOOL : CellRuntime::K_INT,
+                default => CellRuntime::K_CELL,
+            };
+            $box = $pk === 'a' ? 1 : (\in_array($pk, ['f', 's', 'c', 'i'], true) ? 0 : 2);
+            $bit = $cd->initMapBit($prop);
+            $io = $bit >= 0 ? $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS) : 0;
+            $mk = $bit >= 0 ? 1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS) : 0;
+            $t .= \pack('P5', $this->slotOf($c, $prop), $kind, $box, $io, $mk);
+        }
+        $sym = 'nrt_ocp_' . \substr(\sha1($t), 0, 16);
+        $this->data[$sym] = $t;
+        return $sym;
+    }
+
+    /**
+     * The plain classes of {@see ocmpFunction} (no compare mark, no compare keys): class id `$cx` finds its
+     * {@see ocmpTable} by binary search and one loop compares the properties — the same steps a per-class arm
+     * took (an uninitialized typed property: both sides skip it, one side alone is uncomparable). A class the
+     * search misses falls through to the caller's next arm.
+     * @param array<int, string> $plain
+     */
+    private function ocmpWalk(LirBuilder $b, int $x, int $y, int $cx, int $mode, int $order, int $same, array $plain): void
+    {
+        \ksort($plain);
+        $tab = '';
+        /** @var array<int, string> $rel */
+        $rel = [];
+        foreach ($plain as $id => $sym) {
+            $rel[\strlen($tab) + 8] = $sym;
+            $tab .= \pack('P', $id) . \pack('P', 0);
+        }
+        $this->ptrData['nrt_ocmp_tab'] = $tab;
+        $this->relocs['nrt_ocmp_tab'] = $rel;
+        $p = $b->f->newVreg();
+        $b->mov($p, $b->call(ObjectRuntime::FIND, [$b->adr('nrt_ocmp_tab'), $b->k(\count($plain)), $cx]));
+        $found = $b->block();
+        $miss = $b->block();
+        $b->cbr('eq', $p, 0, true, $miss, $found);
+        $b->at($found);
+        $n = $b->ld($p, 0);
+        $i = $b->k(0);
+        $row = $b->addi($p, 8);
+        $test = $b->block();
+        $body = $b->block();
+        $next = $b->block();
+        $done = $b->block();
+        $b->br($test);
+        $b->at($test);
+        $b->cbr('lt', $i, $n, false, $body, $done);
+        $b->at($body);
+        $off = $b->ld($row, 0);
+        $kind = $b->ld($row, 8);
+        $box = $b->ld($row, 16);
+        $io = $b->ld($row, 24);
+        $chk = $b->block();
+        $init = $b->block();
+        $b->cbr('eq', $io, 0, true, $chk, $init);
+        $b->at($init);
+        $mk = $b->ld($row, 32);
+        $ix = $b->op('and', $b->ld($b->op('add', $x, $io), 0), $mk);
+        $iy = $b->op('and', $b->ld($b->op('add', $y, $io), 0), $mk);
+        $both = $b->block();
+        $one = $b->block();
+        $set = $b->block();
+        $b->cbr('eq', $ix, $iy, false, $both, $one);
+        $b->at($one);
+        $u = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $u, [$order], 1));
+        $b->ret($u);
+        $b->at($both);
+        $b->cbr('eq', $ix, 0, true, $next, $set);
+        $b->at($set);
+        $b->br($chk);
+        $b->at($chk);
+        $ax = $this->ocmpBox($b, $b->ld($b->op('add', $x, $off), 0), $box);
+        $ay = $this->ocmpBox($b, $b->ld($b->op('add', $y, $off), 0), $box);
+        $k4 = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $k4, [$kind], 4));
+        $k8 = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $k8, [$kind], 8));
+        $m = $b->op('orr', $k4, $k8);
+        $isO = $b->block();
+        $isE = $b->block();
+        $b->cbr('eq', $mode, ArrayRuntime::CMP_ORDER, true, $isO, $isE);
+        $b->at($isE);
+        $e = $b->call(CellRuntime::EQ, [$ax, $ay, $m]);
+        $this->ocmpLeave($b);
+        $eBad = $b->block();
+        $b->cbr('ne', $e, 0, true, $next, $eBad);
+        $b->at($eBad);
+        $b->ret($b->k(0));
+        $b->at($isO);
+        $o = $b->call(CellRuntime::CMP, [$ax, $ay, $m]);
+        $this->ocmpLeave($b);
+        $oBad = $b->block();
+        $b->cbr('eq', $o, 0, true, $next, $oBad);
+        $b->at($oBad);
+        $b->ret($o);
+        $b->at($next);
+        $b->addi($i, 1, $i);
+        $b->addi($row, self::OCMP_ROW, $row);
+        $b->br($test);
+        $b->at($done);
+        $b->ret($same);
+        $b->at($miss);
+    }
+
+    /** Slot word `$w` as a cell operand by run-time `$box` ({@see ocmpTable}); a null object slot is the null cell. */
+    private function ocmpBox(LirBuilder $b, int $w, int $box): int
+    {
+        $d = $b->f->newVreg();
+        $b->mov($d, $w);
+        $boxed = $b->block();
+        $arr = $b->block();
+        $obj = $b->block();
+        $live = $b->block();
+        $null = $b->block();
+        $done = $b->block();
+        $b->cbr('eq', $box, 0, true, $done, $boxed);
+        $b->at($boxed);
+        $m = $b->k(MemoryAbi::CELL_PAYLOAD_MASK);
+        $b->cbr('eq', $box, 1, true, $arr, $obj);
+        $b->at($arr);
+        $b->mov($d, $b->op('orr', $b->op('and', $w, $m), $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_ARRAY))));
+        $b->br($done);
+        $b->at($obj);
+        $b->cbr('eq', $w, 0, true, $null, $live);
+        $b->at($null);
+        $b->mov($d, $b->k(MemoryAbi::CELL_NULL));
+        $b->br($done);
+        $b->at($live);
+        $b->mov($d, $b->op('orr', $b->op('and', $w, $m), $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ))));
+        $b->br($done);
+        $b->at($done);
+        return $d;
     }
 
     /** One property of {@see ocmpFunction}: words `$wx` / `$wy` of slot type `$pt` compared; a difference returns. */

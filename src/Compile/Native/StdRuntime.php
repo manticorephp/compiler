@@ -39,6 +39,10 @@ final class StdRuntime
     public const STR_SET = '__nrt_x_str_set';
     /** `elem_cell(w, flags)`: element word `w` of an array whose flags are `flags`, as a cell (a borrow). */
     public const ELEM_CELL = '__nrt_x_elem_cell';
+    /** `elem_at(a, i)`: element `i` of array `a` (NULL allowed) as a cell, a borrow ({@see ELEM_CELL}); {@see ELEM_MISS} when absent. */
+    public const ELEM_AT = '__nrt_x_elem_at';
+    /** {@see ELEM_AT}'s answer for a missing key: a REF word with no box, which no slot holds and no element read answers. */
+    public const ELEM_MISS = MemoryAbi::CELL_REF_TAG_BITS;
     /** `cellify(a)`: a buffer (unshared, or NULL) whose hint is not CELL gets every element boxed by its hint and the CELL hint. */
     public const CELLIFY = '__nrt_x_cellify';
     /** 256 immortal one-byte strings, {@see CHR_STRIDE} apart: `chr($n)` is an address, never an allocation. */
@@ -199,6 +203,17 @@ final class StdRuntime
             $this->strSet($b);
         } elseif ($name === self::ELEM_CELL) {
             $this->elemCell($b);
+        } elseif ($name === self::ELEM_AT) {
+            $a = $b->param();
+            $i = $b->param();
+            $p = $b->call(ArrayRuntime::LOOKUP, [$a, $i]);
+            $miss = $b->block();
+            $hit = $b->block();
+            $b->cbr('eq', $p, 0, true, $miss, $hit);
+            $b->at($miss);
+            $b->ret($b->k(self::ELEM_MISS));
+            $b->at($hit);
+            $b->ret($b->call(self::ELEM_CELL, [$b->ld($p, 0), $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET)]));
         } elseif ($name === self::CELLIFY) {
             $this->cellify($b);
         } elseif ($name === self::RYU_MSP) {

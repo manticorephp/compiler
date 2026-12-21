@@ -25,6 +25,11 @@ function __nat_a_refs(mixed $xs): bool { return $xs === []; }
 function __nat_elem_ref(mixed $a, mixed $k): bool { return $a === $k; }
 /** @return mixed[] */
 function __nat_spread_c(mixed $acc, mixed $xs): array { return [$acc, $xs]; }
+function __nat_mres(mixed $o, string $l, int $scope, int $ic): int { return $scope + $ic; }
+function __nat_mdecl(mixed $o, string $l): string { return $l; }
+function __nat_mput(mixed $o, int $ic, string $m, int $scope): int { return $ic + strlen($m) + $scope; }
+function __nat_mname(int $e): string { return (string)$e; }
+function __nat_dsite(string $at): int { return strlen($at); }
 
 /** The parameter names of thunk `$t`, comma-separated (table 3). */
 function __nat_thunk_names(int $t): string
@@ -184,6 +189,54 @@ function __nat_call_meth(mixed $o, mixed $m, string $scope, int $argc, int $argv
     return __nat_call_dyn(__nat_dyn_vis($o, $m, $scope), $argc, $argv);
 }
 
+/**
+ * The lookup of a method call `$o->m()` on a cell receiver (LowerCellObjects::cellTabCall, docs/design/native/name-tables.md),
+ * before any argument runs: the filled inline-cache entry `(key, thunk, receiver mask, name)` of `$o`'s class's row for
+ * lowercased name `$l` visible from scope class id `$scope` (0 global code, -1 any; `$sname` its name), or of
+ * {@see __nat_magic_call} for a class answering through `__call`; else php's Error. A hop: it calls nothing that names a frame
+ * (the Error's trace is the site's).
+ */
+function __nat_meth_res(mixed $o, string $m, string $l, int $scope, string $sname, int $ic): int
+{
+    if (is_object($o)) {
+        $e = __nat_mres($o, $l, $scope, $ic);
+        if ($e !== 0) {
+            return $e;
+        }
+        $e = __nat_meth_miss($o, $m, $scope, $ic);
+        if ($e !== 0) {
+            return $e;
+        }
+    }
+    __mir_throw_error(__nat_meth_msg($o, $m, $l, $scope, $sname));
+    return 0;
+}
+
+/** {@see __nat_meth_res} for a name `$o`'s class has no visible row of: the `__call` entry, or 0. */
+function __nat_meth_miss(mixed $o, string $m, int $scope, int $ic): int
+{
+    return __nat_meth_find(__mir_object_class_id($o), '__call') !== 0 ? __nat_mput($o, $ic, $m, $scope) : 0;
+}
+/** A cache entry's thunk for a class answering a cell method call through `__call` (the thunk's operands, then the object and the entry). */
+function __nat_magic_call(int $env, int $argc, int $argv, mixed $o, int $e): mixed
+{
+    return __nat_call_dyn([$o, __nat_mname($e), 1], $argc, $argv);
+}
+/** The Error text of a method call {@see __nat_meth_res} finds no visible method for (`$m` as written, scope `$scope` named `$sname`). */
+function __nat_meth_msg(mixed $o, string $m, string $l, int $scope, string $sname): string
+{
+    if (!is_object($o)) {
+        return 'Call to a member function ' . $m . '() on ' . (\is_bool($o) ? ($o ? 'true' : 'false') : get_debug_type($o));
+    }
+    $cid = __mir_object_class_id($o);
+    $r = __nat_meth_find($cid, $m);
+    if ($r !== 0) {
+        $w = __nat_word(1, $r + 5);
+        return 'Call to ' . (($w & 3) === 2 ? 'private' : 'protected') . ' method ' . __nat_mdecl($o, $l) . '::' . __nat_str(1, $r + 2)
+            . '() from ' . ($scope === 0 ? 'global scope' : 'scope ' . $sname);
+    }
+    return 'Call to undefined method ' . __nat_class_disp($cid) . '::' . $m . '()';
+}
 /**
  * Fill the next entry of inline cache `$ic` (four entries of four words: keys `$k0`, `$k1`, thunk `$t`, receiver mask:
  * 0 when the thunk takes no receiver; then the next entry's index, round-robin). `$keep` holds the strings whose

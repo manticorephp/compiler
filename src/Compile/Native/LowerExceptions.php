@@ -32,6 +32,8 @@ trait LowerExceptions
     private array $padIds = [];
     /** @var array<string, int[]> key → [block id, its parameter vregs…] of a shared message raise ({@see raiseOut}) */
     private array $outIds = [];
+    /** @var array<string, int[]> "class|pad|line|frame|fresh" → [block id, message vreg] of a shared raise ({@see raise}) */
+    private array $raiseIds = [];
     /** @var LirBlock[] pads, laid out after the body */
     private array $padList = [];
     /** @var int[] fresh temps held while later operands run (vregs), innermost last */
@@ -74,16 +76,26 @@ trait LowerExceptions
     private int $caught = -1;
     /** @var array<string, bool> classes a raise site builds */
     private array $raiseUsed = [];
+    /** @var array<string, bool> `class|shape` of the message-building raise helpers the sites call ({@see raiseParts}) */
+    private array $raisePartsUsed = [];
     /** @var int while a pad is lowered: the vreg holding its exception; a release that throws there chains under it */
     private int $mergeX = -1;
     /** The program queries a trace (`Module::$needsBacktrace`): every call site writes the shadow stack. */
     private bool $bt = false;
     /** @var array<string, string> callee symbol → php's frame name (`f`, `C->m`, `C::m`) */
     private array $btNames = [];
+    /** @var array<string, bool> callee symbol → it writes its own frame name into its caller's entry ({@see traceEntry}): a call site stores line and file only */
+    private array $btSelf = [];
     /** This frame's shadow-stack entry address and depth + 1 (-1 when not traced) */
     private int $btEnt = -1;
     private int $btD = -1;
     private int $btD1 = -1;
+    /** The entry's `depth := btD1` ({@see traceEntry}); {@see traceExit} drops it from a body without calls */
+    private ?LirOp $btStore = null;
+    /** @var list<LirOp> the entry's file, stored once at entry for every call site ({@see traceCall}); dropped by {@see traceExit} when the frame makes no named call */
+    private array $btFile = [];
+    /** @var list<LirOp> this frame's calls to named program functions ({@see traceCall}) */
+    private array $btCalls = [];
     /** The builtin a raise site sits in (`intdiv`): its frame heads the trace ({@see captureSite}). */
     private string $raiseFrame = '';
     /** A dynamic call's hop (a thunk, `__nat_call_dyn` / `_arr`): no frame of its own, its target's name goes into the caller's entry */
@@ -97,6 +109,11 @@ trait LowerExceptions
         $this->rt = $rt;
         $rt->hasToString = $this->hasToString();
         $rt->dtorsThrow = $this->hasDtors;
+        ObjectRuntime::$closureId = $this->ct->closureId;
+        $both = $this->ct->has('Exception') && $this->ct->has('Error');
+        ObjectRuntime::$excFileOff = $both ? $this->ct->classes['Exception']->propertyOffset('file') : -1;
+        ObjectRuntime::$excLineOff = $both ? $this->ct->classes['Exception']->propertyOffset('line') : -1;
+        ObjectRuntime::$excArgsOff = $both ? $this->ct->classes['Exception']->propertyOffset('traceArgs') : -1;
         foreach (['TypeError', 'DivisionByZeroError', 'Error'] as $c) {
             if ($this->ct->has($c)) {
                 $rt->raiseSyms[$c] = $this->raiseSym($c);
@@ -109,13 +126,19 @@ trait LowerExceptions
         $this->btEnt = -1;
         $this->btD = -1;
         $this->btD1 = -1;
+        $this->btStore = null;
+        $this->btFile = [];
+        $this->btCalls = [];
         $this->btPass = false;
         $this->curLine = 0;
         $this->padIds = [];
         $this->padTails = [];
+        // a refusal thrown out of a pad (NBE_REFUSE_ALL) leaves this set: the next function would merge into its vreg
+        $this->mergeX = -1;
         $this->padX = -1;
         $this->siteIds = [];
         $this->outIds = [];
+        $this->raiseIds = [];
         $this->padList = [];
         $this->tmpV = [];
         $this->tmpK = [];
@@ -192,6 +215,11 @@ trait LowerExceptions
     }
 
     /** Is a call to runtime helper `$sym` followed by a check? Read off the helper's own LIR. */
+    private function helperRunsCode(string $sym): bool
+    {
+        return $sym === 'nrt_carr' || $sym === 'nrt_oview' || $sym === 'nrt_hview' || ($this->rt !== null && $this->rt->runsCode($sym));
+    }
+
     private function helperMayThrow(string $sym): bool
     {
         // (the object views release arrays whose elements' destructors may throw: LowerObjects::oviewFunction)
@@ -325,16 +353,8 @@ trait LowerExceptions
         $this->cur = $b;
         $x = $this->f->newVreg();
         $this->emit(new LirOp('takeexc', $x));
-        // (not the exit or generator / fiber destroy marker: no Throwable, a class id past every class's)
-        $fix = $this->f->newBlock();
-        $back = $this->f->newBlock();
-        $cid = $this->ldw($this->ldw($x, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
-        $this->emit(new LirOp('cbr', -1, [$cid], $this->ct->closureId, true, '', 'gt', $back->id, $fix->id));
-        $this->start($fix);
-        $this->call(ObjectRuntime::EXC_SITE, [$x, $this->kInt($this->curLine), $this->fileLit(), $this->kInt($ex->propertyOffset('file')),
-            $this->kInt($ex->propertyOffset('line'))], '');
-        $this->br($back);
-        $this->start($back);
+        // (the helper tells a Throwable from the exit / destroy markers)
+        $this->call(ObjectRuntime::EXC_SITE, [$x, $this->kInt($this->curLine), $this->fileLit()], '');
         $this->emit(new LirOp('setexc', -1, [$x]));
         $this->emit(new LirOp('br', -1, [], 0, false, '', '', $pad));
         $this->takeColdBlocks($n0);
@@ -467,36 +487,11 @@ trait LowerExceptions
                 $args[] = [$this->locals[$p->name], $k];
             }
         }
-        if ($args === []) {
-            return;
-        }
-        // (not the exit or generator / fiber destroy marker: no Throwable, a class id past every class's)
-        $fix = $this->f->newBlock();
-        $back = $this->f->newBlock();
-        $cid = $this->ldw($this->ldw($x, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
-        $this->emit(new LirOp('cbr', -1, [$cid], $this->ct->closureId, true, '', 'gt', $back->id, $fix->id));
-        $this->start($fix);
+        // one shared helper call per argument: the Throwable test (not the exit or generator / fiber destroy marker), the
+        // retain, the box and the append inline were ~12 instructions an argument plus 8 per pad
         foreach ($args as [$v, $k]) {
-            $next = $this->f->newBlock();
-            if ($k === 'c') {
-                $this->cellRetain($v);
-                $c = $v;
-            } else {
-                // a null object / the empty array holds nothing
-                $go = $this->f->newBlock();
-                $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'eq', $next->id, $go->id));
-                $this->start($go);
-                $this->call($k === 'o' ? ObjectRuntime::RETAIN : ArrayRuntime::RETAIN, [$v], '');
-                $c = $this->boxPayload($v, $k === 'o' ? MemoryAbi::CELL_TAG_OBJ : MemoryAbi::CELL_TAG_ARRAY);
-            }
-            $arr = $this->call(ArrayRuntime::APPEND, [$this->ldw($x, $off), $c], 'i');
-            $this->stamp($arr, MemoryAbi::ARRAY_ELEM_HINT_CELL);
-            $this->emit(new LirOp('st', -1, [$arr, $x], $off));
-            $this->br($next);
-            $this->start($next);
+            $this->call(ObjectRuntime::HOLD . $k, [$x, $v], '');
         }
-        $this->br($back);
-        $this->start($back);
     }
 
     /**
@@ -563,6 +558,7 @@ trait LowerExceptions
         }
         $this->padList = [];
         $this->outIds = [];
+        $this->raiseIds = [];
         $this->padIds = [];
         $this->padTails = [];
         $this->padX = -1;
@@ -581,21 +577,116 @@ trait LowerExceptions
         }
         $this->raiseUsed[$class] = true;
         $this->usedClasses[$class] = true;
-        $e = $this->f->newVreg();
-        $this->emit(new LirOp('call', $e, [$msg], 0, false, $this->raiseSym($class)));
-        // building the Throwable may itself throw (a destructor run by its constructor); stripped when it cannot
-        $mark = \count($this->tmpV);
-        if ($fresh) {
-            $this->pushTmp($msg, 's');
+        $pad = $this->pad($this->stmtLive);
+        // a site is the message's move and a branch: the call, the release and the pad are one block per key
+        $key = $class . '|' . (string)$pad . '|' . (string)$this->curLine . '|' . $this->raiseFrame . '|' . ($fresh ? '1' : '0');
+        if (!isset($this->raiseIds[$key])) {
+            $b = $this->f->newBlock();
+            $p = $this->f->newVreg();
+            $this->raiseIds[$key] = [$b->id, $p];
+            $saved = $this->enterCold($b);
+            $this->raiseCall($class, $p, $fresh, $pad);
+            $this->cur = $saved;
         }
-        $this->checkExc($this->stmtLive);
-        $this->truncTmp($mark);
+        [$bid, $p] = $this->raiseIds[$key];
+        $this->emit(new LirOp('mov', $p, [$msg]));
+        $this->emit(new LirOp('br', -1, [], 0, false, '', '', $bid));
+    }
+
+    /**
+     * The shared body of {@see raise}: `nrt_raise_<id>(msg, line, file[, depth])` builds the Throwable, stamps where and
+     * leaves it pending (or the exception its constructor threw); then the message's release and the pad.
+     */
+    private function raiseCall(string $class, int $msg, bool $fresh, int $pad): void
+    {
+        $args = [$msg, $this->kInt($this->f->file === '' ? 0 : $this->curLine), $this->fileLit()];
+        if ($this->btEnt >= 0) {
+            if ($this->raiseFrame !== '' && !$this->btPass) {
+                // raised inside a builtin (intdiv): php's trace starts with the builtin's own frame, called from this line
+                $this->emit(new LirOp('st', -1, [$this->lit($this->raiseFrame), $this->btEnt], 0));
+                $this->emit(new LirOp('st', -1, [$this->kInt($this->curLine), $this->btEnt], 8));
+                $this->emit(new LirOp('st', -1, [$this->fileLit(), $this->btEnt], 16));
+                $args[] = $this->btD1;
+            } else {
+                // (a cell helper's own entry, written by its caller, names a frame php does not have: the frames above it; the
+                // method-name lookup's raise is the site's, whose call has no frame yet)
+                $args[] = isset(self::$cellHelpers[$this->fn]) || $this->fn === self::MRES ? $this->aluK('addi', $this->btD, -1) : $this->btD;
+            }
+        }
+        $this->emit(new LirOp('call', -1, $args, 0, false, $this->raiseHelperSym($class, $this->btEnt >= 0)));
+        $go = $this->f->newBlock();
+        $this->emit(new LirOp('chkexc', -1, [], 0, false, '', '', $go->id, $go->id));
+        $this->start($go);
         if ($fresh) {
             $this->release($msg);
         }
-        $this->captureSite($class, $e);
-        $this->emit(new LirOp('setexc', -1, [$e]));
-        $this->emit(new LirOp('br', -1, [], 0, false, '', '', $this->pad($this->stmtLive)));
+        $this->emit(new LirOp('br', -1, [], 0, false, '', '', $pad));
+    }
+
+    /** `nrt_raisep_<shape>_<id>` (with a trace: takes the depth) / `nrt_raisepn_<shape>_<id>` ({@see raisePartFunctions}). */
+    private function raisePartsSym(string $class, string $shape, bool $trace): string
+    {
+        return ($trace ? 'nrt_raisep_' : 'nrt_raisepn_') . $shape . '_' . (string)$this->ct->classId($class);
+    }
+
+    /**
+     * `nrt_raisep[n]_<shape>_<id>(part..., line, file[, depth])`: the message of {@see raiseParts} built (`s` a borrowed
+     * string, `v` a cell's value name, `n` a class id's name) and handed to `nrt_raise[n]_<id>`. Built before the
+     * runtime's functions are chosen: its calls are runtime roots.
+     * @return LirFunc[]
+     */
+    public function raisePartFunctions(): array
+    {
+        \ksort($this->raisePartsUsed);
+        /** @var LirFunc[] $out */
+        $out = [];
+        foreach ($this->raisePartsUsed as $cs => $_) {
+            [$c, $shape] = \explode('|', $cs, 2);
+            foreach ($this->bt ? [false, true] : [false] as $trace) {
+                $b = new LirBuilder($this->raisePartsSym($c, $shape, $trace));
+                /** @var int[] $p */
+                $p = [];
+                for ($i = 0; $i < \strlen($shape); $i++) {
+                    $p[] = $b->param();
+                }
+                $line = $b->param();
+                $file = $b->param();
+                $depth = $trace ? $b->param() : -1;
+                $m = -1;
+                $own = false;
+                foreach ($p as $i => $v) {
+                    $k = $shape[$i];
+                    $s = $k === 'v' ? $b->call(CellRuntime::VALNAME, [$v, $b->k(CellRuntime::K_CELL)]) : ($k === 'n' ? $b->call(CellRuntime::CNAME, [$v]) : $v);
+                    if ($m < 0) {
+                        $m = $s;
+                        continue;
+                    }
+                    $next = $b->call(Runtime::CONCAT, [$m, $s]);
+                    if ($own) {
+                        $b->call(Runtime::RELEASE, [$m], false);
+                    }
+                    $m = $next;
+                    $own = true;
+                }
+                $b->call($this->raiseHelperSym($c, $trace), $trace ? [$m, $line, $file, $depth] : [$m, $line, $file], false);
+                // (pending either way: the raised Throwable, or the one its constructor threw)
+                $go = $b->block();
+                $b->chkexc($go, $go);
+                $b->at($go);
+                if ($own) {
+                    $b->call(Runtime::RELEASE, [$m], false);
+                }
+                $b->ret();
+                $out[] = $b->f;
+            }
+        }
+        return $out;
+    }
+
+    /** `nrt_raise_<id>` (with a trace: takes the depth) / `nrt_raisen_<id>` ({@see raiseFunctions}). */
+    private function raiseHelperSym(string $class, bool $trace): string
+    {
+        return ($trace ? 'nrt_raise_' : 'nrt_raisen_') . (string)$this->ct->classId($class);
     }
 
     /**
@@ -605,36 +696,98 @@ trait LowerExceptions
      */
     private function raiseOut(int $cid, int $head, int $tail, int $nm = -1): void
     {
-        $this->rt->needsCname = true;
-        $args = $nm < 0 ? [$cid, $head, $tail] : [$cid, $head, $tail, $nm];
+        $parts = [[$head, 's'], [$cid, 'n'], [$tail, 's']];
+        if ($nm >= 0) {
+            $parts[] = [$nm, 's'];
+        }
+        $this->raiseParts('Error', $parts);
+        $this->start($this->f->newBlock());
+    }
+
+    /** Raise `$class`(`$head` + php's value name of cell `$cv` + `$tail`), as {@see raiseParts}. */
+    private function raiseVal(string $class, string $head, int $cv, string $tail): void
+    {
+        $this->raiseParts($class, [[$this->lit($head), 's'], [$cv, 'v'], [$this->lit($tail), 's']]);
+    }
+
+    /**
+     * Raise `$class` with the message the parts concatenate: `s` a string (borrowed), `v` a cell's value name
+     * (`int`, `true`, `C`), `n` a class id's name. The build and the throw are one block per (pad, line, shape): a class
+     * or name switch has a site per arm, and each then costs the moves of its parts and a branch.
+     * @param array<int, array{0: int, 1: string}> $parts
+     */
+    private function raiseParts(string $class, array $parts): void
+    {
+        $shape = '';
+        foreach ($parts as [$_, $k]) {
+            $shape .= $k;
+        }
         // (what {@see raise} reads besides the message: the pad's state, the line, the builtin's frame)
-        $key = (string)$this->pad($this->stmtLive) . '|' . (string)$this->curLine . '|' . $this->raiseFrame . '|' . (string)\count($args);
+        $key = $class . '|' . (string)$this->pad($this->stmtLive) . '|' . (string)$this->curLine . '|' . $this->raiseFrame . '|' . $shape;
         if (!isset($this->outIds[$key])) {
             $b = $this->f->newBlock();
             $p = [];
-            foreach ($args as $_) {
+            foreach ($parts as $_) {
                 $p[] = $this->f->newVreg();
             }
             $ids = $p;
             \array_unshift($ids, $b->id);
             $this->outIds[$key] = $ids;
             $saved = $this->enterCold($b);
-            $cn = $this->call(CellRuntime::CNAME, [$p[0]], 's');
-            $m = $this->call(Runtime::CONCAT, [$p[1], $cn], 's');
-            for ($i = 2; $i < \count($p); $i++) {
-                $next = $this->call(Runtime::CONCAT, [$m, $p[$i]], 's');
-                $this->release($m);
-                $m = $next;
+            if ($this->raiseFrame === '' && $this->ct->has($class)) {
+                // the message built and the Throwable raised by one shared helper per (class, shape): the site passes the parts
+                if (\str_contains($shape, 'n') && $this->rt !== null) {
+                    $this->rt->needsCname = true;
+                }
+                $this->raiseUsed[$class] = true;
+                $this->usedClasses[$class] = true;
+                $this->raisePartsUsed[$class . '|' . $shape] = true;
+                $pad = $this->pad($this->stmtLive);
+                $args = \array_merge($p, [$this->kInt($this->f->file === '' ? 0 : $this->curLine), $this->fileLit()]);
+                if ($this->btEnt >= 0) {
+                    $args[] = isset(self::$cellHelpers[$this->fn]) || $this->fn === self::MRES ? $this->aluK('addi', $this->btD, -1) : $this->btD;
+                }
+                $this->emit(new LirOp('call', -1, $args, 0, false, $this->raisePartsSym($class, $shape, $this->btEnt >= 0)));
+                $go = $this->f->newBlock();
+                $this->emit(new LirOp('chkexc', -1, [], 0, false, '', '', $go->id, $go->id));
+                $this->start($go);
+                $this->emit(new LirOp('br', -1, [], 0, false, '', '', $pad));
+                $this->cur = $saved;
+                $ids = $this->outIds[$key];
+                foreach ($parts as $i => [$v, $_]) {
+                    $this->emit(new LirOp('mov', $ids[$i + 1], [$v]));
+                }
+                $this->emit(new LirOp('br', -1, [], 0, false, '', '', $ids[0]));
+                return;
             }
-            $this->raise('Error', $m, true);
+            $m = -1;
+            $own = false;
+            foreach ($parts as $i => [$_, $k]) {
+                if ($k === 'n' && $this->rt !== null) {
+                    $this->rt->needsCname = true;
+                }
+                // (both names are immortal strings)
+                $s = $k === 'v' ? $this->call(CellRuntime::VALNAME, [$p[$i], $this->kInt(CellRuntime::K_CELL)], 's')
+                    : ($k === 'n' ? $this->call(CellRuntime::CNAME, [$p[$i]], 's') : $p[$i]);
+                if ($m < 0) {
+                    $m = $s;
+                    continue;
+                }
+                $next = $this->call(Runtime::CONCAT, [$m, $s], 's');
+                if ($own) {
+                    $this->release($m);
+                }
+                $m = $next;
+                $own = true;
+            }
+            $this->raise($class, $m, $own);
             $this->cur = $saved;
         }
         $ids = $this->outIds[$key];
-        foreach ($args as $i => $v) {
+        foreach ($parts as $i => [$v, $_]) {
             $this->emit(new LirOp('mov', $ids[$i + 1], [$v]));
         }
         $this->emit(new LirOp('br', -1, [], 0, false, '', '', $ids[0]));
-        $this->start($this->f->newBlock());
     }
 
     /**
@@ -780,8 +933,60 @@ trait LowerExceptions
             $b->call(self::symbol($ctor), [$p, $msg, $b->k(0), $b->k(0)], false);
             $b->ret($p);
             $out[] = $b->f;
+            foreach ($this->bt ? [false, true] : [false] as $trace) {
+                $out[] = $this->raiseHelper($c, $trace);
+            }
         }
         return $out;
+    }
+
+    /**
+     * `nrt_raise[n]_<id>(msg, line, file[, depth])`: a raise site's Throwable built, its line and file stamped, with a
+     * trace the frames from `depth` down captured, and left pending; when its constructor throws, that one is.
+     */
+    private function raiseHelper(string $c, bool $trace): LirFunc
+    {
+        $cd = $this->ct->classes[$c];
+        $b = new LirBuilder($this->raiseHelperSym($c, $trace));
+        $msg = $b->param();
+        $line = $b->param();
+        $file = $b->param();
+        $depth = $trace ? $b->param() : -1;
+        $w = -1;
+        $dw = -1;
+        if ($trace) {
+            // the constructor (a traced frame) names itself into the entry below the depth word: past the captured ones
+            $dw = $b->adr(ObjectRuntime::BT_DEPTH);
+            $w = $b->ld($dw, 0);
+            $b->emit(new LirOp('st', -1, [$b->addi($depth, 1), $dw], 0, false, 'bt'));
+        }
+        $e = $b->call($this->raiseSym($c), [$msg]);
+        $ok = $b->block();
+        $thrown = $b->block();
+        $b->chkexc($thrown, $ok);
+        $b->at($ok);
+        if ($trace) {
+            $b->emit(new LirOp('st', -1, [$w, $dw], 0, false, 'bt'));
+        }
+        $b->st($line, $e, $cd->propertyOffset('line'));
+        $b->st($file, $e, $cd->propertyOffset('file'));
+        if ($trace) {
+            $b->call(ObjectRuntime::BT_CAPTURE, [$e, $depth, $b->k($cd->propertyOffset('traceNames')), $b->k($cd->propertyOffset('traceLines')),
+                $b->k($cd->propertyOffset('traceFiles'))], false);
+            // (a fiber's capture may throw: that one leaves instead, as the inline raise's check did)
+            $go = $b->block();
+            $b->chkexc($thrown, $go);
+            $b->at($go);
+        }
+        $b->setexc($e);
+        $b->ret();
+        $b->at($thrown);
+        if ($trace) {
+            // (also the capture's exit: the word already holds $w there)
+            $b->emit(new LirOp('st', -1, [$w, $dw], 0, false, 'bt'));
+        }
+        $b->ret();
+        return $b->f;
     }
 
     /** Class id → name of every instantiated Throwable, for `__nrt_uncaught`. @return array<int, string> */
@@ -806,10 +1011,11 @@ trait LowerExceptions
 
     /**
      * Shadow stack for traces (only when the program queries one, as on the LLVM path): `nrt_bt` holds
-     * {name, line} entries, `nrt_bt_depth` the index the next callee gets. A frame reads its index at entry;
-     * each call site writes the callee's name and the call line into the frame's entry and the index + 1
-     * into the depth word, before the `call`. Nothing runs after a return, so an inlined callee keeps its
-     * frame and an exceptional exit needs no cleanup. ponytail: entries index modulo NBE_BT_CAP; a deeper
+     * {name, line} entries, `nrt_bt_depth` the index the next callee gets. A frame reads its index at entry and,
+     * when it makes calls, stores the index + 1 into the depth word there and its own index back before each `ret`
+     * (an exceptional exit is a `ret` too), so the word reads the index + 1 for every callee, one reached through a
+     * runtime helper included. Each call site writes the callee's name and the call line into the frame's entry.
+     * An inlined callee keeps its frame (its rets became branches, its stores stay). ponytail: entries index modulo NBE_BT_CAP; a deeper
      * recursion keeps the innermost frames only.
      */
     public function useTrace(\Compile\Mir\Module $m): void
@@ -825,7 +1031,7 @@ trait LowerExceptions
         $lsb = [];
         foreach ($this->callees as $name => $fd) {
             $name = (string)$name;
-            if (isset(self::$dynHelpers[$name])) {
+            if (isset(self::$dynHelpers[$name]) || $name === self::MRES || $name === self::MMSG || $name === self::MMISS || $name === self::MMAGIC) {
                 continue;
             }
             // php's name: a specialisation (`array_map$mono$…`) is its base's, a closure `C::{closure:C::m():7}`
@@ -835,6 +1041,14 @@ trait LowerExceptions
             $this->btNames[self::symbol($name)] = \str_contains($disp, '$') ? $base : $disp;
             for ($p = \strpos($name, '__lsb'); $p !== false; $p = \strpos($name, '__lsb', $p + 1)) {
                 $lsb[\substr($name, 0, $p)][] = $name;
+            }
+            // a body lowered with its own frame writes its name once at entry instead of every call site writing it
+            // (a generator's call reaches its creator, which has no frame; a hop has none either)
+            // A leaf keeps the call-site store: naming itself would cost it the depth load and both entry addresses, about
+            // five instructions per call more than the caller's store into an entry it already holds (hot small callees)
+            if (!$fd->isGenerator && $name !== '__main' && $this->btNames[self::symbol($name)] !== '' && !$this->btPassName($name)
+                && !$this->leafBody($fd->body)) {
+                $this->btSelf[self::symbol($name)] = true;
             }
         }
         foreach ($this->ct->classes as $c => $cd) {
@@ -856,6 +1070,24 @@ trait LowerExceptions
         }
     }
 
+    /** No call of a compiled function (a builtin's is none), method call, closure invocation or `new` anywhere in `$n`. */
+    private function leafBody(Node $n): bool
+    {
+        /** @var list<Node> $work */
+        $work = [$n];
+        while ($work !== []) {
+            $x = \array_pop($work);
+            if (($x instanceof Call && isset($this->callees[$x->function])) || $x instanceof \Compile\Mir\MethodCall_ || $x instanceof \Compile\Mir\StaticCall_ || $x instanceof \Compile\Mir\Invoke_
+                || $x instanceof \Compile\Mir\NewObj || $x instanceof \Compile\Mir\NewDynObj) {
+                return false;
+            }
+            foreach (\Compile\Mir\Walk::children($x) as $c) {
+                $work[] = $c;
+            }
+        }
+        return true;
+    }
+
     /** At function entry, after the params: this frame's index and entry address. */
     private function traceEntry(): void
     {
@@ -866,10 +1098,11 @@ trait LowerExceptions
         $this->rt->bss[ObjectRuntime::BT_DEPTH] = 8;
         $this->btD = $this->ldw($this->adrSym(ObjectRuntime::BT_DEPTH), 0);
         $n = $this->fd->name;
-        // a generator's resume steps (`foreach`, Generator methods) and a fiber's entry steps are hops too
-        $this->btPass = isset(self::$thunks[$n]) || isset(self::$dynHelpers[$n]) || isset(self::$cellHelpers[$n]) || $n === self::DYN || $n === self::DYN_ARR || $n === self::DYN_ARR_REF || $n === '__nat_call_meth' || $n === Routes::TRAV_ITER || $n === Routes::ITER_OF
-            || \str_starts_with($n, '__nat_gen_') || \str_starts_with($n, 'Generator__')
-            || $n === 'Fiber__enter' || $n === 'Fiber__natRun' || $n === 'Fiber__natCall' || $n === '__nat_fib_run';
+        $this->btPass = $this->btPassName($n);
+        $self = $this->genPhase === 0 && isset($this->btSelf[self::symbol($n)]);
+        if ($self && $this->btPass) {
+            throw new \LogicException('native: ' . $n . ': a hop marked as naming its own frame');
+        }
         $i = $this->f->newVreg();
         if ($this->btPass || $this->genPhase === 1) {
             // the caller's entry (its line stays): php shows no frame for the hop
@@ -893,22 +1126,41 @@ trait LowerExceptions
         $this->btEnt = $this->alu('add', $this->adrSym(ObjectRuntime::BT), $o);
         $this->btD1 = $this->f->newVreg();
         $this->emit(new LirOp('addi', $this->btD1, [$this->btD], 1, true));
+        $this->btStore = new LirOp('st', -1, [$this->btD1, $this->adrSym(ObjectRuntime::BT_DEPTH)], 0, false, 'bt');
+        $this->emit($this->btStore);
+        // the file of every call this frame makes: only its own code writes this entry's file word (a callee names
+        // itself into it, a hop writes the name only), so one store here stands for one per call site
+        $fv = $this->f->newVreg();
+        $this->btFile = [new LirOp('adr', $fv, [], MemoryAbi::STRING_HEADER_SIZE, false, $this->litSym($this->fileName())),
+            new LirOp('st', -1, [$fv, $this->btEnt], 16)];
+        $this->emit($this->btFile[0]);
+        $this->emit($this->btFile[1]);
         $disp = $this->btNames[self::symbol($this->fd->name)] ?? '';
-        if (ObjectRuntime::$btShift === 6 && $this->genPhase === 0 && $disp !== '' && ($this->fd->params[0]->name ?? '') === 'this'
-            && ($this->localKind['this'] ?? '') === 'o') {
-            // `debug_backtrace`'s `object`: this method's `$this` into the entry naming its frame (the caller's), with
-            // the name it is valid beside; the name itself made exact (a virtual call site wrote its first target's)
-            $j = $this->f->newVreg();
-            $this->emit(new LirOp('addi', $j, [$this->btD], -1, true));
-            $this->emit(new LirOp('andi', $j, [$j], ObjectRuntime::BT_CAP - 1));
-            $jo = $this->f->newVreg();
-            $this->emit(new LirOp('lsli', $jo, [$j], ObjectRuntime::$btShift));
+        $obj = ObjectRuntime::$btShift === 6 && $this->genPhase === 0 && $disp !== '' && ($this->fd->params[0]->name ?? '') === 'this'
+            && ($this->localKind['this'] ?? '') === 'o';
+        if ($self || $obj) {
+            // this frame's name into the entry naming it (the caller's, ours less one entry, wrapped): one store here,
+            // none at the call sites ({@see traceCall}); exact where a virtual call site would have written its first
+            // target's. Inlined, the store takes the call site's entry instead ({@see Inline::inlineAt}).
+            // `debug_backtrace`'s `object`: this method's `$this` beside it, with the name it is valid beside
+            $jo = $this->aluK('andi', $this->aluK('addi', $o, -(1 << ObjectRuntime::$btShift)), (ObjectRuntime::BT_CAP - 1) << ObjectRuntime::$btShift);
             $pe = $this->alu('add', $this->adrSym(ObjectRuntime::BT), $jo);
             $nm = $this->lit($disp);
-            $this->emit(new LirOp('st', -1, [$nm, $pe], 0));
-            $this->emit(new LirOp('st', -1, [$this->local('this'), $pe], 24));
-            $this->emit(new LirOp('st', -1, [$nm, $pe], 32));
+            $this->emit(new LirOp('st', -1, [$nm, $pe], 0, false, $self ? 'btn' : ''));
+            if ($obj) {
+                $this->emit(new LirOp('st', -1, [$this->local('this'), $pe], 24));
+                $this->emit(new LirOp('st', -1, [$nm, $pe], 32));
+            }
         }
+    }
+
+    /** A dynamic call's hop: no frame of its own ({@see $btPass}) */
+    private function btPassName(string $n): bool
+    {
+        // a generator's resume steps (`foreach`, Generator methods) and a fiber's entry steps are hops too
+        return isset(self::$thunks[$n]) || isset(self::$dynHelpers[$n]) || isset(self::$cellHelpers[$n]) || $n === self::DYN || $n === self::DYN_ARR || $n === self::DYN_ARR_REF || $n === '__nat_call_meth' || $n === self::MRES || $n === self::MMAGIC || $n === Routes::TRAV_ITER || $n === Routes::ITER_OF
+            || \str_starts_with($n, '__nat_gen_') || \str_starts_with($n, 'Generator__')
+            || $n === 'Fiber__enter' || $n === 'Fiber__natRun' || $n === 'Fiber__natCall' || $n === '__nat_fib_run';
     }
 
     /** Before a call to a program function: its frame name and our line into our entry, the depth past us. */
@@ -917,24 +1169,153 @@ trait LowerExceptions
         $sym = $op->op === 'calli' ? \explode(',', $op->sym)[0] : $op->sym;
         if ($this->btEnt >= 0 && $this->btPass) {
             // a hop: the target's name only, and the depth back to the caller's for every call (an indirect one too)
-            if (isset($this->btNames[$sym])) {
+            if (isset($this->btNames[$sym]) && ($op->op === 'calli' || !isset($this->btSelf[$sym]))) {
                 $this->cur->ops[] = new LirOp('st', -1, [$this->lit($this->btNames[$sym]), $this->btEnt], 0);
             }
-            $this->cur->ops[] = new LirOp('st', -1, [$this->btD1, $this->adrSym(ObjectRuntime::BT_DEPTH)], 0);
             return;
         }
         if ($this->btEnt < 0 || !isset($this->btNames[$sym])) {
             return;
         }
-        $this->cur->ops[] = new LirOp('st', -1, [$this->lit($this->btNames[$sym]), $this->btEnt], 0);
-        $this->cur->ops[] = new LirOp('st', -1, [$this->kInt($this->curLine), $this->btEnt], 8);
-        $this->cur->ops[] = new LirOp('st', -1, [$this->fileLit(), $this->btEnt], 16);
-        $this->cur->ops[] = new LirOp('st', -1, [$this->btD1, $this->adrSym(ObjectRuntime::BT_DEPTH)], 0);
+        if ($op->op === 'calli' || !isset($this->btSelf[$sym])) {
+            $this->cur->ops[] = new LirOp('st', -1, [$this->lit($this->btNames[$sym]), $this->btEnt], 0);
+        }
+        // (marked: an inlined callee's own name store moves to this entry, {@see Inline::inlineAt})
+        $this->cur->ops[] = new LirOp('st', -1, [$this->kInt($this->curLine), $this->btEnt], 8, false, 'btl');
+        $this->btCalls[] = $op;
+    }
+
+    /**
+     * After the body, the depth word's protocol (callees read index + 1 from it; every frame leaves it as it found it):
+     * a frame with a named call outside its raise paths keeps the entry store `depth := index + 1` ({@see traceEntry})
+     * and stores its index back before every `ret`. One whose named calls all sit on raise paths (a throw's
+     * constructor: a small callee inlined into a loop) drops the entry store and brackets each such call instead
+     * (index + 1 before, index after), so its hot path only reads the word: an entry store and a ret store per inlined
+     * copy chain every iteration through the word. A call to a runtime helper that may run program code counts as a named
+     * call here (that code names its frame into the entry below the word's index: ours, never our caller's). A frame
+     * without either stores nothing.
+     */
+    private function traceExit(): void
+    {
+        $st = $this->btStore;
+        if ($st === null) {
+            return;
+        }
+        /** @var array<int, bool> $isCall object ids of the named calls, then of the bracketed ones */
+        $isCall = [];
+        foreach ($this->btCalls as $c) {
+            $isCall[\spl_object_id($c)] = true;
+        }
+        /** @var array<int, bool> $named object ids of the named calls (a bracketed one also stores the file) */
+        $named = $isCall;
+        foreach ($this->f->blocks as $b) {
+            foreach ($b->ops as $op) {
+                // a runtime helper that may run program code (a destructor, `__toString`; not a raise: Runtime::runsCode): that
+                // code's frame takes the depth word's index and names itself into the entry below it, which must be ours
+                if ($op->op === 'call' && !isset($isCall[\spl_object_id($op)]) && $this->helperRunsCode($op->sym)) {
+                    $isCall[\spl_object_id($op)] = true;
+                }
+            }
+        }
+        $hot = false;
+        if ($isCall !== []) {
+            $cold = Inline::coldBlocks($this->f->blocks);
+            foreach ($this->f->blocks as $b) {
+                if (isset($cold[$b->id])) {
+                    continue;
+                }
+                foreach ($b->ops as $op) {
+                    if ($op->isCall() && isset($isCall[\spl_object_id($op)])) {
+                        $hot = true;
+                        break 2;
+                    }
+                }
+            }
+        }
+        if ($hot) {
+            $isCall = [];
+        }
+        if ((!$hot || $this->btCalls === []) && $this->btFile !== []) {
+            // no named call on the hot path (none at all, or raise paths only): the file goes beside each bracketed named call
+            foreach ($this->f->blocks as $b) {
+                $k = \array_search($this->btFile[1], $b->ops, true);
+                if ($k !== false) {
+                    if (($b->ops[(int)$k - 1] ?? null) !== $this->btFile[0]) {
+                        throw new \LogicException('native: ' . $this->fn . ': the frame file store lost its address');
+                    }
+                    \array_splice($b->ops, (int)$k - 1, 2);
+                    break;
+                }
+            }
+        }
+        /** @var array<int, bool> $after blocks that start with the index stored back: both edges of a bracketed call's `chkexc` */
+        $after = [];
+        foreach ($this->f->blocks as $b) {
+            /** @var list<LirOp> $out */
+            $out = [];
+            $ops = $b->ops;
+            foreach ($ops as $k => $op) {
+                if ($op === $st) {
+                    if ($hot) {
+                        $out[] = $op;
+                    }
+                    continue;
+                }
+                $br = isset($isCall[\spl_object_id($op)]);
+                if ($br) {
+                    $a = $this->f->newVreg();
+                    $out[] = new LirOp('adr', $a, [], 0, false, ObjectRuntime::BT_DEPTH);
+                    $out[] = new LirOp('st', -1, [$this->btD1, $a], 0, false, 'bt');
+                    if (isset($named[\spl_object_id($op)])) {
+                        $fv = $this->f->newVreg();
+                        $out[] = new LirOp('adr', $fv, [], $this->btFile[0]->imm, false, $this->btFile[0]->sym);
+                        $out[] = new LirOp('st', -1, [$fv, $this->btEnt], 16);
+                    }
+                }
+                if ($hot && $op->op === 'ret') {
+                    $a = $this->f->newVreg();
+                    $out[] = new LirOp('adr', $a, [], 0, false, ObjectRuntime::BT_DEPTH);
+                    $out[] = new LirOp('st', -1, [$this->btD, $a], 0, false, 'bt');
+                }
+                $out[] = $op;
+                if ($br) {
+                    $next = $ops[$k + 1] ?? null;
+                    if ($next !== null && $next->op === 'chkexc') {
+                        // (the call's `chkexc` must follow it: EhVerify) on both edges; a shared landing pad storing the
+                        // index again is harmless, the word holds it between bracketed calls anyway
+                        $after[$next->t1] = true;
+                        $after[$next->t2] = true;
+                    } else {
+                        $a = $this->f->newVreg();
+                        $out[] = new LirOp('adr', $a, [], 0, false, ObjectRuntime::BT_DEPTH);
+                        $out[] = new LirOp('st', -1, [$this->btD, $a], 0, false, 'bt');
+                    }
+                }
+            }
+            $b->ops = $out;
+        }
+        foreach ($this->f->blocks as $b) {
+            if (isset($after[$b->id])) {
+                $a = $this->f->newVreg();
+                /** @var list<LirOp> $out */
+                $out = [new LirOp('adr', $a, [], 0, false, ObjectRuntime::BT_DEPTH), new LirOp('st', -1, [$this->btD, $a], 0, false, 'bt')];
+                foreach ($b->ops as $op) {
+                    $out[] = $op;
+                }
+                $b->ops = $out;
+            }
+        }
     }
 
     private function fileLit(): int
     {
-        return $this->lit($this->fd->isPrelude ? "\0" : ($this->fd->file !== '' ? $this->fd->file : $this->srcFile));
+        return $this->lit($this->fileName());
+    }
+
+    /** The file a frame of this function reports (a prelude body: none). */
+    private function fileName(): string
+    {
+        return $this->fd->isPrelude ? "\0" : ($this->fd->file !== '' ? $this->fd->file : $this->srcFile);
     }
 
     /**
@@ -1302,7 +1683,7 @@ trait LowerExceptions
 
     /**
      * Branch to `$yes` when class id `$cid` is one a catch of `$types` accepts: all for `Throwable`
-     * (a class nothing declares adds none), a compare chain for ≤ 8 ids, else a sorted-table search.
+     * (a class nothing declares adds none), as {@see cidIn}.
      * @param string[] $types
      */
     private function classTest(array $types, int $cid, LirBlock $yes, LirBlock $no): void
@@ -1323,30 +1704,7 @@ trait LowerExceptions
                 $set[$id] = true;
             }
         }
-        /** @var int[] $ids */
-        $ids = \array_keys($set);
-        \sort($ids);
-        if (\count($ids) === 0) {
-            $this->br($no);
-            return;
-        }
-        if (\count($ids) <= 8) {
-            foreach ($ids as $id) {
-                $next = $this->f->newBlock();
-                $this->emit(new LirOp('cbr', -1, [$cid, $this->kInt($id)], 0, false, '', 'eq', $yes->id, $next->id));
-                $this->start($next);
-            }
-            $this->br($no);
-            return;
-        }
-        $sym = 'nrt_isa_' . self::tabHash($ids);
-        $bytes = '';
-        foreach ($ids as $id) {
-            $bytes .= \pack('P', $id);
-        }
-        $this->data[$sym] = $bytes;
-        $hit = $this->call(ObjectRuntime::CID_IN, [$cid, $this->adrSym($sym), $this->kInt(\count($ids))], 'i');
-        $this->emit(new LirOp('cbr', -1, [$hit], 0, true, '', 'ne', $yes->id, $no->id));
+        $this->cidIn($cid, \array_keys($set), $yes, $no, $types);
     }
 
     /**

@@ -748,6 +748,21 @@ final class InferTypes implements Pass
     }
 
     /**
+     * A LIGHT round after {@see TypeCheck} dropped a docblock param claim of `$dropped`: re-infer those bodies and
+     * their callers with this instance's tables, following the change only as far as types keep moving. No module
+     * scan runs — the caller closes on a full run.
+     * @param array<string, bool> $dropped
+     */
+    public function reinferAfterClaimDrop(Module $module, array $dropped): void
+    {
+        $seed = $dropped;
+        foreach ($dropped as $name => $unused) {
+            foreach ($this->depGraph($module)->neighbors((string)$name) as $nb => $alsoUnused) { $seed[$nb] = true; }
+        }
+        $this->inferPropagating($module, 'claim_light', $seed);
+    }
+
+    /**
      * A LIGHT round after {@see Monomorphize} spliced new functions `$seed` into
      * the module: register them, then re-infer them and everything that calls
      * them, with the tables of this instance's last {@see run}. No module scan
@@ -1981,6 +1996,17 @@ final class InferTypes implements Pass
     }
 
     /** Whether `$t` is a concrete element a store can box into a cell slot. */
+    /** @var array<string, bool> static cell symbol → a store contradicts its declared element ({@see staticElemContradicted}) */
+    private array $staticElemContra = [];
+
+    /** A store of `$vt` into an element of array `$arrT` whose declared element is an array and `$vt` is not (or the reverse). */
+    private function staticElemContradicted(Type $arrT, Type $vt): bool
+    {
+        $ce = $arrT->isArray() ? $arrT->element : null;
+        if ($ce === null || $ce->kind === Type::KIND_CELL || $ce->kind === Type::KIND_UNKNOWN || $vt->kind === Type::KIND_CELL || $vt->kind === Type::KIND_UNKNOWN) { return false; }
+        return $ce->isArray() !== $vt->isArray();
+    }
+
     private function isBoxablePropElem(Type $t): bool
     {
         $k = $t->kind;
@@ -2093,6 +2119,12 @@ final class InferTypes implements Pass
                 $vt = $se->value->type;
                 if ($se->value->kind === Node::KIND_REF_CELL) {
                     // `self::$c[$a] = &self::$c[$b]`: a REF lives only in a cell element, whatever the other stores hold
+                    $refStored[$key] = true;
+                    $observed[$key] = Type::cell();
+                } elseif ($this->staticElemContradicted($se->array->type, $vt)) {
+                    // the docblock's element (`array<string, array<string, mixed>>`) is not what the program stores (null, an
+                    // object): the claim is dropped, the element is a cell
+                    $this->staticElemContra[$key] = true;
                     $refStored[$key] = true;
                     $observed[$key] = Type::cell();
                 } elseif (!$this->isBoxablePropElem($vt)) {
@@ -3844,8 +3876,8 @@ final class InferTypes implements Pass
             if (!isset($bOut[$name])) { continue; }
             $bt = $bOut[$name];
             if ($at->kind === $bt->kind && ($at->kind !== Type::KIND_OBJ || $at->class === $bt->class)) { continue; }
-            $ea = self::armBinding($name, $pre, $aIn, $at);
-            $eb = self::armBinding($name, $pre, $bIn, $bt);
+            $ea = $this->armBinding($name, $pre, $aIn, $at);
+            $eb = $this->armBinding($name, $pre, $bIn, $bt);
             if (isset($pre[$name]) && $ea === $pre[$name] && $eb === $pre[$name]) {
                 // neither arm stored it, a guard only narrowed its reads: past the join it is what it entered as
                 $out[$name] = $pre[$name];
@@ -3858,11 +3890,16 @@ final class InferTypes implements Pass
 
     /** The type `$name` reaches an expression join with from one arm: its
      *  pre-arm type when the arm left the kind it entered with (only narrowed),
-     *  else what the arm bound.
+     *  else what the arm bound. An object of a class that is not the entry class or one of its subtypes is a
+     *  store, not a narrowing (`$ep = $infix` into a slot that entered as `Prefix`): it is what the arm bound.
      *  @param array<string, Type> $pre @param array<string, Type> $in */
-    private static function armBinding(string $name, array $pre, array $in, Type $out): Type
+    private function armBinding(string $name, array $pre, array $in, Type $out): Type
     {
-        if (isset($pre[$name]) && isset($in[$name]) && $in[$name]->kind === $out->kind) { return $pre[$name]; }
+        if (isset($pre[$name]) && isset($in[$name]) && $in[$name]->kind === $out->kind) {
+            $ic = $in[$name]->class ?? '';
+            $oc = $out->class ?? '';
+            if ($out->kind !== Type::KIND_OBJ || $ic === '' || $oc === '' || $ic === $oc || $this->classImplementsT($oc, $ic)) { return $pre[$name]; }
+        }
         return $out;
     }
 
@@ -4481,13 +4518,18 @@ final class InferTypes implements Pass
     {
         $seen = [];
         $stack = [$a];
+        /** @var string[] $common */
+        $common = [];
         while ($stack !== []) {
             $c = \array_pop($stack);
             if ($c === '' || isset($seen[$c])) { continue; }
             $seen[$c] = true;
             // `$c` (including `$a` itself, when `$b` is a subtype of `$a`) is a
-            // common supertype if `$b` also conforms to it.
-            if ($this->classImplementsT($b, $c)) { return $c; }
+            // common supertype if `$b` also conforms to it. The MOST SPECIFIC one
+            // answers: `Error | BadMethodCallException` is a Throwable, not the
+            // Stringable the walk may meet first (whose implementors add every
+            // `__toString` class, `__call` forwarders among them, to a dispatch).
+            if ($this->classImplementsT($b, $c)) { $common[] = $c; continue; }
             $cd = $this->classes[$c] ?? null;
             // An interface climbs its `extends` list: `DeprecatedOption extends
             // Option` beside `Option` is an Option, not a cell.
@@ -4498,7 +4540,14 @@ final class InferTypes implements Pass
             if ($cd->parent !== '') { $stack[] = $cd->parent; }
             foreach ($cd->interfaces as $i) { $stack[] = $i; }
         }
-        return '';
+        foreach ($common as $c) {
+            $below = true;
+            foreach ($common as $d) {
+                if ($d !== $c && !$this->classImplementsT($c, $d)) { $below = false; break; }
+            }
+            if ($below) { return $c; }
+        }
+        return $common[0] ?? '';
     }
 
     /** Nearest common ancestor of two class names (inclusive), '' if disjoint. */

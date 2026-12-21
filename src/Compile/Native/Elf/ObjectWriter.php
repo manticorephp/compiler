@@ -5,6 +5,7 @@ namespace Compile\Native\Elf;
 use Compile\Native\Debug;
 use Compile\Native\Dwarf;
 use Compile\Native\Inst;
+use Compile\Native\Reloc;
 use Compile\Native\Target;
 use Compile\Native\Text;
 use Compile\Native\Unwind;
@@ -145,21 +146,22 @@ final class ObjectWriter
         if (!$shared) {
             $n = self::dataSyms($roOff, $data, $pdOff, $ptrData, $rwOff, $rwData, $bssOff, $bss, false, $strtab, $syms, $symIdx, $n);
         }
+        $fns = $t->symbols();
         /** @var array<string, bool> $undef */
         $undef = [];
         foreach ($t->relocSym as $name) {
-            if (!isset($t->off[$name]) && !isset($isData[$name])) {
+            if (!isset($fns[$name]) && !isset($isData[$name])) {
                 $undef[$name] = true;
             }
         }
         foreach ($drTarget as $name) {
-            if (!isset($t->off[$name]) && !isset($isData[$name])) {
+            if (!isset($fns[$name]) && !isset($isData[$name])) {
                 $undef[$name] = true;
             }
         }
         $local = $dbg !== null && !$shared;
-        $names = $local ? $dbg->symbolNames(\array_keys($t->off), $undef + ['main' => true]) : [];
-        foreach ($t->off as $name => $o) {
+        $names = $local ? $dbg->symbolNames(\array_keys($fns), $undef + ['main' => true]) : [];
+        foreach ($fns as $name => $o) {
             if ($local && $name !== 'main') {
                 $syms[] = \pack('VCCvPP', \strlen($strtab), 0x02, 0, self::TEXT, $o, $t->size[$name]);
                 $strtab .= $names[$name] . "\0";
@@ -170,7 +172,7 @@ final class ObjectWriter
         if ($shared) {
             $n = self::dataSyms($roOff, $data, $pdOff, $ptrData, $rwOff, $rwData, $bssOff, $bss, true, $strtab, $syms, $symIdx, $n);
         }
-        foreach ($t->off as $name => $o) {
+        foreach ($fns as $name => $o) {
             if (!$local || $name === 'main') {
                 $syms[] = \pack('VCCvPP', \strlen($strtab), 0x12, $shared && $name !== 'main' ? 2 : 0, self::TEXT, $o, $t->size[$name]);
                 $strtab .= $name . "\0";
@@ -185,7 +187,7 @@ final class ObjectWriter
 
         $relaText = '';
         foreach ($t->relocAt as $i => $at) {
-            $relaText .= Text::le64($at & Text::OFF_MASK) . Text::le64(($symIdx[$t->relocSym[$i]] << 32) | Target::elfReloc($at >> Text::TYPE_SHIFT)) . Text::le64(Target::elfAddend());
+            $relaText .= Text::le64($at & Text::OFF_MASK) . Text::le64(($symIdx[$t->relocSym[$i]] << 32) | Target::elfReloc(($at >> Text::TYPE_SHIFT) & Reloc::TYPE_MASK)) . Text::le64(Target::elfAddend() + ($at >> Text::TYPE_SHIFT >> Reloc::ADDEND_SHIFT));
         }
         $relaPd = '';
         $relaRw = '';

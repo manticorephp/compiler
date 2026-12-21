@@ -1,0 +1,3 @@
+Exception: d | D->__destruct < noNamed < outer
+Error: Cannot access private property A::$sec | rdt < outer
+4

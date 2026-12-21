@@ -383,6 +383,7 @@ trait LowerBuiltins
         if (isset(StdRuntime::CURSOR_MODES[$name]) && $argc === 1 && (self::kind($a[0]->type) === 'a'
             || (self::kind($a[0]->type) === 'c' && (($a[0] instanceof \Compile\Mir\LoadLocal && ($this->isRef($a[0]->name) || isset($this->locals[$a[0]->name])))
                 || $a[0] instanceof \Compile\Mir\PropertyAccess_
+                || ($a[0] instanceof \Compile\Mir\StaticProp_ && !isset($this->globalBinding[$a[0]->global]))
                 || $a[0] instanceof \Compile\Mir\ArrayAccess_)))) {
             return $this->cursorOp($n);
         }
@@ -1164,7 +1165,8 @@ trait LowerBuiltins
             $this->start($objB);
             $mc = new \Compile\Mir\MethodCall_(new \Compile\Mir\LoadLocal($this->bindCellRecv($c), Type::cell()), 'count', [], Type::int_());
             $mc->line = $a->line;
-            $this->emit(new LirOp('mov', $r, [$this->cellMethodCall($mc)]));
+            // (only Countable classes: a `__call` class is not asked for count(), php's TypeError is)
+            $this->emit(new LirOp('mov', $r, [$this->cellMethodCall($mc, 'Countable')]));
             $this->br($join);
         }
         $this->start($arrB);
@@ -1237,12 +1239,7 @@ trait LowerBuiltins
             $this->emit(new LirOp('ldh', $desc, [$o], MemoryAbi::OBJECT_DESCRIPTOR_OFFSET));
             $cid = $this->f->newVreg();
             $this->emit(new LirOp('ldh', $cid, [$desc], MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET));
-            foreach ($ids as $id) {
-                $next = $this->f->newBlock();
-                $this->emit(new LirOp('cbr', -1, [$cid, $this->kInt($id)], 0, false, '', 'eq', $yes->id, $next->id));
-                $this->start($next);
-            }
-            $this->br($join);
+            $this->cidIn($cid, $ids, $yes, $join, [(string)$n->class]);
             $this->start($yes);
             $this->emit(new LirOp('const', $d, [], 1));
             $this->start($join);
@@ -2574,11 +2571,7 @@ trait LowerBuiltins
         $ok = $this->f->newBlock();
         $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_INT) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'ne', $bad->id, $ok->id));
         $saved = $this->enterCold($bad);
-        $tn = $this->call(CellRuntime::VALNAME, [$c, $this->kInt(CellRuntime::K_CELL)], 's');
-        $m1 = $this->call(Runtime::CONCAT, [$this->lit('Cannot access offset of type '), $tn], 's');
-        $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit(' on string')], 's');
-        $this->release($m1);
-        $this->raise('TypeError', $m2, true);
+        $this->raiseVal('TypeError', 'Cannot access offset of type ', $c, ' on string');
         $this->cur = $saved;
         $this->start($ok);
         return $this->call(CellRuntime::TO_INT, [$c], 'i');
@@ -2757,11 +2750,30 @@ trait LowerBuiltins
             }
             return $this->arrayLit(new \Compile\Mir\ArrayLit($els, Type::assoc(Type::string_(), Type::cell())));
         }
-        if ($to === 'o' && $from === 'o' && self::enumOf($op->type) === null && ($op instanceof \Compile\Mir\LoadLocal || $op instanceof \Compile\Mir\PropertyAccess_)) {
-            // `(object)$o` of an object: the object itself, retained ({@see \Compile\Mir\Ownership}: the cast is owned on every path)
+        if ($to === 'o' && $from === 'o' && self::enumOf($op->type) === null) {
+            // `(object)$o` of an object: the object itself, retained unless the operand is already owned (a call's result;
+            // {@see \Compile\Mir\Ownership}: the cast is owned on every path); a `?C` holding null is php's empty stdClass
+            $fresh = !($op instanceof \Compile\Mir\LoadLocal || $op instanceof \Compile\Mir\PropertyAccess_) && $this->freshObj($op);
+            if (!$fresh && !($op instanceof \Compile\Mir\LoadLocal || $op instanceof \Compile\Mir\PropertyAccess_)) {
+                $this->reject('cast ' . $from . ' to ' . $to, $n->type->toString());
+            }
             $v = $this->expr($op);
-            $this->call(ObjectRuntime::RETAIN, [$v], '');
-            return $v;
+            $d = $this->f->newVreg();
+            $this->emit(new LirOp('mov', $d, [$v]));
+            $nul = $this->f->newBlock();
+            $obj = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'eq', $nul->id, $obj->id));
+            $this->start($obj);
+            if (!$fresh) {
+                $this->call(ObjectRuntime::RETAIN, [$v], '');
+            }
+            $this->br($join);
+            $this->start($nul);
+            $this->emit(new LirOp('mov', $d, [$this->arrayToObject(new \Compile\Mir\ArrayLit([], Type::assoc(Type::string_(), Type::cell())))]));
+            $this->br($join);
+            $this->start($join);
+            return $d;
         }
         if ($to === 'o' && ($n->type->class ?? '') === 'stdClass' && \in_array($from, ['s', 'i', 'f'], true) && self::enumOf($op->type) === null) {
             // `(object)$scalar`: a stdClass whose `scalar` property holds it (php's rule)

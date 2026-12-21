@@ -410,6 +410,10 @@ trait LowerArrays
     private function elemWord(Node $v, string $slot): int
     {
         $k = self::kind($v->type);
+        if ($k === '' && ($slot === 'o' || $slot === 's') && $v instanceof \Compile\Mir\NullConst) {
+            // a null into an object / string slot (`static::$cache[$k] = null` of an `array<string, C>`): the null object / string (0)
+            return $this->kInt(0);
+        }
         if ($k === '' || $k === 'c') {
             $this->rejectNode($v);
         }
@@ -888,6 +892,19 @@ trait LowerArrays
             return $d;
         }
         if ($kk === 'i') {
+            if (self::kind($n->type) === 'c' && \str_starts_with($this->fn, '__mc_rtramp_') && self::enumOf($n->array->type->element ?? Type::cell()) === null) {
+                // a trampoline's argument `$a[i]` (cold code, ~30k bodies in an app): one call for the lookup, the hint
+                // conversion and the reference unwrap; the miss raises here
+                $c = $this->cellMark($this->call(StdRuntime::ELEM_AT, [$a, $key], 'c'));
+                $miss = $this->f->newBlock();
+                $ok = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$c, $this->kInt(StdRuntime::ELEM_MISS)], 0, false, '', 'eq', $miss->id, $ok->id));
+                $saved = $this->enterCold($miss);
+                $this->raise('OutOfBoundsException', $this->call(ArrayRuntime::KEY_MSG, [$key], 's'), true);
+                $this->cur = $saved;
+                $this->start($ok);
+                return $c;
+            }
             return $this->erasedRead($n, $a, $this->getInt($a, $key));
         }
         $mark = \count($this->tmpV);
@@ -1702,9 +1719,13 @@ trait LowerArrays
             && ($l instanceof IntConst || $l instanceof \Compile\Mir\FloatConst || $l instanceof \Compile\Mir\BoolConst || $l instanceof Call
             || $l instanceof \Compile\Mir\MethodCall_ || $l instanceof \Compile\Mir\StaticCall_
             || \in_array($l->kind, [Node::KIND_TERNARY, Node::KIND_NOT, Node::KIND_CMP], true)
-            || ($l instanceof LoadLocal && !$this->isRef($l->name) && $this->definedBefore($l->name, $n)))) {
+            || ($l instanceof LoadLocal && !$this->isRef($l->name) && $this->definedBefore($l->name, $n))
+            || ($fk === 'i' && $l instanceof LoadLocal && !$this->isRef($l->name) && !self::unsets($this->fd->body, $l->name)
+                && (($n->right instanceof \Compile\Mir\BoolConst && !$n->right->value) || ($n->right instanceof IntConst && $n->right->value === 0))))) {
             // an int / float / bool value is never null (a nullable one is a cell): the left itself
             // (`$d && $d['k'] ?? null`: `??` binds below `&&`, its left a bool)
+            // (an int / bool local maybe never stored, `$failed ?? false` after a `catch` that sets it: its slot reads 0
+            // natively, which is the default)
             return $fk === 'f' ? $this->asF($l) : $this->expr($l);
         }
         if ((\in_array($fk, ['i', 'f', 's'], true) || (\in_array($fk, ['a', 'o'], true) && $l instanceof \Compile\Mir\PropertyAccess_ && $this->polyProp($l->object->type, $l->property, '__get'))
@@ -2009,6 +2030,11 @@ trait LowerArrays
             $this->emit(new LirOp('st', -1, [$a, $this->staticSlot($base->global, 'a')], 0));
             return;
         }
+        if ($base instanceof \Compile\Mir\StaticProp_ && $this->staticKind($base->type, $base->global) === 'c' && !isset($this->globalBinding[$base->global])) {
+            // an untyped static's array (separated: `end(static::$stack)`) boxed back into its cell slot
+            $this->emit(new LirOp('st', -1, [$this->boxPayload($a, MemoryAbi::CELL_TAG_ARRAY), $this->staticSlot($base->global, 'c')], 0));
+            return;
+        }
         if (!($base instanceof ArrayAccess_)) {
             $this->rejectNode($base);
         }
@@ -2170,6 +2196,9 @@ trait LowerArrays
         $dr = $base;
         while ($dr instanceof ArrayAccess_) {
             $dr = $dr->array;
+        }
+        if ($dr !== $base && $dr instanceof \Compile\Mir\PropertyAccess_ && self::kind($dr->object->type) === 'o' && $this->bagProp($dr->object->type, $dr->property)) {
+            return $this->bagPropStoreChain($n, $dr);
         }
         if ($dr instanceof \Compile\Mir\DynProp_ && self::kind($dr->object->type) === 'o' && $this->ct->has($dc = \ltrim((string)$dr->object->type->class, '\\'))
             && $this->ct->classes[$dc]->hasBag && $this->magicFn($dr->object->type, '', '__get') === '' && $this->magicFn($dr->object->type, '', '__set') === '') {

@@ -39,6 +39,10 @@ one() {
   grep -q '^// @allow-undefined-traps' "$src" && ud=--allow-undefined-traps
   # a case whose reach the one-round static stdlib demand misses (lazy ghosts reach ReflectionClass: preg_match_all, str_getcsv, opendir ...) compiles with two rounds
   grep -q '^// @nbe-rounds' "$src" && export NBE_ROUNDS=2
+  # a case of the method-name table with few classes (docs/design/native/name-tables.md): every cell-called name takes it
+  grep -q '^// @nbe-mtab-all' "$src" && export NBE_MTAB_MIN=1
+  # a case of the property-name table (name-tables.md stage 2) with few classes
+  grep -q '^// @nbe-ptab-all' "$src" && export NBE_PTAB_MIN=1
   if [ -n "$linux" ]; then
     [ -n "$asm" ] && ext=s
     # a case whose FFI bindings name a library (preg_*: pcre2-8) gets <out>.ldflags beside the object
@@ -123,8 +127,33 @@ if [ -z "$filter" ] && [ -z "$linux" ] && [ -z "$arch" ] && [ "${NBE_SCALING:-1}
   MC="$mc" bash "$root/tests/native/dyn_lazy_size.sh" || dyn=1
   MC="$mc" bash "$root/tests/native/cell_share_size.sh" || dyn=1
   MC="$mc" bash "$root/tests/native/cell_share_meth_size.sh" || dyn=1
+  MC="$mc" bash "$root/tests/native/mtab_size.sh" || dyn=1
+  MC="$mc" bash "$root/tests/native/ptab_size.sh" || dyn=1
   MC="$mc" bash "$root/tests/native/cell_share_foreach_size.sh" || dyn=1
   MC="$mc" bash "$root/tests/native/const_array_size.sh" || dyn=1
   MC="$mc" bash "$root/tests/native/unser_size.sh" || dyn=1
+  MC="$mc" bash "$root/tests/native/raise_out_size.sh" || dyn=1
+  MC="$mc" bash "$root/tests/native/lsb_closure_size.sh" || dyn=1
+  MC="$mc" bash "$root/tests/native/icf_size.sh" || dyn=1
+  MC="$mc" bash "$root/tests/native/cell_call_share_size.sh" || dyn=1
+  MC="$mc" bash "$root/tests/native/cid_switch_size.sh" || dyn=1
+  MC="$mc" bash "$root/tests/native/trace_call_size.sh" || dyn=1
+  MC="$mc" bash "$root/tests/native/site_pad_size.sh" || dyn=1
+  MC="$mc" bash "$root/tests/native/hold_args_size.sh" || dyn=1
+  MC="$mc" bash "$root/tests/native/pad_merge_size.sh" || dyn=1
+  MC="$mc" bash "$root/tests/native/adr_fold_size.sh" || dyn=1
+  MC="$mc" bash "$root/tests/native/spill_share_size.sh" || dyn=1
+  MC="$mc" bash "$root/tests/native/cid_in_size.sh" || dyn=1
+  MC="$mc" bash "$root/tests/native/rtramp_arg_size.sh" || dyn=1
+  MC="$mc" bash "$root/tests/native/read_scope_share_size.sh" || dyn=1
+  MC="$mc" bash "$root/tests/native/lsb_static_class_size.sh" || dyn=1
+  MC="$mc" bash "$root/tests/native/ocmp_size.sh" || dyn=1
+  MC="$mc" bash "$root/tests/native/magic_share_size.sh" || dyn=1
+  MC="$mc" bash "$root/tests/native/spill_move_size.sh" || dyn=1
+  MC="$mc" bash "$root/tests/native/prop_type_raise_size.sh" || dyn=1
+  MC="$mc" bash "$root/tests/native/mtab_call_size.sh" || dyn=1
+  MC="$mc" bash "$root/tests/native/rebound_dyn_size.sh" || dyn=1
+  MC="$mc" bash "$root/tests/native/raise_parts_size.sh" || dyn=1
+  MC="$mc" bash "$root/tests/native/dyn_switch_size.sh" || dyn=1
 fi
 [ $fail -eq 0 ] && [ $scal -eq 0 ] && [ $dyn -eq 0 ]

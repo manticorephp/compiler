@@ -87,6 +87,9 @@ final class TypeCheck
      */
     public bool $claimsDropped = false;
 
+    /** @var array<string, bool> the callees whose claims were dropped: what a light re-inference starts from */
+    public array $droppedFns = [];
+
     /** @var array<string, \Compile\Mir\FunctionDef> */
     private array $fnDefs = [];
 
@@ -182,6 +185,19 @@ final class TypeCheck
             if ($cls !== '') {
                 $this->nullArgsToScalar($cls . '__' . $n->method, $n, 1);
                 $this->checkArgs($cls . '__' . $n->method, $cls . '->' . $n->method, $n->args, $inFn, 1, $n);
+                // An interface / base receiver: the call lands in a descendant that declares the method, and a
+                // docblock class claim there is judged against these arguments too.
+                if (!isset($this->paramsByFn[$cls . '__' . $n->method])) {
+                    foreach ($this->classes as $cn => $cd) {
+                        if ($cn !== $cls && isset($this->paramsByFn[$cn . '__' . $n->method]) && self::hasClassClaim($this->paramsByFn[$cn . '__' . $n->method]) && $this->classSubOf($cn, $cls, 0)) {
+                            foreach ($n->args as $ai => $arg) {
+                                if ($arg->kind === Node::KIND_SPREAD) { break; }
+                                $cp = $this->paramsByFn[$cn . '__' . $n->method][$ai + 1] ?? null;
+                                if ($cp !== null && $cp->docClassClaim) { $this->dropClassClaim($cn . '__' . $n->method, $cp, $arg); }
+                            }
+                        }
+                    }
+                }
             }
         }
         if ($n->kind === Node::KIND_STATIC_LOCAL_DECL) { $this->staticLocals[$inFn . '::' . $n->name] = true; }
@@ -384,6 +400,7 @@ final class TypeCheck
         if ($v->kind === Node::KIND_FLOAT_CONST || $v->kind === Node::KIND_STRING_CONST
             || $v->kind === Node::KIND_NULL_CONST || $v->kind === Node::KIND_BOOL_CONST) { return $v; }
         if ($k !== Type::KIND_CELL && ($late || $k !== Type::KIND_UNKNOWN)) { return $v; }
+        if (self::isGuard($v, 'is_int', '__i2f')) { return $v; }
         $local = $v->kind === Node::KIND_LOAD_LOCAL;
         $name = $local ? $v->name : '__i2f';
         $first = $local ? $v : new \Compile\Mir\StoreLocal($name, $v, $late ? Type::cell() : $v->type);
@@ -396,6 +413,22 @@ final class TypeCheck
         );
         $t->line = $v->line;
         return $t;
+    }
+
+    /**
+     * `$v` is a run-time guard an earlier check already planted (`$test($tmp = …) ? … : …`, or `$test($local)` on a
+     * local): TypeCheck runs more than once, and a second wrap only tests the same value again.
+     */
+    private static function isGuard(Node $v, string $test, string $tmp): bool
+    {
+        if (!($v instanceof \Compile\Mir\Ternary) || !($v->cond instanceof Call) || $v->cond->function !== $test) { return false; }
+        $a = $v->cond->args[0] ?? null;
+        if ($test !== 'is_int') { return $a instanceof \Compile\Mir\StoreLocal && $a->name === $tmp; }
+        $name = $a instanceof \Compile\Mir\StoreLocal ? $a->name : ($a instanceof \Compile\Mir\LoadLocal ? $a->name : '');
+        return $name !== '' && ($a instanceof \Compile\Mir\LoadLocal || $name === $tmp)
+            && $v->then instanceof \Compile\Mir\Cast && $v->then->target === 'float'
+            && $v->then->operand instanceof \Compile\Mir\LoadLocal && $v->then->operand->name === $name
+            && $v->else_ instanceof \Compile\Mir\LoadLocal && $v->else_->name === $name;
     }
 
     private function checkArrayReturnCell(Node $value, string $inFn, bool $nullable): Node
@@ -450,7 +483,7 @@ final class TypeCheck
         if ($given !== '') {
             return new Call('__mir_throw_type_error', [new \Compile\Mir\StringConst('Cannot assign ' . $given . $suffix, Type::string_())], $v->type);
         }
-        if ($k === Type::KIND_CELL) {
+        if ($k === Type::KIND_CELL && !self::isGuard($v, 'is_scalar', '__aap')) {
             // `is_scalar($t = v) || $t === null ? throw TypeError : $t` through a temp, the
             // {@see intToFloatValue} shape: the store reads a LOCAL, so ownership is the ordinary
             // local-copy one. (A call wrapping the value was owned-or-borrowed wrong either way: a
@@ -713,6 +746,7 @@ final class TypeCheck
                 $site->objArgHeads[$ai] = $label . '(): Argument #' . (string)($ai + 1) . ' ($' . $p->name
                     . ') must be of type ' . $p->type->class . ', ';
             }
+            if ($p->docClassClaim && $this->dropClassClaim($fnName, $p, $arg)) { continue; }
             if ($this->castOnly) { continue; }
             if (!$this->reprOnly &&$this->incompatible($this->provenType($arg), $p->type)) {
                 if ($this->demoteArgMismatch) {
@@ -766,9 +800,56 @@ final class TypeCheck
         $this->module->docMismatch($fn, $arg->line, '@param $' . $p->name, $p->type, $arg->type);
         $p->type = Type::assoc(Type::cell(), $p->type->element ?? Type::unknown());
         $this->claimsDropped = true;
+        $this->droppedFns[$fnName] = true;
         return true;
     }
 
+    /**
+     * A `@param Foo $x` docblock claim on an untyped param, handed an object the compiler knows is not a Foo (a sibling
+     * or an ancestor): php checks no docblock and runs the code, so the claim is dropped (the param becomes a cell) with
+     * a warning. Left standing, the closed-world class facts (`get_class`, method resolution) answer for Foo and not for
+     * what arrived. A user body only.
+     */
+    private function dropClassClaim(string $fnName, \Compile\Mir\Param $p, Node $arg): bool
+    {
+        $fn = $this->fnDefs[$fnName] ?? null;
+        if ($fn === null || $this->module === null || $fn->isExtern || $fn->isPrelude || $p->type->kind !== Type::KIND_OBJ
+            || $p->type->class === null) {
+            return false;
+        }
+        $at = $arg->type;
+        $bad = false;
+        foreach ($at->kind === Type::KIND_UNION ? $at->atoms : [$at] as $m) {
+            if ($m->kind === Type::KIND_OBJ && $m->class !== null && !$this->classSubOf($m->class, $p->type->class, 0)) { $bad = true; }
+        }
+        if (!$bad) { return false; }
+        $this->module->docMismatch($fn, $arg->line, '@param $' . $p->name, $p->type, $at);
+        $p->type = Type::cell();
+        $p->docClassClaim = false;
+        $this->claimsDropped = true;
+        $this->droppedFns[$fnName] = true;
+        return true;
+    }
+
+    /** @param \Compile\Mir\Param[] $params */
+    private static function hasClassClaim(array $params): bool
+    {
+        foreach ($params as $p) { if ($p->docClassClaim) { return true; } }
+        return false;
+    }
+
+    /** `$c` is `$anc` or extends / implements it. A class the module does not declare answers true: no proof, no drop. */
+    private function classSubOf(string $c, string $anc, int $depth): bool
+    {
+        if ($c === $anc || $depth > 32) { return true; }
+        $cd = $this->classes[$c] ?? null;
+        if ($cd === null) { return true; }
+        if ($cd->parent !== null && $cd->parent !== '' && $this->classSubOf($cd->parent, $anc, $depth + 1)) { return true; }
+        foreach ($cd->interfaces as $i) {
+            if ($this->classSubOf($i, $anc, $depth + 1)) { return true; }
+        }
+        return false;
+    }
     /**
      * A `@param string[]` docblock claim handed an array of objects: php ignores the docblock, keeps the objects and
      * renders each where it is used (`trim($s)` calls `__toString`). The element claim is dropped (the param's
@@ -788,6 +869,7 @@ final class TypeCheck
         $p->docElemClaim = false;
         $p->docClaim = null;
         $this->claimsDropped = true;
+        $this->droppedFns[$fnName] = true;
         return true;
     }
 

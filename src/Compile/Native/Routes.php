@@ -117,6 +117,8 @@ final class Routes
         'func_get_args' => ['__mc_func_args_join', '__mc_func_get_arg', '__mc_func_get_args'],
         'func_get_arg' => ['__mc_func_args_join', '__mc_func_get_arg', '__mc_func_get_args'],
         'func_num_args' => ['__mc_func_args_join', '__mc_func_get_arg', '__mc_func_get_args'],
+        // ExtractScope: `get_defined_vars()` → `__mc_gdv_filter([…], […])`
+        'get_defined_vars' => ['__mc_gdv_filter'],
     ];
 
     /** The parenthesis opened at token `$i` holds a top-level comma. @param \Lexer\Token[] $toks */
@@ -183,6 +185,25 @@ final class Routes
      */
     public static function constructHelpers(array $toks, int $i, int $n): array
     {
+        $out = self::syntaxHelpers($toks, $i, $n);
+        $t = $toks[$i];
+        if ($t->kind === TokenKind::Identifier && $i > 0 && $i + 1 < $n && $toks[$i + 1]->kind === TokenKind::OpenParen
+            && ($toks[$i - 1]->kind === TokenKind::Arrow || $toks[$i - 1]->kind === TokenKind::NullsafeArrow)) {
+            // `$o->m(args)`: on a cell receiver, through the method-name table (LowerCellObjects::cellTabCall)
+            $out[] = Lower::MRES;
+            $out[] = Lower::MMSG;
+            $out[] = Lower::MMISS;
+            $out[] = Lower::MMAGIC;
+        }
+        return $out;
+    }
+
+    /**
+     * @param \Lexer\Token[] $toks
+     * @return string[]
+     */
+    private static function syntaxHelpers(array $toks, int $i, int $n): array
+    {
         $t = $toks[$i];
         $nk = $i + 1 < $n ? $toks[$i + 1]->kind : '';
         if ($t->kind === TokenKind::OpenBrace && $i > 0 && ($toks[$i - 1]->kind === TokenKind::Arrow || $toks[$i - 1]->kind === TokenKind::NullsafeArrow)) {
@@ -214,6 +235,10 @@ final class Routes
             }
             if ($t->lexeme === '$_ENV') {
                 return ['__mc_env_mixed'];
+            }
+            if ($t->lexeme === '$') {
+                // `$$name` / `${expr}`: ExtractScope compares `strval(name)` against each candidate local
+                return ['strval'];
             }
             if ($nk === TokenKind::OpenParen && $i > 0 && ($toks[$i - 1]->kind === TokenKind::Arrow || $toks[$i - 1]->kind === TokenKind::NullsafeArrow)) {
                 // `$o->$m(args)`: the callee goes through the visibility check (MirFixups)

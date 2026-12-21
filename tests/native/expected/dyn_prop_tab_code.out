@@ -1,0 +1,9 @@
+n: 1 1 Y
+suit: \Suit::H \Suit::H Y
+u: 'u' 'u' Y
+s: 'str' 'str' Y
+hid: Cannot access private property Mixed1::$hid 5 N
+a: 1 Y
+b: 2 Y
+7 \Suit::S 12 TypeError: Cannot assign string to property Mixed1::$suit of type Suit Error: Cannot access private property Mixed1::$hid
+gone 2 Cannot access private property Mixed1::$hid

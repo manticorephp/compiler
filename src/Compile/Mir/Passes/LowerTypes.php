@@ -304,7 +304,7 @@ trait LowerTypes
         if ($low === 'resource') { return Type::obj('Resource'); }
         if ($low === 'ffi\\ptr') { return Type::obj('Ffi\\Ptr'); }
         if ($low === 'closure' || $low === 'callable') { return Type::closure(); }
-        if (($low === 'self' || $low === 'static') && $this->currentLowerClass !== '') {
+        if (($low === 'self' || $low === 'static' || $low === '$this') && $this->currentLowerClass !== '') {
             return Type::obj($this->currentLowerClass);
         }
         if ($low === 'parent' && isset($this->classTable[$this->currentLowerClass])) {
@@ -494,6 +494,13 @@ trait LowerTypes
         if ($hint === null) { return false; }
         $low = \strtolower(\str_replace(' ', '', \ltrim($hint, '?\\')));
         return $low === 'array' || $low === 'array|null' || $low === 'null|array';
+    }
+
+    /** The param's object CLASS came from its docblock alone ({@see \Compile\Mir\Param::$docClassClaim}). */
+    private function isDocClassClaim(?string $nativeHint, Type $pt, bool $byRef, bool $variadic): bool
+    {
+        return ($nativeHint === null || $nativeHint === '') && !$byRef && !$variadic
+            && $pt->kind === Type::KIND_OBJ && $pt->class !== null && !Type::isClosureLike($pt);
     }
 
     /** The param's concrete array ELEMENT came from its docblock ({@see \Compile\Mir\Param::$docElemClaim}): the native
@@ -1039,6 +1046,27 @@ trait LowerTypes
      * bound (`of X`), else `mixed`. Class templates live in the class
      * docblock, which never reaches here through these tags.
      */
+    /**
+     * The `@param` claim of an untyped `$p`, dropped (with a warning) when the parameter's own float default contradicts
+     * it: Laravel's `flatten($array, $depth = INF)` under `@param int $depth` receives INF, a float, and php checks no
+     * docblock. ponytail: float defaults only (INF / NAN / a float literal), the case real code writes.
+     */
+    private function paramDocType(?string $doc, \Parser\Ast\Param $p): ?string
+    {
+        $t = $this->docTagType($doc, '@param', $p->name);
+        $d = $p->default;
+        if ($t === null || $p->typeHint !== null || $d === null) { return $t; }
+        $float = $d instanceof \Parser\Ast\FloatLiteral
+            || ($d instanceof \Parser\Ast\Identifier && \in_array(\strtoupper((string)\substr($d->name, (int)\strrpos('\\' . $d->name, '\\'))), ['INF', 'NAN', 'PHP_FLOAT_MAX', 'PHP_FLOAT_MIN', 'PHP_FLOAT_EPSILON'], true));
+        if (!$float) { return $t; }
+        $k = $this->lowerTypeHint($t)->kind;
+        if ($k !== Type::KIND_INT && $k !== Type::KIND_BOOL && $k !== Type::KIND_STRING) { return $t; }
+        $w = $p->span->file . ':' . (string)$p->span->line . ': warning: docblock does not match — @param ' . $t . ' $' . $p->name
+            . ' has a float default; the claim is dropped';
+        if (!\in_array($w, $this->module->docWarnings, true)) { $this->module->docWarnings[] = $w; }
+        return null;
+    }
+
     private function docTagType(?string $doc, string $tag, string $varName, bool $unnamedOnly = false): ?string
     {
         $t = \Analyze\DocType::tag($doc, $tag, $varName, $unnamedOnly);

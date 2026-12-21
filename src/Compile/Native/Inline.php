@@ -240,6 +240,12 @@ final class Inline
     {
         return \str_starts_with($sym, ObjectRuntime::NEW_POOLED);
     }
+    /** A call to a raise site's out-of-line Throwable builder (`nrt_raise_<id>`): the block is cold, as a `setexc` one. */
+    private static function raises(LirOp $op): bool
+    {
+        return $op->op === 'call' && \str_starts_with($op->sym, 'nrt_raise');
+    }
+
     /** A helper's slow path, split out of its inlinable fast path on purpose (inliner.md §3.3): kept a call. */
     public static function outlined(string $sym): bool
     {
@@ -304,7 +310,7 @@ final class Inline
         }
         foreach ($f->blocks as $b) {
             foreach ($b->ops as $op) {
-                if ($op->op !== 'param' && !$op->isTerminator()) {
+                if ($op->op !== 'param' && !$op->isTerminator() && !$op->isTraceBook()) {
                     $n++;
                 }
             }
@@ -345,7 +351,7 @@ final class Inline
             }
             $b = $byId[$id];
             foreach ($b->ops as $op) {
-                if ($op->op === 'setexc' || $op->op === 'takeexc') {
+                if ($op->op === 'setexc' || $op->op === 'takeexc' || self::raises($op)) {
                     continue 2;
                 }
             }
@@ -377,11 +383,33 @@ final class Inline
             return $this->hotSz[$sym];
         }
         $blocks = Skel::view($this->bySym[$sym]);
+        $cold = self::coldBlocks($blocks);
+        $n = 0;
+        foreach ($blocks as $b) {
+            if (!isset($cold[$b->id])) {
+                foreach ($b->ops as $op) {
+                    if ($op->op !== 'param' && !$op->isTerminator() && !$op->isTraceBook()) {
+                        $n++;
+                    }
+                }
+            }
+        }
+        return $this->hotSz[$sym] = $n;
+    }
+
+    /**
+     * The raise paths of `$blocks`: a block is cold when it raises (`setexc` / `takeexc`), traps, or every successor is
+     * cold (a throw site's message and constructor before its `setexc` included).
+     * @param list<LirBlock> $blocks
+     * @return array<int, bool> block id → cold
+     */
+    public static function coldBlocks(array $blocks): array
+    {
         /** @var array<int, bool> $cold */
         $cold = [];
         foreach ($blocks as $b) {
             foreach ($b->ops as $op) {
-                if ($op->op === 'setexc' || $op->op === 'takeexc' || $op->op === 'trap') {
+                if ($op->op === 'setexc' || $op->op === 'takeexc' || $op->op === 'trap' || self::raises($op)) {
                     $cold[$b->id] = true;
                     break;
                 }
@@ -407,17 +435,7 @@ final class Inline
                 $more = true;
             }
         } while ($more);
-        $n = 0;
-        foreach ($blocks as $b) {
-            if (!isset($cold[$b->id])) {
-                foreach ($b->ops as $op) {
-                    if ($op->op !== 'param' && !$op->isTerminator()) {
-                        $n++;
-                    }
-                }
-            }
-        }
-        return $this->hotSz[$sym] = $n;
+        return $cold;
     }
 
     /**
@@ -771,6 +789,15 @@ final class Inline
         $rets = $this->rets[$g->symbol] ??= EhVerify::retStates($g, $this->leaves);
         $ghot = $this->hot[$g->symbol] ??= self::hotBlocks($g);
         $d = $call->dst;
+        // the call site's shadow-stack entry (its line store, LowerExceptions::traceCall): the callee's own name store
+        // (`btn`, LowerExceptions::traceEntry) writes there, not through its address computed from the depth word
+        $ent = -1;
+        for ($i = \count($b->ops) - 1; $i >= 0; $i--) {
+            if ($b->ops[$i]->op === 'st' && $b->ops[$i]->sym === 'btl') {
+                $ent = $b->ops[$i]->srcs[1];
+                break;
+            }
+        }
         /** @var LirBlock[] $hotBlocks */
         $hotBlocks = [];
         /** @var LirBlock[] $coldBlocks */
@@ -800,8 +827,16 @@ final class Inline
                 foreach ($op->srcs as $s) {
                     $srcs[] = $map[$s] ?? $s + $ov;
                 }
+                $sym = $op->sym;
+                if ($op->op === 'st' && $sym === 'btn') {
+                    // (a copy is no callee's own store any more: a later inlining of this caller leaves it alone)
+                    $sym = 'bt';
+                    if ($ent >= 0) {
+                        $srcs[1] = $ent;
+                    }
+                }
                 $c = new LirOp($op->op, $op->dst >= 0 ? ($map[$op->dst] ?? $op->dst + $ov) : -1, $srcs,
-                    $op->op === 'fslot' ? $op->imm + $os : $op->imm, $op->hasImm, $op->sym, $op->cond,
+                    $op->op === 'fslot' ? $op->imm + $os : $op->imm, $op->hasImm, $sym, $op->cond,
                     $op->t1 >= 0 ? $op->t1 + $ob : -1, $op->t2 >= 0 ? $op->t2 + $ob : -1);
                 $c->line = $line;
                 $c->scope = $scope;

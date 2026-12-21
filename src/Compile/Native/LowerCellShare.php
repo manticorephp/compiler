@@ -156,7 +156,15 @@ trait LowerCellShare
         self::$cellProbe = [];
         self::$cellNonPublic = [];
         self::$propClasses = [];
-        foreach ($classes as $cd) {
+        self::$npDecl = [];
+        self::$npAnc = [];
+        self::$parentOf = [];
+        foreach ($classes as $cn => $cd) {
+            if ($cd->parent !== '') {
+                self::$parentOf[(string)$cn] = $cd->parent;
+            }
+        }
+        foreach ($classes as $cn => $cd) {
             if (!$cd->isAbstract) {
                 foreach ($cd->propertyMeta as $meta) {
                     self::$propClasses[$meta->name] = (self::$propClasses[$meta->name] ?? 0) + 1;
@@ -166,9 +174,50 @@ trait LowerCellShare
                 if ($meta->visibility !== 'public') {
                     self::$cellNonPublic[(string)$slot] = true;
                     self::$cellNonPublic[$meta->name] = true;
+                    $d = $meta->declaringClass !== '' ? $meta->declaringClass : (string)$cn;
+                    foreach (['', (string)$slot, $meta->name] as $p) {
+                        self::$npDecl[$p][$d] = true;
+                        for ($k = $d; $k !== '' && !isset(self::$npAnc[$p][$k]); $k = self::$parentOf[$k] ?? '') {
+                            self::$npAnc[$p][$k] = true;
+                        }
+                    }
                 }
             }
         }
+    }
+
+    /** @var array<string, array<string, bool>> property name ('' any) → the classes declaring it non-public */
+    private static array $npDecl = [];
+    /** @var array<string, array<string, bool>> property name ('' any) → those classes and their ancestors */
+    private static array $npAnc = [];
+    /** @var array<string, string> class → parent */
+    private static array $parentOf = [];
+
+    /**
+     * The scope key of a shared property read / isset helper (`$prop` null: a dynamic name): a method scope `m:C` whose class
+     * can see no non-public property of that name — C neither declares one, nor extends or is extended by a class that
+     * does ({@see visibleFrom}) — reads it as global code does, so it shares the global helper (''). A read's errors do
+     * not name the scope; an unset's readonly errors do (it keeps its scope).
+     */
+    private static function readScopeKey(string $scope, ?string $prop): string
+    {
+        $p = $prop ?? '';
+        if (!isset(self::$npDecl[$p])) {
+            return '';
+        }
+        if (!\str_starts_with($scope, 'm:') || \str_contains(\substr($scope, 2), ':')) {
+            return $scope;
+        }
+        $cls = \substr($scope, 2);
+        if (isset(self::$npAnc[$p][$cls])) {
+            return $scope;
+        }
+        for ($k = $cls; $k !== ''; $k = self::$parentOf[$k] ?? '') {
+            if (isset(self::$npDecl[$p][$k])) {
+                return $scope;
+            }
+        }
+        return '';
     }
 
     /**
@@ -237,24 +286,28 @@ trait LowerCellShare
             }
             return;
         }
-        if ($n instanceof MethodCall_ && $scope !== '' && self::kind($n->object->type) === 'c') {
-            if (!($n->object instanceof LoadLocal && $n->object->name === 'this' && isset(self::$rebound[$fd->name]))) {
-                $hs = self::cellMethodHelpers($n, $scope, $pre, $fd->name);
-                if ($hs !== null) {
-                    self::$cellWant[$hs[0]] = $hs[2];
-                    if ($hs[1] !== '') {
-                        self::$cellWant[$hs[1]] = $hs[3];
-                    }
+        $rbm = $n instanceof MethodCall_ && $n->object instanceof LoadLocal && $n->object->name === 'this' && isset(self::$rebound[$fd->name]);
+        if ($n instanceof MethodCall_ && $scope !== '' && (self::kind($n->object->type) === 'c' || $rbm)) {
+            // (`$this->m()` of a rebound closure too: its own helper, whose `$this` is the bound object, every member visible;
+            // inline, every class's arm re-lowered the arguments, and a nested call multiplied them: Connection::select's
+            // closure exceeded the block limit)
+            $hs = self::cellMethodHelpers($n, $scope, $pre, $fd->name, $rbm);
+            if ($hs !== null) {
+                self::$cellWant[$hs[0]] = $hs[2];
+                if ($hs[1] !== '') {
+                    self::$cellWant[$hs[1]] = $hs[3];
                 }
             }
             return;
         }
-        if ($n instanceof DynProp_ && $scope !== '' && self::dynWide($n->object->type) && self::kind($n->name->type) !== ''
-            && !($n->object instanceof LoadLocal && $n->object->name === 'this' && isset(self::$rebound[$fd->name]))) {
+        // (a rebound closure's `$this->$k`: the bound object's class is known at run time only, so its helper is the bound
+        // scope's, which sees every member)
+        if ($n instanceof DynProp_ && $scope !== '' && self::kind($n->name->type) !== ''
+            && (self::dynWide($n->object->type) || ($n->object instanceof LoadLocal && $n->object->name === 'this' && isset(self::$rebound[$fd->name])))) {
             $k = self::$cellProbe[\spl_object_id($n)] ?? 'R';
             if ($k !== 'u') {
                 $q = $k === 'R' && isset(self::$cellQuiet[\spl_object_id($n)]);
-                $key = self::$cellNonPublic !== [] ? $scope : '';
+                $key = self::readScopeKey($scope, null);
                 $stem = $key === '' ? '__cell' : \substr($pre, 0, -4) . 'cell';
                 $k = $k === 'i' ? 'D' : 'R';
                 self::$cellWant[self::cellHelperName($k, '', $q, Type::string_(), $key, $stem)] = new CellHelperSpec($k, '', $q, Type::string_(), $fd->name, null);
@@ -268,9 +321,9 @@ trait LowerCellShare
         if (self::kind($n->object->type) !== 'c' && !$rb) {
             return;
         }
-        $key = isset(self::$cellNonPublic[$n->property]) ? $scope : '';
-        $stem = $key === '' ? '__cell' : \substr($pre, 0, -4) . 'cell';
         $k = self::$cellProbe[\spl_object_id($n)] ?? 'r';
+        $key = $k === 'u' ? (isset(self::$cellNonPublic[$n->property]) ? $scope : '') : self::readScopeKey($scope, $n->property);
+        $stem = $key === '' ? '__cell' : \substr($pre, 0, -4) . 'cell';
         if ($k === 'r') {
             // a read keeps its inline switch while few classes declare the name: the owned result a helper hands back is a
             // frame-held slot, which a fiber abandoned while suspended never drops (leak_fiber), where the inline string
@@ -350,25 +403,31 @@ trait LowerCellShare
      * '' when the arguments only read.
      * @return array{0: string, 1: string, 2: CellHelperSpec, 3: CellHelperSpec}|null
      */
-    private static function cellMethodHelpers(MethodCall_ $n, string $scope, string $pre, string $owner): ?array
+    private static function cellMethodHelpers(MethodCall_ $n, string $scope, string $pre, string $owner, bool $rb = false): ?array
     {
         $mode = self::cellMethodMode($n);
         if ($mode === 0) {
             return null;
         }
         $l = \strtolower($n->method);
-        $key = isset(self::$cellNonPublicM[$l]) ? $scope : '';
+        // the method-name table serves the name (docs/design/native/name-tables.md): one helper for every scope, the scope
+        // a run-time operand; php's ArgumentCountError is the thunk's
+        $tab = !$rb && (self::$cellTabMemo[$l] ?? false) && !\str_contains($scope, ':r') && !\str_contains($scope, ':u');
+        $key = isset(self::$cellNonPublicM[$l]) && !$tab ? $scope : '';
         $stem = $key === '' ? '__cell' : \substr($pre, 0, -4) . 'cell';
         $args = [];
         foreach ($n->args as $a) {
             $args[] = $a->type;
         }
-        $res = self::cellMethodResult($n->type);
-        $short = self::cellMethShort($n);
-        $sig = $n->method . '|' . \implode(',', \array_map(static fn(Type $t): string => $t->toString(), $args)) . '|' . $res->toString() . '|' . (string)$n->srcArgc . ($short ? '|short' : '');
-        $hm = self::cellHelperName('m', $sig, false, null, $key, $stem);
-        $hk = $mode === 2 ? self::cellHelperName('k', $n->method, false, null, $key, $stem) : '';
-        return [$hm, $hk, new CellHelperSpec('m', $n->method, false, null, $owner, null, $args, $res, $n->srcArgc, $short), new CellHelperSpec('k', $n->method, false, null, $owner, null)];
+        // (a rebound `$this->m()` site asks a cell, or nothing: {@see reboundCall})
+        $res = self::cellMethodResult($rb && self::kind($n->type) !== '' ? Type::cell() : $n->type);
+        $short = !$tab && self::cellMethShort($n);
+        $sig = $n->method . '|' . \implode(',', \array_map(static fn(Type $t): string => $t->toString(), $args)) . '|' . $res->toString() . '|' . (string)$n->srcArgc . ($short ? '|short' : '') . ($tab ? '|tab' : '');
+        $tk = $key . ($rb ? '|this' : '') . ($tab ? '|tab' : '');
+        $hm = self::cellHelperName('m', $sig, false, null, $tk, $stem);
+        $hk = $mode === 2 ? self::cellHelperName('k', $n->method, false, null, $tk, $stem) : '';
+        return [$hm, $hk, new CellHelperSpec('m', $n->method, false, null, $owner, null, $args, $res, $n->srcArgc, $short, $rb, $tab),
+            new CellHelperSpec('k', $n->method, false, null, $owner, null, [], null, -1, false, $rb, $tab)];
     }
 
     /**
@@ -427,7 +486,7 @@ trait LowerCellShare
             }
             if ($k === 'm' || $k === 'k') {
                 $la = [];
-                $p = [new Param('o', $cell)];
+                $p = [new Param($sp->thisRecv ? 'this' : 'o', $cell)];
                 foreach ($sp->args as $i => $at) {
                     $p[] = new Param('a' . (string)$i, $at);
                     $la[] = new LoadLocal('a' . (string)$i, $at);
@@ -435,11 +494,20 @@ trait LowerCellShare
                 if ($sp->short) {
                     $p[] = new Param('__at', Type::string_());
                 }
+                if ($sp->tab) {
+                    // the calling scope: its class id (0 global, -1 every member visible) and name ({@see LowerCellObjects::cellTabCall})
+                    $p[] = new Param('__scope', Type::int_());
+                    $p[] = new Param('__sname', Type::string_());
+                    if ($k === 'm') {
+                        // the site's record for the thunk's ArgumentCountError text ({@see dynSite})
+                        $p[] = new Param('__site', Type::int_());
+                    }
+                }
                 foreach ($p as $pp) {
                     $pp->nullHinted = true;
                 }
                 $rt = $k === 'k' ? Type::void() : ($sp->result ?? Type::void());
-                $mc = new MethodCall_(new LoadLocal('o', $cell), $sp->prop, $la, $k === 'k' ? Type::void() : $rt);
+                $mc = new MethodCall_(new LoadLocal($sp->thisRecv ? 'this' : 'o', $cell), $sp->prop, $la, $k === 'k' ? Type::void() : $rt);
                 $mc->srcArgc = $sp->srcArgc;
                 $fns[] = new FunctionDef($h, $p, $rt, new Block([$rt->kind === Type::KIND_VOID ? $mc : new Return_($mc, Type::void())], Type::void()));
                 self::cellRegister($h, $sp);
@@ -489,6 +557,10 @@ trait LowerCellShare
     private static function cellRegister(string $h, CellHelperSpec $sp): void
     {
         self::$cellHelpers[$h] = $sp;
+        if ($sp->tab) {
+            // (shared by every scope: the scope is an operand)
+            return;
+        }
         // (the scope is the name's prefix; the bind flags are read by name, the key made owners of one scope agree on them)
         if (isset(self::$bound[$sp->owner])) {
             self::$bound[$h] = self::$bound[$sp->owner];
@@ -523,7 +595,7 @@ trait LowerCellShare
             if ($scope === '') {
                 return '';
             }
-            $key = isset(self::$cellNonPublic[$prop]) ? $scope : '';
+            $key = $k === 'u' ? (isset(self::$cellNonPublic[$prop]) ? $scope : '') : self::readScopeKey($scope, $prop);
             $h = self::cellHelperName($k, $prop, $quiet, null, $key . ($thisRecv ? '|this' : ''), $key === '' ? '__cell' : \substr($pre, 0, -4) . 'cell');
         }
         return isset($this->callees[$h]) && isset(self::$cellHelpers[$h]) ? $h : '';
@@ -532,14 +604,15 @@ trait LowerCellShare
     /** The helper for a dynamic-name read (`R`) / isset (`D`) of a cell receiver at the current site ('' = the inline switch). */
     private function cellShareDyn(string $k, bool $quiet): string
     {
-        if ($this->inCellHelper || $this->anyVis || $this->fd->isPrelude || StdlibSource::owns($this->fn)) {
+        // (every member visible: a bound closure's helper is its bound scope's, which sees them all)
+        if ($this->inCellHelper || ($this->anyVis && !isset(self::$bound[$this->fn])) || $this->fd->isPrelude || StdlibSource::owns($this->fn)) {
             return '';
         }
         [$scope, $pre] = self::dynScope($this->fd, $this->ct->classes);
         if ($scope === '') {
             return '';
         }
-        $key = self::$cellNonPublic !== [] ? $scope : '';
+        $key = self::readScopeKey($scope, null);
         $h = self::cellHelperName($k, '', $quiet, Type::string_(), $key, $key === '' ? '__cell' : \substr($pre, 0, -4) . 'cell');
         return isset($this->callees[$h]) && isset(self::$cellHelpers[$h]) ? $h : '';
     }
@@ -550,17 +623,16 @@ trait LowerCellShare
      */
     private function cellShareMeth(MethodCall_ $n): ?array
     {
-        if ($this->inCellHelper || $this->anyVis || $this->fd->isPrelude || StdlibSource::owns($this->fn)) {
-            return null;
-        }
-        if ($n->object instanceof LoadLocal && $n->object->name === 'this' && isset(self::$rebound[$this->fd->name])) {
+        // (a rebound closure's `$this->m()` comes with every member visible: {@see reboundCall})
+        $rb = $n->object instanceof LoadLocal && $n->object->name === 'this' && isset(self::$rebound[$this->fd->name]);
+        if ($this->inCellHelper || ($this->anyVis && !$rb) || $this->fd->isPrelude || StdlibSource::owns($this->fn)) {
             return null;
         }
         [$scope, $pre] = self::dynScope($this->fd, $this->ct->classes);
         if ($scope === '') {
             return null;
         }
-        $hs = self::cellMethodHelpers($n, $scope, $pre, $this->fd->name);
+        $hs = self::cellMethodHelpers($n, $scope, $pre, $this->fd->name, $rb);
         if ($hs === null || !isset($this->callees[$hs[0]]) || !isset(self::$cellHelpers[$hs[0]])
             || ($hs[1] !== '' && (!isset($this->callees[$hs[1]]) || !isset(self::$cellHelpers[$hs[1]])))) {
             return null;
@@ -647,6 +719,9 @@ trait LowerCellShare
         $args = [new LoadLocal($this->bindCellRecv($c), Type::cell())];
         foreach ($extra as $e) {
             $args[] = $e;
+        }
+        if (self::$cellHelpers[$h]->tab) {
+            $args = \array_merge($args, $this->cellTabScope());
         }
         $call = new Call($h, $args, $k === 'g' || $k === 'r' || $k === 'R' ? Type::cell() : ($k === 'c' ? Type::int_() : ($k === 'u' || $k === 'n' || $k === 'o' || $k === 'k' ? Type::void() : Type::bool_())));
         $call->line = $line;

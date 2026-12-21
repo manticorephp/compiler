@@ -94,6 +94,7 @@ trait LowerMerge
         $f[] = self::dSet($rt->raisedClasses, $r0->raisedClasses);
         $f[] = ($rt->needsCname ? '1' : '0') . ($rt->needsTostr ? '1' : '0') . ($rt->needsOcmp ? '1' : '0')
             . ($rt->exitUsed ? '1' : '0') . ($rt->fibers ? '1' : '0');
+        $f[] = self::dSet($this->raisePartsUsed, $o->raisePartsUsed);
         return Wire::pack($f);
     }
 
@@ -101,7 +102,7 @@ trait LowerMerge
     public function parMerge(string $msg, Runtime $rt): void
     {
         $f = Wire::unpack($msg);
-        if (\count($f) !== 22) {
+        if (\count($f) !== 23) {
             throw new \LogicException('native: malformed lowering delta');
         }
         $this->data = self::mStr($this->data, $f[0], 'data');
@@ -184,6 +185,7 @@ trait LowerMerge
         $rt->needsOcmp = $rt->needsOcmp || $b[2] === '1';
         $rt->exitUsed = $rt->exitUsed || $b[3] === '1';
         $rt->fibers = $rt->fibers || $b[4] === '1';
+        $this->raisePartsUsed = self::mSet($this->raisePartsUsed, $f[22]);
     }
 
     /**
