@@ -132,9 +132,11 @@ final class ClassTable
         }
         // a typed property some `unset($o->p)` names is uninitialized again after it: tracked like one a constructor may
         // leave unset (by name, every class declaring it)
-        $unset = self::unsetProps($m);
+        [$unset, $dynamic] = self::unsetProps($m);
         foreach ($classes as $cd) {
-            foreach ($unset as $pn => $_) {
+            // A runtime name can select any declared slot of a possible receiver.
+            $props = $dynamic === null || isset($dynamic[$cd->name]) ? $cd->propertyMeta : $unset;
+            foreach ($props as $pn => $_) {
                 if (($cd->propertyMeta[$pn]->typeHint ?? '') !== '' && $cd->propertyOffset($pn) >= 0 && !$cd->isPreludeClass && !$cd->isExternClass) {
                     $cd->propertyMaybeUninit[$pn] = true;
                 }
@@ -208,10 +210,12 @@ final class ClassTable
         }
     }
 
-    /** @return array<string, bool> property names an `unset($x->name)` in the module names */
+    /** @return array{array<string, bool>, ?array<string, bool>} named properties and classes with a dynamic unset (null for any class) */
     private static function unsetProps(Module $m): array
     {
         $out = [];
+        $dynamic = [];
+        $ct = null;
         foreach ($m->functions as $fd) {
             /** @var \Compile\Mir\Node[] $stack */
             $stack = [$fd->body];
@@ -219,6 +223,24 @@ final class ClassTable
                 $n = \array_pop($stack);
                 if ($n instanceof \Compile\Mir\Unset_) {
                     foreach ($n->targets as $t) {
+                        if ($t instanceof \Compile\Mir\DynProp_) {
+                            if ($t->name instanceof \Compile\Mir\StringConst) {
+                                $out[$t->name->value] = true;
+                                continue;
+                            }
+                            // A closure's $this may be rebound to a different class.
+                            $obj = $t->object;
+                            if ($obj instanceof \Compile\Mir\LoadLocal && $obj->name === 'this' && \str_starts_with($fd->name, '__closure_')) {
+                                return [[], null];
+                            }
+                            $receivers = ($ct ??= new ClassTable($m))->concreteOf($obj->type);
+                            if ($receivers === null) {
+                                return [[], null];
+                            }
+                            foreach ($receivers as $class) {
+                                $dynamic[$class] = true;
+                            }
+                        }
                         if ($t instanceof \Compile\Mir\PropertyAccess_) {
                             $out[$t->property] = true;
                         }
@@ -229,7 +251,7 @@ final class ClassTable
                 }
             }
         }
-        return $out;
+        return [$out, $dynamic];
     }
 
     public function has(string $c): bool
