@@ -121,6 +121,7 @@ final class UndefinedFunctionScan
         '__mc_weak_arm',
         '__mir_argc',
         '__mir_argv_at',
+        '__mir_callable_method_exists',
         '__mir_clock_ns',
         '__mir_enum_name',
         '__mir_env_at',

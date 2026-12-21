@@ -628,6 +628,7 @@ trait EmitLlvmBuiltins
         if ($name === 'interface_exists')             { return $this->biClassExists($args, 'interface'); }
         if ($name === 'trait_exists')                 { return $this->biClassExists($args, 'trait'); }
         if ($name === 'method_exists')                { return $this->biMethodExists($args); }
+        if ($name === '__mir_callable_method_exists') { return $this->biMethodExistsDynamic($args, true); }
         if ($name === 'property_exists')              { return $this->biPropertyExists($args); }
         // The third argument is `allow_string`, and php gives the two functions
         // OPPOSITE defaults: is_a false, is_subclass_of true.
@@ -9533,9 +9534,9 @@ trait EmitLlvmBuiltins
             $and($call('array_key_exists', [new \Compile\Mir\IntConst(1, Type::int_()), $t()]),
             $and($call('is_string', [$el(1)]),
             $or($and($call('is_object', [$el(0)]),
-                    $or($call('method_exists', [$el(0), $el(1)]), $call('method_exists', [$el(0), $str('__call')]))),
+                    $or($call('__mir_callable_method_exists', [$el(0), $el(1)]), $call('method_exists', [$el(0), $str('__call')]))),
                 $and($call('is_string', [$el(0)]),
-                    $or($call('method_exists', [$el(0), $el(1)]), $call('method_exists', [$el(0), $str('__callStatic')])))))))));
+                    $or($call('__mir_callable_method_exists', [$el(0), $el(1)]), $call('method_exists', [$el(0), $str('__callStatic')])))))))));
         // A function NAME: the closed-world table answers it, as function_exists($v) does.
         $callable = $or($invokable, $pair);
         if (\count($this->knownFnNames) > 0) {
@@ -9588,7 +9589,7 @@ trait EmitLlvmBuiltins
     {
         // A closure carries no class id: its methods go through the table, which knows `Closure`.
         $lm = \strtolower($m);
-        if ($lm === '__invoke' || \in_array($lm, ['bind', 'bindto', 'call', 'fromcallable', 'getcurrent'], true)) {
+        if (\in_array($lm, ['__construct', '__invoke', 'bind', 'bindto', 'call', 'fromcallable', 'getcurrent'], true)) {
             return $this->biMethodExistsDynamic($args);
         }
         $this->ensureMethodClassIds();
@@ -9698,7 +9699,7 @@ trait EmitLlvmBuiltins
     private function classHasMethodCI(string $cls, string $m): bool
     {
         if ($this->resolveMethodClass($cls, $m) !== '') { return true; }
-        if (\strcasecmp($m, '__invoke') === 0 && ($cls === 'Closure' || $this->isClosureClass($cls))) { return true; }
+        if ((\strcasecmp($cls, 'Closure') === 0 || $this->isClosureClass($cls)) && \in_array(\strtolower($m), ['__construct', '__invoke'], true)) { return true; }
         foreach ($this->reflAllMethods($cls) as $name) {
             if (\strcasecmp((string)$name, $m) === 0) { return true; }
         }
@@ -9799,7 +9800,7 @@ trait EmitLlvmBuiltins
      * A STRING receiver IS the class name.
      * @param Node[] $args
      */
-    private function biMethodExistsDynamic(array $args): string
+    private function biMethodExistsDynamic(array $args, bool $forCallable = false): string
     {
         // php's own answer to a one-argument call is an ArgumentCountError, but
         // a COMPILER CRASH is the worst possible answer to any program: reading
@@ -9815,7 +9816,8 @@ trait EmitLlvmBuiltins
         $out .= $this->emitPtrArg($args[1]);
         $mP = $this->lastValue;
         $r = $this->ssa->allocReg();
-        $out .= '  ' . $r . ' = call i64 @__mir_method_exists(ptr ' . $clsP
+        $fn = $forCallable ? '__mir_callable_method_exists' : '__mir_method_exists';
+        $out .= '  ' . $r . ' = call i64 @' . $fn . '(ptr ' . $clsP
               . ', ptr ' . $mP . ")\n";
         $out .= $this->freeStrTemp($args[1], $mP);
         return $this->finishI64($out, $r);

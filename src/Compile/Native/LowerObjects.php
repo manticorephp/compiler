@@ -3679,7 +3679,7 @@ trait LowerObjects
     private function hasMethod(string $c, string $m): bool
     {
         $lm0 = \strtolower($m);
-        if ((\strcasecmp($c, 'Closure') === 0 || \str_starts_with($c, '__closure_')) && \in_array($lm0, ['bind', 'bindto', 'call', 'fromcallable', '__invoke'], true)) {
+        if ((\strcasecmp($c, 'Closure') === 0 || \str_starts_with($c, '__closure_')) && \in_array($lm0, ['bind', 'bindto', 'call', 'fromcallable', '__invoke', '__construct'], true)) {
             return true;
         }
         $en = self::enumNamed($c);
@@ -3730,7 +3730,8 @@ trait LowerObjects
             $this->reject('method_exists of', $x->type->toString());
         }
         /** @var int[] $ids */
-        $ids = [];
+        $closureConstructor = \strcasecmp($m, '__construct') === 0;
+        $ids = $closureConstructor && $this->ct->closureId > 0 ? [$this->ct->closureId] : [];
         foreach ($this->ct->classes as $c => $cd) {
             if ($this->hasMethod((string)$c, $m)) {
                 $ids[] = $cd->classId;
@@ -3764,7 +3765,7 @@ trait LowerObjects
             $this->start($bad);
             // not an object: a class name (the classes that have the method, by name), else php's TypeError
             /** @var string[] $names */
-            $names = [];
+            $names = $closureConstructor ? ['closure'] : [];
             foreach ($this->ct->classes as $cn => $cd) {
                 if ($this->hasMethod((string)$cn, $m)) {
                     $names[] = \strtolower(\ltrim($cd->display(), '\\'));

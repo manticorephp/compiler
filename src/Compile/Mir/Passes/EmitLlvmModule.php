@@ -278,7 +278,10 @@ trait EmitLlvmModule
             foreach ($this->reflMethodOwners() as $owner) {
                 $disp = $this->displayClassName($owner);
                 foreach ($this->reflAllMethods($owner) as $m) { $mxPairs[] = [$disp, (string)$m]; }
-                if ($owner === 'Closure') { $mxPairs[] = [$disp, '__invoke']; }
+                if ($owner === 'Closure') {
+                    $mxPairs[] = [$disp, '__invoke'];
+                    $mxPairs[] = [$disp, '__construct'];
+                }
             }
             $mxCount = $this->memberRowsSorted($mxPairs, true, $mxClsRows, $mxMthRows);
         }
@@ -592,6 +595,18 @@ trait EmitLlvmModule
             // php resolves a METHOD name case-insensitively.
             $out .= $this->memberExistsTable('mx', '__mir_method_exists',
                 $mxClsRows, $mxMthRows, $mxCount, '__mir_name_icmp');
+            // Closure exposes its private constructor to method_exists, but it is never callable.
+            $closure = $this->strLitId($this->pool->intern('Closure'));
+            $ctor = $this->strLitId($this->pool->intern('__construct'));
+            $out .= "define i64 @__mir_callable_method_exists(ptr %cls, ptr %m) {\n";
+            $out .= "entry:\n  %cn = icmp eq ptr %cls, null\n  %mn = icmp eq ptr %m, null\n";
+            $out .= "  %missing = or i1 %cn, %mn\n  br i1 %missing, label %lookup, label %check\n";
+            $out .= "check:\n  %c = call i32 @__mir_name_icmp(ptr %cls, ptr " . $closure . ")\n";
+            $out .= "  %cm = call i32 @__mir_name_icmp(ptr %m, ptr " . $ctor . ")\n";
+            $out .= "  %isclosure = icmp eq i32 %c, 0\n  %isctor = icmp eq i32 %cm, 0\n";
+            $out .= "  %private = and i1 %isclosure, %isctor\n  br i1 %private, label %miss, label %lookup\n";
+            $out .= "lookup:\n  %ret = call i64 @__mir_method_exists(ptr %cls, ptr %m)\n  ret i64 %ret\n";
+            $out .= "miss:\n  ret i64 0\n}\n";
         }
         if ($this->rt->needsClassMethods) {
             $out .= $this->classMethodsTable($gcmCls, $gcmStart, $gcmCnt, $gcmMem, $gcmCount, $gcmTotal);
