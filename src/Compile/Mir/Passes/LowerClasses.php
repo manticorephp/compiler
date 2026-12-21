@@ -236,14 +236,6 @@ trait LowerClasses
     }
 
     /**
-     * The instance properties php starts UNINITIALIZED: a native type hint, no
-     * default, not a promoted ctor param, no hook. Inherited from the parent; a
-     * redeclaration decides for itself. {@see ClassDef::$propertyMaybeUninit}
-     *
-     * @param array<string, array{get: ?string, set: ?string}> $propHooks
-     * @return array<string, bool>
-     */
-    /**
      * php's VIRTUAL hooked properties: every hook has a body and none touches
      * `$this->name`, so the property has no backing store and var_dump / (array) /
      * serialize leave it out. Inherited from the parent unless redeclared.
@@ -282,14 +274,22 @@ trait LowerClasses
     }
 
     /**
+     * Properties that may still be uninitialized on a read, including typed
+     * promoted properties if unserialize or reflection can skip the constructor.
+     *
      * @param array<string, array{get: ?string, set: ?string}> $propHooks
+     * @param array<string, bool> $ownSlots
      * @return array<string,bool>
      */
-    private function maybeUninitProps(\Parser\Ast\ClassDecl $decl, string $parent, array $propHooks): array
+    private function maybeUninitProps(\Parser\Ast\ClassDecl $decl, string $parent, array $propHooks, array $ownSlots): array
     {
+        $canSkipCtor = $this->includeUnserialize || $this->includeReflection;
         $out = [];
         if ($parent !== '' && isset($this->rawMaybeUninit[$parent])) {
-            foreach ($this->rawMaybeUninit[$parent] as $pn => $_) { $out[$pn] = true; }
+            $pcd = $this->classTable[$parent];
+            foreach ($this->rawMaybeUninit[$parent] as $pn => $_) {
+                $out[$this->inheritedSlotName($pcd, $pn, $ownSlots)] = true;
+            }
         }
         foreach ($decl->properties as $prop) {
             if ($prop->isStatic) { continue; }
@@ -317,10 +317,16 @@ trait LowerClasses
             if ($m->name !== '__construct') { continue; }
             $ctor = $m;
             foreach ($m->params as $p) {
-                if ($p->promoted !== '') { unset($out[$p->name]); }
+                if ($p->promoted === '') { continue; }
+                if ($canSkipCtor && $p->typeHint !== null && $p->typeHint !== '') {
+                    $out[$p->name] = true;
+                } else {
+                    unset($out[$p->name]);
+                }
             }
         }
         $this->rawMaybeUninit[$decl->name] = $out;
+        if ($canSkipCtor) { return $out; }
         // What the constructor DEFINITELY assigns before `$this` can be seen
         // is never read uninitialized, and pays no check.
         $assigned = [];
@@ -543,6 +549,7 @@ trait LowerClasses
         if ($decl->extends !== []) {
             $parent = \ltrim($decl->extends[0], '\\');
         }
+        $own = [];
         if ($parent !== '' && isset($this->classTable[$parent])) {
             $pcd = $this->classTable[$parent];
             $own = $this->ownInstancePropNames($decl);
@@ -946,7 +953,7 @@ trait LowerClasses
         $cd->propertyElemGuessed = $guessed;
         $cd->propertyReadonly = $roProps;
         $cd->propertyMeta = $propMeta;
-        $cd->propertyMaybeUninit = $this->maybeUninitProps($decl, $parent, $propHooks);
+        $cd->propertyMaybeUninit = $this->maybeUninitProps($decl, $parent, $propHooks, $own);
         $cd->virtualProps = $this->virtualHookProps($decl, $parent);
         $cd->methodMeta = $methodMeta;
         $cd->attributes = $this->attrNames($decl->attributes);
