@@ -43,10 +43,15 @@ function setlocale(int $category, mixed $locales = null): mixed
         if (\ptr_to_int($r) === 0) { return false; }
         return __mc_cstr($r);
     }
-    $name = (string)$locales;
-    $r = \Runtime\Libc\sys_setlocale($category, $name);
-    if (\ptr_to_int($r) === 0) { return false; }
-    return __mc_cstr($r);
+    // an array is a list of candidates: the first one the C library takes wins
+    $names = \is_array($locales) ? $locales : [$locales];
+    foreach ($names as $candidate) {
+        $name = (string)$candidate;
+        __mc_no_nul($name, 'setlocale', '#2 ($locales)');
+        $r = \Runtime\Libc\sys_setlocale($category, $name);
+        if (\ptr_to_int($r) !== 0) { return __mc_cstr($r); }
+    }
+    return false;
 }
 
 

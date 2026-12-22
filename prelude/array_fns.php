@@ -183,6 +183,9 @@ function __mc_array_map_zip(?callable $cb, array $arrays): array
  */
 function array_filter(array $arr, ?callable $cb = null, int $mode = 0): array
 {
+    if ($mode < 0 || $mode > 2) {
+        throw new \ValueError('array_filter(): Argument #3 ($mode) must be one of ARRAY_FILTER_USE_VALUE, ARRAY_FILTER_USE_KEY, or ARRAY_FILTER_USE_BOTH');
+    }
     $out = [];
     foreach ($arr as $k => $v) {
         if ($cb === null) {

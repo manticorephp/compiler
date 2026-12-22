@@ -1751,6 +1751,7 @@ function getprotobynumber(int $protocol)
 /** Open a connection to the system logger. */
 function openlog(string $prefix, int $flags, int $facility): bool
 {
+    __mc_no_nul($prefix, 'openlog', '#1 ($prefix)');
     \Runtime\Libc\sys_openlog($prefix, $flags, $facility);
     return true;
 }

@@ -293,18 +293,21 @@ function realpath(string $path): string|false
 /** Whether a path is writable. access(path, W_OK=2). */
 function is_writable(string $filename): bool
 {
+    __mc_no_nul($filename, 'is_writable', '#1 ($filename)');
     return \Runtime\Libc\access($filename, 2) === 0;
 }
 
 /** Alias of is_writable(). */
 function is_writeable(string $filename): bool
 {
+    __mc_no_nul($filename, 'is_writeable', '#1 ($filename)');
     return \Runtime\Libc\access($filename, 2) === 0;
 }
 
 /** Whether a path is executable. access(path, X_OK=1). */
 function is_executable(string $filename): bool
 {
+    __mc_no_nul($filename, 'is_executable', '#1 ($filename)');
     return \Runtime\Libc\access($filename, 1) === 0;
 }
 
