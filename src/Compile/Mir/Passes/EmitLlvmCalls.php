@@ -7006,7 +7006,10 @@ trait EmitLlvmCalls
                 $this->lastValueType = 'double';
             }
             $wb .= $this->boxToCell($pt);
-            $wb .= '  call void ' . $this->cellPropertyWriteHelper($a->property, '', true)
+            // The temp holds its own count, so a cell slot gives its old value back (`$dropBoxed`); not for a
+            // refcounted type the seed took no count on.
+            $ownsTemp = $fl !== '' || \in_array($pt->kind, [Type::KIND_INT, Type::KIND_FLOAT, Type::KIND_BOOL], true);
+            $wb .= '  call void ' . $this->cellPropertyWriteHelper($a->property, '', true, $ownsTemp)
                  . '(ptr ' . $objp . ', i64 ' . $this->lastValue . ")\n";
             $this->lastRefSlotDrop .= $wb;
         }
