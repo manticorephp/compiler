@@ -1,6 +1,5 @@
 <?php
 // A closure made in a static method and later bound with Closure::bind reads $this as "not in object context" in a nested arrow fn.
-// issue: #854
 final class Ask {
     public ?\Closure $closure = null;
     public ?\Closure $validator = null;

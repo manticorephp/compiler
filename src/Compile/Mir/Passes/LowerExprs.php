@@ -927,7 +927,9 @@ trait LowerExprs
             // at the ArrayAccess above it, so reaching here means the whole array
             // was read (foreach/count) or handed to a by-ref parameter.
             if ($this->isGlobalsVar($expr)) { $this->rejectGlobalsRead($expr->span); }
-            if ($expr->name === 'this' && $this->currentLowerClass !== '' && !$this->currentLowerFnHasThis) {
+            // (a non-static closure in a static method has a late-bound `$this`: `Closure::bind` supplies it)
+            if ($expr->name === 'this' && $this->currentLowerClass !== '' && !$this->currentLowerFnHasThis
+                && ($this->lowerClosureDepth === 0 || $this->lowerInStaticClosure)) {
                 return $this->throwErrorExpr('Using $this when not in object context');
             }
             return new LoadLocal($expr->name, Type::unknown());
