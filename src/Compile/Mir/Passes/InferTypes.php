@@ -917,11 +917,6 @@ final class InferTypes implements Pass
      *  binding, so a later `$k === Node::KIND_X` narrows $obj (the `$k = $n->kind`
      *  dispatch idiom). Reset per function; a re-store to $k drops its entry. */
     private array $kindAliasOf = [];
-    /** @var array<string, Type> "Class::prop" → value type, built by
-     *  {@see scanAssocProps} (instance state, not a by-ref recursion param). */
-    private array $assocFound = [];
-    /** @var array<string, bool> "Class::prop" first met through a nested store (`$this->p[$k][] = $v`) */
-    private array $assocNested = [];
     /** @var array<string, bool> param name → used-as-string, built by
      *  {@see detectStringElemUse} (instance state, same reason). */
     private array $strParamsFound = [];

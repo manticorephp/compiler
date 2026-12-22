@@ -191,25 +191,55 @@ trait InferScans
 
     private function scanAssocProps(Module $module): bool
     {
-        $changed = false;
-        // "Class::prop" → value Type. Instance state, NOT a by-ref recursion
-        // param: `array &$found` does not propagate correctly through the
-        // nested `scanAssocPropsNode` recursion under self-host (the snapshot/
-        // restore corrupts the buffer → set_str on garbage → abort). See
-        // [[selfhost_array_ref_nesting]].
-        $this->assocFound = [];
-        $this->assocNested = [];
+        /** @var array<string, array<string, Type>> $factsByFn */
+        $factsByFn = [];
         foreach ($module->functions as $fn) {
-            if (!$this->bodyHas($fn, 'se:' . Node::KIND_PROPERTY_ACCESS)
-                && !$this->bodyHas($fn, 'se:' . Node::KIND_ARRAY_ACCESS)) { continue; }
-            // Reuse $this->localTypes (well-typed array<string,Type>) for
-            // param lookups so isStringKey / scanObjClass resolve element
-            // types under self-host (a bare local map would not).
-            $this->localTypes = [];
-            foreach ($fn->params as $p) { $this->localTypes[$p->name] = $p->type; }
-            $this->scanAssocPropsNode($fn->body);
+            $factsByFn[$fn->name] = $this->extractAssocPropFacts($fn);
         }
-        foreach ($this->assocFound as $key => $valType) {
+        return $this->reduceAssocProps($module, $factsByFn);
+    }
+
+    /**
+     * Ordered string-keyed property stores of one body: `N|s|Class::prop` → the stored value type,
+     * `N|n|Class::prop` → unknown for a nested `$this->p[$k][] = $x`. Reads `$this->localTypes` (set here to the
+     * function's params: `isStringKey` / `scanObjClass` read it), so it is not pure: it leaves the map behind.
+     * @return array<string, Type>
+     */
+    private function extractAssocPropFacts(FunctionDef $fn): array
+    {
+        $facts = [];
+        if (!$this->bodyHas($fn, 'se:' . Node::KIND_PROPERTY_ACCESS)
+            && !$this->bodyHas($fn, 'se:' . Node::KIND_ARRAY_ACCESS)) { return $facts; }
+        // Reuse $this->localTypes (well-typed array<string,Type>) for
+        // param lookups so isStringKey / scanObjClass resolve element
+        // types under self-host (a bare local map would not).
+        $this->localTypes = [];
+        foreach ($fn->params as $p) { $this->localTypes[$p->name] = $p->type; }
+        $this->scanAssocPropsNode($fn->body, $facts);
+        return $facts;
+    }
+
+    /**
+     * @param array<string, array<string, Type>> $factsByFn in module order
+     */
+    private function reduceAssocProps(Module $module, array $factsByFn): bool
+    {
+        $changed = false;
+        /** @var array<string, Type> $assocFound "Class::prop" → value Type, first observation wins */
+        $assocFound = [];
+        /** @var array<string, bool> $assocNested "Class::prop" first met through a nested store */
+        $assocNested = [];
+        foreach ($factsByFn as $facts) {
+            foreach ($facts as $ek => $vt) {
+                $p1 = \strpos($ek, '|');
+                $nested = \substr($ek, $p1 + 1, 1) === 'n';
+                $key = \substr($ek, $p1 + 3);
+                if (isset($assocFound[$key])) { continue; }
+                $assocFound[$key] = $vt;
+                if ($nested) { $assocNested[$key] = true; }
+            }
+        }
+        foreach ($assocFound as $key => $valType) {
             $cut = \strpos($key, '::');
             if ($cut === false || $cut < 0) { continue; }
             $cls = \substr($key, 0, $cut);
@@ -225,10 +255,10 @@ trait InferScans
             }
             // `$this->p[$name][] = $x`: the stored value is the inner container's element, so only a
             // declared `X[][]` (the docblock's vec of vecs, its keys contradicted by the string key) keeps it
-            if (isset($this->assocNested[$key]) && ($cur === null || !$cur->isVec() || $cur->element === null)) {
+            if (isset($assocNested[$key]) && ($cur === null || !$cur->isVec() || $cur->element === null)) {
                 continue;
             }
-            if (isset($this->assocNested[$key])) {
+            if (isset($assocNested[$key])) {
                 $valType = $cur->element;
             }
             $v = $valType ?? ($cur !== null && $cur->isVec()
@@ -1015,9 +1045,9 @@ trait InferScans
     }
 
     /**
-     * @param array<string, Type|null> $found
+     * @param array<string, Type> $out
      */
-    private function scanAssocPropsNode(Node $n): void
+    private function scanAssocPropsNode(Node $n, array &$out): void
     {
         if ($n->kind === Node::KIND_STORE_ELEMENT) {
             $se = $n;
@@ -1026,10 +1056,7 @@ trait InferScans
                 && $this->isStringKey($se->index)) {
                 $cls = $this->scanObjClass($se->array->object);
                 if ($cls !== '') {
-                    $key = $cls . '::' . $se->array->property;
-                    if (!isset($this->assocFound[$key])) {
-                        $this->assocFound[$key] = $se->value->type;
-                    }
+                    $out[\count($out) . '|s|' . $cls . '::' . $se->array->property] = $se->value->type;
                 }
             }
             // `$this->p[$name][] = $x` / `[$name][$i] = $x`: the string key is the first level's
@@ -1041,16 +1068,12 @@ trait InferScans
                 && $this->isStringKey($lvl->index)) {
                 $cls = $this->scanObjClass($lvl->array->object);
                 if ($cls !== '') {
-                    $key = $cls . '::' . $lvl->array->property;
-                    if (!isset($this->assocFound[$key])) {
-                        $this->assocFound[$key] = Type::unknown();
-                        $this->assocNested[$key] = true;
-                    }
+                    $out[\count($out) . '|n|' . $cls . '::' . $lvl->array->property] = Type::unknown();
                 }
             }
         }
         foreach (Walk::children($n) as $c) {
-            $this->scanAssocPropsNode($c);
+            $this->scanAssocPropsNode($c, $out);
         }
     }
 
@@ -2698,39 +2721,156 @@ trait InferScans
 
     private function scanLocalElemFromStores(Module $module): bool
     {
+        /** @var array<string, array<string, bool>> $factsByFn */
+        $factsByFn = [];
+        foreach ($module->functions as $fn) {
+            $factsByFn[$fn->name] = $this->extractLocalElemFacts($fn);
+        }
+        return $this->reduceLocalElemFromStores($module, $factsByFn);
+    }
+
+    /**
+     * Facts of one body, flat and in first-seen order:
+     *   `W|local|class`  an element class of a whole array stored into `local` (`shape` for a shaped value);
+     *   `E|local`        `local` takes an element store;
+     *   `F|local`        a candidate for a cell element (mixed element stores, incl. a `use` copy's capture class);
+     *   `L|local`        `local` is bound to an array literal (only when there is a candidate).
+     * Empty for a skipped function. Pure over `$fn`, its node types and the closure capture node; reads the
+     * instance caches behind `bodyHas` / `bodyNodesOf` (and `closureNodeByName`), writes none of the scan's outputs.
+     * @return array<string, bool>
+     */
+    private function extractLocalElemFacts(FunctionDef $fn): array
+    {
+        $facts = [];
+        // A PRELUDE body is emitted linkonce_odr and SHARED with stdlib.o, so
+        // it must never be specialized from module-local information: the
+        // value type of `$out[] = $cb(...)` in array_map depends on THIS
+        // module's callback, so one module would emit a vec[cell] body and
+        // another a vec[string] body under the same symbol — the linker keeps
+        // one and the other module's rc discipline is wrong (libmalloc abort).
+        // A prelude local that needs a cell element says so at the source,
+        // with a `/** @var mixed[] */` on its binding. See the prelude-linkage
+        // note in docs/.
+        //
+        // EXCEPT a `$mono$` specialization. The whole hazard above is that a
+        // shared symbol would be specialized from information another module
+        // does not have — but a specialization's NAME encodes its parameter
+        // shape, so every module that emits `f$mono$p0_vec_cell` infers it
+        // from the same parameter types and arrives at the same body. That is
+        // exactly the contract that lets Monomorphize exist at all.
+        //
+        // Without this, `array_merge$mono$p0_vec_cell` left `$out` a
+        // `vec[unknown]`, so `$out[] = $v` took the plain `__mir_array_cow`
+        // instead of `_cell` and skipped the co-owning retain — every merged
+        // element was freed while the result still pointed at it (`$r[0]` read
+        // back `is_array` true, `count` 0, and every symfony Table cell was
+        // blank). The `@var mixed[]` annotation is NOT a substitute here: it
+        // would force cell elements on the CONCRETE clones too, and the
+        // compiler's own `array_merge(Type[], Type[])` sites then read boxed
+        // cells as raw object pointers.
+        if ($fn->isPrelude && !\str_contains($fn->name, '$mono$')) { return $facts; }
+        // An IMPORTED body is compiled and linked, not ours to retype — the
+        // same reason the prelude is excluded, one boundary further out.
+        if ($fn->isExtern) { return $facts; }
+        $whole = [];
+        $elemStored = [];
+        $stores = $this->bodyNodesOf($fn, 'stores');
+        foreach ($stores as $sn) { $this->scanWholeStoreElemClasses($sn, $whole, $elemStored, false); }
+        foreach ($whole as $name => $seen) {
+            foreach ($seen as $cls => $unused) { $facts['W|' . $name . '|' . $cls] = true; }
+        }
+        foreach ($elemStored as $name => $unused) { $facts['E|' . $name] = true; }
+        // A PARAM is the CALLER's array — its elements keep whatever
+        // representation the caller built, so it is retyped only where that
+        // representation is converted ({@see widenElemParam}); every other
+        // candidate is a locally-CONSTRUCTED `[]`.
+        if (!$this->bodyHas($fn, Node::KIND_ARRAY_LIT) && !$this->hasConvertibleElemBinding($fn)) { return $facts; }
+        if (!$this->bodyHas($fn, 'se:' . Node::KIND_LOAD_LOCAL)
+            && !$this->bodyHas($fn, 'se:' . Node::KIND_ARRAY_ACCESS)) { return $facts; }
+        $found = [];
+        foreach ($stores as $sn) { $this->scanLocalElemNode($sn, $found, false); }
+        // The same erasure with two CONCRETE stores instead of a cell one:
+        // `$out[] = $v` in a foreach over a vec[int] and `$out[] = $w` in a
+        // foreach over a vec[string] make a genuinely mixed array, but the
+        // pre-inference coarseValueClass scan sees two variable reads and
+        // classifies neither, so `$out` took the first store's element and
+        // the second landed RAW (a string pointer read back as int).
+        $classes = [];
+        foreach ($stores as $sn) { $this->scanLocalElemClasses($sn, $classes, false); }
+        if ($this->scanVerifyOn()) {
+            $vWhole = [];
+            $vElemStored = [];
+            $this->scanWholeStoreElemClasses($fn->body, $vWhole, $vElemStored);
+            $vFound = [];
+            $this->scanLocalElemNode($fn->body, $vFound);
+            $vClasses = [];
+            $this->scanLocalElemClasses($fn->body, $vClasses);
+            $bad = self::scanSetDiff('whole', self::flatSet($vWhole), self::flatSet($whole))
+                . self::scanSetDiff('elemStored', $vElemStored, $elemStored)
+                . self::scanSetDiff('found', $vFound, $found)
+                . self::scanSetDiff('classes', self::flatSet($vClasses), self::flatSet($classes));
+            if ($bad !== '') {
+                throw new \RuntimeException('MIR.infer: MANTICORE_SCAN_VERIFY: scanLocalElemFromStores replay differs from the walk in '
+                    . $fn->name . ':' . $bad);
+            }
+        }
+        foreach ($classes as $name => $seen) {
+            // A `use ($a)` copy holds the capture site's elements too.
+            $cap = $this->valueCaptureElemClass($fn, $name);
+            if ($cap !== '') { $seen[$cap] = true; }
+            if (\count($seen) >= 2) { $found[$name] = true; }
+        }
+        // The literal walk only answers for a candidate.
+        if ($found === []) { return $facts; }
+        $lits = [];
+        foreach ($stores as $sn) { $this->scanArrayLitLocals($sn, $lits, false); }
+        if ($this->scanVerifyOn()) {
+            $vLits = [];
+            $this->scanArrayLitLocals($fn->body, $vLits);
+            $bad = self::scanSetDiff('lits', $vLits, $lits);
+            if ($bad !== '') {
+                throw new \RuntimeException('MIR.infer: MANTICORE_SCAN_VERIFY: scanArrayLitLocals replay differs from the walk in '
+                    . $fn->name . ':' . $bad);
+            }
+        }
+        foreach ($found as $name => $unused) { $facts['F|' . $name] = true; }
+        foreach ($lits as $name => $unused) { $facts['L|' . $name] = true; }
+        return $facts;
+    }
+
+    /**
+     * @param array<string, array<string, bool>> $factsByFn
+     */
+    private function reduceLocalElemFromStores(Module $module, array $factsByFn): bool
+    {
         $changed = false;
         $this->lastInferenceChangedFunctions = [];
+        $postMono = $module->hasPassApplied(Monomorphize::NAME);
         foreach ($module->functions as $fn) {
-            // A PRELUDE body is emitted linkonce_odr and SHARED with stdlib.o, so
-            // it must never be specialized from module-local information: the
-            // value type of `$out[] = $cb(...)` in array_map depends on THIS
-            // module's callback, so one module would emit a vec[cell] body and
-            // another a vec[string] body under the same symbol — the linker keeps
-            // one and the other module's rc discipline is wrong (libmalloc abort).
-            // A prelude local that needs a cell element says so at the source,
-            // with a `/** @var mixed[] */` on its binding. See the prelude-linkage
-            // note in docs/.
-            //
-            // EXCEPT a `$mono$` specialization. The whole hazard above is that a
-            // shared symbol would be specialized from information another module
-            // does not have — but a specialization's NAME encodes its parameter
-            // shape, so every module that emits `f$mono$p0_vec_cell` infers it
-            // from the same parameter types and arrives at the same body. That is
-            // exactly the contract that lets Monomorphize exist at all.
-            //
-            // Without this, `array_merge$mono$p0_vec_cell` left `$out` a
-            // `vec[unknown]`, so `$out[] = $v` took the plain `__mir_array_cow`
-            // instead of `_cell` and skipped the co-owning retain — every merged
-            // element was freed while the result still pointed at it (`$r[0]` read
-            // back `is_array` true, `count` 0, and every symfony Table cell was
-            // blank). The `@var mixed[]` annotation is NOT a substitute here: it
-            // would force cell elements on the CONCRETE clones too, and the
-            // compiler's own `array_merge(Type[], Type[])` sites then read boxed
-            // cells as raw object pointers.
-            if ($fn->isPrelude && !\str_contains($fn->name, '$mono$')) { continue; }
-            // An IMPORTED body is compiled and linked, not ours to retype — the
-            // same reason the prelude is excluded, one boundary further out.
-            if ($fn->isExtern) { continue; }
+            $facts = $factsByFn[$fn->name] ?? [];
+            if ($facts === []) { continue; }
+            /** @var array<string, array<string, bool>> $whole */
+            $whole = [];
+            /** @var array<string, bool> $elemStored */
+            $elemStored = [];
+            /** @var array<string, bool> $found */
+            $found = [];
+            /** @var array<string, bool> $lits */
+            $lits = [];
+            foreach ($facts as $ek => $unused) {
+                $k = \substr($ek, 0, 1);
+                $rest = \substr($ek, 2);
+                if ($k === 'W') {
+                    $cut = \strpos($rest, '|');
+                    $whole[\substr($rest, 0, $cut)][\substr($rest, $cut + 1)] = true;
+                } elseif ($k === 'E') {
+                    $elemStored[$rest] = true;
+                } elseif ($k === 'F') {
+                    $found[$rest] = true;
+                } else {
+                    $lits[$rest] = true;
+                }
+            }
             // WHOLE-array stores that disagree on the element repr: `$p = f()`
             // (vec[string]) then, on a branch, `$p = g($p)` (vec[cell]). The
             // merge erased the slot to vec[unknown], the next `$p[$k] = 's'`
@@ -2747,14 +2887,10 @@ trait InferScans
             // read keeps its per-path types — and a call already bound to a
             // concrete element takes the cell slot through the de-cellify
             // argument boundary ({@see EmitLlvmCalls::emitArgCollectingLitElems}).
-            $whole = [];
-            $elemStored = [];
-            $stores = $this->bodyNodesOf($fn, 'stores');
-            foreach ($stores as $sn) { $this->scanWholeStoreElemClasses($sn, $whole, $elemStored, false); }
-            $postMono = $module->hasPassApplied(Monomorphize::NAME);
             foreach ($whole as $name => $seen) {
                 if (\count($seen) < 2 || isset($seen['shape'])) { continue; }
-                if ($postMono && !isset($elemStored[$name])) { continue; }                if (isset($this->forcedCellElemLocals[$fn->name][$name])) { continue; }
+                if ($postMono && !isset($elemStored[$name])) { continue; }
+                if (isset($this->forcedCellElemLocals[$fn->name][$name])) { continue; }
                 $isParam = false;
                 foreach ($fn->params as $prm) { if ($prm->name === $name) { $isParam = true; } }
                 if ($isParam) { continue; }
@@ -2762,68 +2898,8 @@ trait InferScans
                 $this->lastInferenceChangedFunctions[$fn->name] = true;
                 $changed = true;
             }
-            // A PARAM is the CALLER's array — its elements keep whatever
-            // representation the caller built, so it is retyped only where that
-            // representation is converted ({@see widenElemParam}); every other
-            // candidate is a locally-CONSTRUCTED `[]`.
-            if (!$this->bodyHas($fn, Node::KIND_ARRAY_LIT) && !$this->hasConvertibleElemBinding($fn)) { continue; }
-            if (!$this->bodyHas($fn, 'se:' . Node::KIND_LOAD_LOCAL)
-                && !$this->bodyHas($fn, 'se:' . Node::KIND_ARRAY_ACCESS)) { continue; }
-            $found = [];
-            foreach ($stores as $sn) { $this->scanLocalElemNode($sn, $found, false); }
-            // The same erasure with two CONCRETE stores instead of a cell one:
-            // `$out[] = $v` in a foreach over a vec[int] and `$out[] = $w` in a
-            // foreach over a vec[string] make a genuinely mixed array, but the
-            // pre-inference coarseValueClass scan sees two variable reads and
-            // classifies neither, so `$out` took the first store's element and
-            // the second landed RAW (a string pointer read back as int).
-            $classes = [];
-            foreach ($stores as $sn) { $this->scanLocalElemClasses($sn, $classes, false); }
-            if ($this->scanVerifyOn()) {
-                $vWhole = [];
-                $vElemStored = [];
-                $this->scanWholeStoreElemClasses($fn->body, $vWhole, $vElemStored);
-                $vFound = [];
-                $this->scanLocalElemNode($fn->body, $vFound);
-                $vClasses = [];
-                $this->scanLocalElemClasses($fn->body, $vClasses);
-                $bad = self::scanSetDiff('whole', self::flatSet($vWhole), self::flatSet($whole))
-                    . self::scanSetDiff('elemStored', $vElemStored, $elemStored)
-                    . self::scanSetDiff('found', $vFound, $found)
-                    . self::scanSetDiff('classes', self::flatSet($vClasses), self::flatSet($classes));
-                if ($bad !== '') {
-                    throw new \RuntimeException('MIR.infer: MANTICORE_SCAN_VERIFY: scanLocalElemFromStores replay differs from the walk in '
-                        . $fn->name . ':' . $bad);
-                }
-            }
-            foreach ($classes as $name => $seen) {
-                // A `use ($a)` copy holds the capture site's elements too.
-                $cap = $this->valueCaptureElemClass($fn, $name);
-                if ($cap !== '') { $seen[$cap] = true; }
-                if (\count($seen) >= 2) { $found[$name] = true; }
-            }
-            // The literal walk only answers for a candidate.
             if ($found === []) { continue; }
-            $skip = [];
-            foreach ($fn->params as $prm) { $skip[$prm->name] = true; }
-            $lits = [];
-            foreach ($stores as $sn) { $this->scanArrayLitLocals($sn, $lits, false); }
-            if ($this->scanVerifyOn()) {
-                $vLits = [];
-                $this->scanArrayLitLocals($fn->body, $vLits);
-                $bad = self::scanSetDiff('lits', $vLits, $lits);
-                if ($bad !== '') {
-                    throw new \RuntimeException('MIR.infer: MANTICORE_SCAN_VERIFY: scanArrayLitLocals replay differs from the walk in '
-                        . $fn->name . ':' . $bad);
-                }
-            }
-            foreach ($found as $name => $unused) {
-                if (isset($this->forcedCellElemLocals[$fn->name][$name])) { continue; }
-                if (!$this->ownsElemRepr($fn, $name, $skip, $lits)) { continue; }
-                $this->forcedCellElemLocals[$fn->name][$name] = true;
-                $this->lastInferenceChangedFunctions[$fn->name] = true;
-                $changed = true;
-            }
+            if ($this->forceOwnedElemLocals($fn, $found, $lits)) { $changed = true; }
         }
         return $changed;
     }
@@ -2924,32 +3000,91 @@ trait InferScans
      */
     private function scanUnshiftElemWiden(Module $module): bool
     {
+        /** @var array<string, array<string, bool>> $factsByFn */
+        $factsByFn = [];
+        foreach ($module->functions as $fn) {
+            $factsByFn[$fn->name] = $this->extractUnshiftFacts($fn);
+        }
+        return $this->reduceUnshiftElemWiden($module, $factsByFn);
+    }
+
+    /**
+     * `C|local|class` for every value class prepended into `local` (plus the container's own element class), in
+     * first-seen order, and `L|local` for each local bound to an array literal. Empty for a function that is
+     * skipped or calls no `array_unshift`. Pure over `$fn` and its node types (`bodyHas` reads the per-body kind cache).
+     * @return array<string, bool>
+     */
+    private function extractUnshiftFacts(FunctionDef $fn): array
+    {
+        $facts = [];
+        // Same two exclusions as {@see scanLocalElemFromStores}: a shared
+        // prelude body must not be specialized from module-local facts, and
+        // an imported body is not ours to retype.
+        if ($fn->isPrelude && !\str_contains($fn->name, '$mono$')) { return $facts; }
+        if ($fn->isExtern) { return $facts; }
+        if (!$this->bodyHas($fn, 'call:array_unshift')) { return $facts; }
+        $lits = [];
+        $this->scanArrayLitLocals($fn->body, $lits);
+        $classes = [];
+        $this->scanUnshiftClasses($fn->body, $classes);
+        foreach ($classes as $name => $seen) {
+            foreach ($seen as $cls => $unused) { $facts['C|' . $name . '|' . $cls] = true; }
+        }
+        foreach ($lits as $name => $unused) { $facts['L|' . $name] = true; }
+        return $facts;
+    }
+
+    /**
+     * @param array<string, array<string, bool>> $factsByFn
+     */
+    private function reduceUnshiftElemWiden(Module $module, array $factsByFn): bool
+    {
         $changed = false;
         $this->lastInferenceChangedFunctions = [];
         foreach ($module->functions as $fn) {
-            // Same two exclusions as {@see scanLocalElemFromStores}: a shared
-            // prelude body must not be specialized from module-local facts, and
-            // an imported body is not ours to retype.
-            if ($fn->isPrelude && !\str_contains($fn->name, '$mono$')) { continue; }
-            if ($fn->isExtern) { continue; }
-            if (!$this->bodyHas($fn, 'call:array_unshift')) { continue; }
-            $skip = [];
-            foreach ($fn->params as $prm) { $skip[$prm->name] = true; }
-            $lits = [];
-            $this->scanArrayLitLocals($fn->body, $lits);
+            $facts = $factsByFn[$fn->name] ?? [];
+            if ($facts === []) { continue; }
+            /** @var array<string, array<string, bool>> $classes */
             $classes = [];
-            $this->scanUnshiftClasses($fn->body, $classes);
+            /** @var array<string, bool> $lits */
+            $lits = [];
+            foreach ($facts as $ek => $unused) {
+                $rest = \substr($ek, 2);
+                if (\substr($ek, 0, 1) === 'L') { $lits[$rest] = true; continue; }
+                $cut = \strpos($rest, '|');
+                $classes[\substr($rest, 0, $cut)][\substr($rest, $cut + 1)] = true;
+            }
+            /** @var array<string, bool> $found */
+            $found = [];
             foreach ($classes as $name => $seen) {
                 // A lone `null` also forces a cell — raw 0 and box_null differ,
                 // the reason spelled out in {@see InferNodes} at the
                 // assocValClasses seed.
                 if (\count($seen) < 2 && !isset($seen['null'])) { continue; }
-                if (isset($this->forcedCellElemLocals[$fn->name][$name])) { continue; }
-                if (!$this->ownsElemRepr($fn, $name, $skip, $lits)) { continue; }
-                $this->forcedCellElemLocals[$fn->name][$name] = true;
-                $this->lastInferenceChangedFunctions[$fn->name] = true;
-                $changed = true;
+                $found[$name] = true;
             }
+            if ($this->forceOwnedElemLocals($fn, $found, $lits)) { $changed = true; }
+        }
+        return $changed;
+    }
+
+    /**
+     * Force each of `$found` (in order) to a cell element where this function owns the repr
+     * ({@see ownsElemRepr}) and it is not forced yet; true when any was newly forced.
+     * @param array<string, bool> $found
+     * @param array<string, bool> $lits
+     */
+    private function forceOwnedElemLocals(FunctionDef $fn, array $found, array $lits): bool
+    {
+        $changed = false;
+        $skip = [];
+        foreach ($fn->params as $prm) { $skip[$prm->name] = true; }
+        foreach ($found as $name => $unused) {
+            if (isset($this->forcedCellElemLocals[$fn->name][$name])) { continue; }
+            if (!$this->ownsElemRepr($fn, $name, $skip, $lits)) { continue; }
+            $this->forcedCellElemLocals[$fn->name][$name] = true;
+            $this->lastInferenceChangedFunctions[$fn->name] = true;
+            $changed = true;
         }
         return $changed;
     }
@@ -2965,25 +3100,52 @@ trait InferScans
      */
     private function scanNestedElemStoreWiden(Module $module): bool
     {
+        /** @var array<string, array<string, bool>> $factsByFn */
+        $factsByFn = [];
+        foreach ($module->functions as $fn) {
+            $factsByFn[$fn->name] = $this->extractNestedStoreFacts($fn);
+        }
+        return $this->reduceNestedElemStoreWiden($module, $factsByFn);
+    }
+
+    /**
+     * `F|local` for each local with a foreign nested store, in first-seen order; `L|local` for each local bound
+     * to an array literal (only when there is a candidate). Pure over `$fn` and its node types.
+     * @return array<string, bool>
+     */
+    private function extractNestedStoreFacts(FunctionDef $fn): array
+    {
+        $facts = [];
+        if ($fn->isPrelude && !\str_contains($fn->name, '$mono$')) { return $facts; }
+        if ($fn->isExtern) { return $facts; }
+        $found = [];
+        $this->scanNestedForeignStores($fn->body, $found);
+        if ($found === []) { return $facts; }
+        $lits = [];
+        $this->scanArrayLitLocals($fn->body, $lits);
+        foreach ($found as $name => $unused) { $facts['F|' . $name] = true; }
+        foreach ($lits as $name => $unused) { $facts['L|' . $name] = true; }
+        return $facts;
+    }
+
+    /**
+     * @param array<string, array<string, bool>> $factsByFn
+     */
+    private function reduceNestedElemStoreWiden(Module $module, array $factsByFn): bool
+    {
         $changed = false;
         $this->lastInferenceChangedFunctions = [];
         foreach ($module->functions as $fn) {
-            if ($fn->isPrelude && !\str_contains($fn->name, '$mono$')) { continue; }
-            if ($fn->isExtern) { continue; }
+            $facts = $factsByFn[$fn->name] ?? [];
+            if ($facts === []) { continue; }
+            /** @var array<string, bool> $found */
             $found = [];
-            $this->scanNestedForeignStores($fn->body, $found);
-            if ($found === []) { continue; }
-            $skip = [];
-            foreach ($fn->params as $prm) { $skip[$prm->name] = true; }
+            /** @var array<string, bool> $lits */
             $lits = [];
-            $this->scanArrayLitLocals($fn->body, $lits);
-            foreach ($found as $name => $unused) {
-                if (isset($this->forcedCellElemLocals[$fn->name][$name])) { continue; }
-                if (!$this->ownsElemRepr($fn, $name, $skip, $lits)) { continue; }
-                $this->forcedCellElemLocals[$fn->name][$name] = true;
-                $this->lastInferenceChangedFunctions[$fn->name] = true;
-                $changed = true;
+            foreach ($facts as $ek => $unused) {
+                if (\substr($ek, 0, 1) === 'F') { $found[\substr($ek, 2)] = true; } else { $lits[\substr($ek, 2)] = true; }
             }
+            if ($this->forceOwnedElemLocals($fn, $found, $lits)) { $changed = true; }
         }
         return $changed;
     }
