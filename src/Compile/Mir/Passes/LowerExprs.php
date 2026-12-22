@@ -186,6 +186,7 @@ trait LowerExprs
                 $rest = [];
                 $ci = 1;
                 while ($ci < \count($expr->args)) { $rest[] = $expr->args[$ci]; $ci = $ci + 1; }
+                $this->invokeByValue = true;
                 return $this->lowerInvoke(new \Parser\Ast\Invoke($expr->args[0], $rest, $expr->span));
             }
             // `call_user_func_array($cb, [$a, $b])` — a LITERAL array spreads

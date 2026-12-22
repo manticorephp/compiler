@@ -118,7 +118,7 @@ final class NodeClone
         if ($k === Node::KIND_ECHO)   { $x = self::asEcho($n);   return new Echo_(self::nodes($x->exprs), $n->type); }
         if ($k === Node::KIND_RETURN) { $x = self::asReturn($n); return new Return_($x->value === null ? null : self::node($x->value), $n->type); }
         if ($k === Node::KIND_CALL)   { $x = self::asCall($n);   $c = new Call($x->function, self::nodes($x->args), $n->type); return $c; }
-        if ($k === Node::KIND_INVOKE) { $x = self::asInvoke($n); $c = new Invoke_(self::node($x->callee), self::nodes($x->args), $n->type); return $c; }
+        if ($k === Node::KIND_INVOKE) { $x = self::asInvoke($n); $c = new Invoke_(self::node($x->callee), self::nodes($x->args), $n->type); $c->byValue = $x->byValue; return $c; }
         // Shallow: clones the Closure_ NODE, reusing the underlying `__closure_N`
         // FunctionDef (same `id` / `->class`). Correct when the enclosing clone
         // does NOT need its own closure fn (Phase A callable-dim specialization,

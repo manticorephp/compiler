@@ -1,0 +1,14 @@
+ref ret closure
+ref {closure}(): Argument #1 ($x) could not be passed by reference
+ref {closure}(): Argument #1 ($x) could not be passed by reference
+ref {closure}(): Argument #1 ($x) could not be passed by reference
+ref {closure}(): Argument #1 ($x) could not be passed by reference
+ref ret closure 5
+val ret byval
+val ret byval
+val ret byval
+val ret byval
+val ret byval
+val ret byval v
+{closure}(): Argument #1 ($x) could not be passed by reference
+done

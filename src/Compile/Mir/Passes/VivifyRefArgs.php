@@ -75,6 +75,24 @@ final class VivifyRefArgs implements Pass
         return '';
     }
 
+    /**
+     * An argument php sends by value (`ZEND_SEND_VAL`): a by-reference parameter refuses it with an Error. A call result
+     * is not one (php raises a Notice and passes a copy).
+     */
+    public static function isSendValue(Node $a): bool
+    {
+        $k = $a->kind;
+        // a temporary spilled in place (`($__fb_N = f())`) is what it holds
+        if ($a instanceof StoreLocal && \str_starts_with($a->name, '__fb_')) { return self::isSendValue($a->value); }
+        return $k === Node::KIND_INT_CONST || $k === Node::KIND_FLOAT_CONST || $k === Node::KIND_STRING_CONST
+            || $k === Node::KIND_BOOL_CONST || $k === Node::KIND_NULL_CONST || $k === Node::KIND_ARRAY_LIT
+            || $k === Node::KIND_ADD || $k === Node::KIND_SUB || $k === Node::KIND_MUL || $k === Node::KIND_DIV
+            || $k === Node::KIND_MOD || $k === Node::KIND_NEG || $k === Node::KIND_NOT || $k === Node::KIND_BITOP
+            || $k === Node::KIND_BITNOT || $k === Node::KIND_CONCAT || $k === Node::KIND_CMP || $k === Node::KIND_CAST
+            || $k === Node::KIND_NEW_OBJ || $k === Node::KIND_NEW_DYN_OBJ || $k === Node::KIND_CLOSURE
+            || $k === Node::KIND_STORE_LOCAL;
+    }
+
     /** @return string[] */
     public function requires(): array { return [InferTypes::NAME]; }
 

@@ -2,6 +2,7 @@
 
 namespace Compile\Native;
 
+use Compile\Mir\Passes\VivifyRefArgs;
 use Compile\MemoryAbi;
 use Compile\Mir\Block;
 use Compile\Mir\Call;
@@ -1984,6 +1985,14 @@ trait LowerClosures
             // ("must be passed by reference" where php says "Cannot modify readonly property")
             return -1;
         }
+        if (!$this->fd->isPrelude && ($a instanceof Call || $a instanceof Invoke_ || $a instanceof \Compile\Mir\MethodCall_ || $a instanceof \Compile\Mir\StaticCall_
+            || ($a instanceof LoadLocal && \str_starts_with($a->name, '__fb_'))
+            || ($a instanceof \Compile\Mir\StoreLocal && \str_starts_with($a->name, '__fb_') && !VivifyRefArgs::isSendValue($a)))) {
+            // a call result at a by-ref position: php passes a copy (a Notice), the target's writes are lost
+            [$c, $raw] = $this->boxNode($a);
+            $this->cellCoOwn($a, $c, $raw);
+            return $this->boxPayload($this->call(RefRuntime::NEW, [$c], 'i'), MemoryAbi::CELL_TAG_REF);
+        }
         if (!self::dynVar($a) || (($this->fd->isPrelude || isset($this->preludeClosures[$this->fd->name])) && $a instanceof \Compile\Mir\ArrayAccess_)) {
             // (a prelude body stands for an internal function, which hands its callback values: `uasort`'s
             // `$cmp($a["v"], …)` into a by-ref comparator is php's "must be passed by reference" Error)
@@ -2097,6 +2106,14 @@ trait LowerClosures
             $this->br($join);
             $this->start($bad);
         }
+        // the site's record says which arguments are values php sends as such ({@see dynSite})
+        $sent = $this->f->newBlock();
+        $given = $this->f->newBlock();
+        $lit = $this->aluK('andi', $this->aluK('lsri', $this->ldw($this->ldw($this->adrSym(self::DYN_SITE), 0), 16), $i), 1);
+        $this->emit(new LirOp('cbr', -1, [$lit], 0, true, '', 'ne', $sent->id, $given->id));
+        $this->start($sent);
+        $this->raise('Error', $this->lit($what . ' could not be passed by reference'), false);
+        $this->start($given);
         $this->raise('Error', $this->lit($what . ' must be passed by reference, value given'), false);
         $this->start($miss);
         if ($d === null && self::$namedDyn) {
@@ -2114,9 +2131,9 @@ trait LowerClosures
      * Before a dynamic call: point {@see DYN_SITE} at this call site's record (a user call at line `$line`) or at
      * the empty one (a prelude / stdlib caller: php names no location for an internal caller).
      */
-    private function dynSite(int $line): void
+    private function dynSite(int $line, int $sent = 0): void
     {
-        $sym = $this->dynSiteRec($this->dynSiteAt($line));
+        $sym = $this->dynSiteRec($this->dynSiteAt($line), $sent);
         $this->emit(new LirOp('st', -1, [$this->adrSym($sym), $this->adrSym(self::DYN_SITE)], 0));
     }
 
@@ -2128,15 +2145,15 @@ trait LowerClosures
     }
 
     /** The site record of location text `$at` ('' = an internal caller); defines {@see DYN_SITE} (initially that one). */
-    private function dynSiteRec(string $at): string
+    private function dynSiteRec(string $at, int $sent = 0): string
     {
         if (!isset($this->rwData[self::DYN_SITE])) {
             $this->rwData[self::DYN_SITE] = \pack('P', 0);
             $this->relocs[self::DYN_SITE] = [0 => $this->dynSiteRec('')];
         }
-        $sym = 'nrt_dsite_' . \sha1($at);
+        $sym = 'nrt_dsite_' . \sha1($at) . ($sent === 0 ? '' : '_' . (string)$sent);
         if (!isset($this->ptrData[$sym])) {
-            $this->ptrData[$sym] = \pack('P', MemoryAbi::STRING_HEADER_SIZE) . \pack('P', MemoryAbi::STRING_HEADER_SIZE);
+            $this->ptrData[$sym] = \pack('P', MemoryAbi::STRING_HEADER_SIZE) . \pack('P', MemoryAbi::STRING_HEADER_SIZE) . \pack('P', $sent);
             $this->relocs[$sym] = [0 => $this->tabStr($at), 8 => $this->tabStr(' given' . ($at === '' ? '' : ', called' . $at))];
         }
         return $sym;
@@ -2288,6 +2305,18 @@ trait LowerClosures
             $k = self::kind($n->type);
             return $k === 'f' ? $this->fconst(0.0) : ($k === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : $this->kInt(0));
         }
+        foreach ($args as $i => $x) {
+            if ($this->fd->isPrelude || $n->byValue || !(($cfd->params[$skip + $i] ?? null)?->byRef ?? false) || !VivifyRefArgs::isSendValue($x)) {
+                continue;
+            }
+            foreach ($args as $each) {
+                $this->stmt($each);
+            }
+            $this->raise('Error', $this->lit($this->cloDisplay((int)$id) . '(): Argument #' . (string)($i + 1) . ' ($' . $cfd->params[$skip + $i]->name . ') could not be passed by reference'), false);
+            $this->start($this->f->newBlock());
+            $k = self::kind($n->type);
+            return $k === 'f' ? $this->fconst(0.0) : ($k === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : $this->kInt(0));
+        }
         $mark = \count($this->tmpV);
         $env = $this->expr($n->callee);
         $fresh = $this->freshObj($n->callee);
@@ -2405,7 +2434,11 @@ trait LowerClosures
         }
         /** @var int[] $vals */
         $vals = [];
+        $sent = 0;
         foreach ($n->args as $i => $a) {
+            if (!$n->byValue && isset($refPos[$i]) && $i < 63 && VivifyRefArgs::isSendValue($a)) {
+                $sent |= 1 << $i;
+            }
             $ref = isset($refPos[$i]) && \count($n->args) >= $refPos[$i] ? $this->dynRefArg($i, $a) : -1;
             if ($ref >= 0) {
                 // php's run-time by-ref send: the REF cell's count is given back after the call
@@ -2436,7 +2469,7 @@ trait LowerClosures
                 $this->emit(new LirOp('st', -1, [$v, $argv], 8 * $i));
             }
         }
-        $this->dynSite($n->line);
+        $this->dynSite($n->line, $sent);
         $scope = $meth && $n->callee instanceof Call && $n->callee->args[2] instanceof \Compile\Mir\StringConst ? $n->callee->args[2]->value : '';
         $r = $this->cellMark($this->dynCallIc($meth, $hv, $scope, $this->dynRefRet ? $argc | MemoryAbi::THUNK_REF_ARGC : $argc, $argv));
         $this->slotTop = $base;

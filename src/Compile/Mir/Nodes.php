@@ -1244,6 +1244,10 @@ final class Invoke_ extends Node
     /** See {@see Call::$srcArgc}; -2: a known closure (EmitLlvm skips the erased-callee object arm). Declared LAST. */
     public int $srcArgc = -1;
 
+    /** Spelled `call_user_func($f, …)`: php passes its arguments by value, so none is a `ZEND_SEND_VAL` refusal.
+     *  Declared LAST. */
+    public bool $byValue = false;
+
     public function accept(EmitVisitor $v): string
     {
         return $v->visitInvoke($this);

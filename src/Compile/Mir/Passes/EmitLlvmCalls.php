@@ -2375,9 +2375,12 @@ trait EmitLlvmCalls
         if (\getenv('MANTICORE_ERINV_SHARED') === '0') { return 'off'; }
         if ($n->srcArgc === -2) { return 'srcArgc-2'; }
         if ($this->rawRefCall) { return 'ref-bind'; }
-        foreach ($n->args as $a) {
+        $refGate = $this->closureRefGate(\count($n->args));
+        foreach ($n->args as $i => $a) {
             if ($a->kind === Node::KIND_SPREAD) { return 'spread'; }
             if ($this->erinvSlotArg($a)) { continue; }
+            // a value at a by-reference slot needs the call site: whether it is one php refuses is known only there
+            if (($refGate & (1 << $i)) !== 0 && !$this->isByRefAddressable($a)) { return 'by-ref value'; }
             $k = $a->type->kind;
             // `$this` cannot be reassigned, so no by-reference parameter can write it back.
             $isThis = $a->kind === Node::KIND_LOAD_LOCAL && $a->name === 'this' && $k === Type::KIND_OBJ;
@@ -2717,24 +2720,27 @@ trait EmitLlvmCalls
     private function hoistFreshInvokeArgs(Invoke_ $n, string &$out, array &$owned): Invoke_
     {
         $need = false;
-        foreach ($n->args as $a) {
+        // a value at a by-reference slot stays where it is: hoisted, it would be a variable php refuses nothing for
+        $refGate = $this->closureRefGate(\count($n->args));
+        foreach ($n->args as $i => $a) {
             $o = $a->kind === Node::KIND_SPREAD ? $this->asSpreadNode($a)->operand : $a;
-            if ($this->invokeArgRunsCode($o)) { $need = true; }
+            if ($this->invokeArgRunsCode($o) && ($refGate & (1 << $i)) === 0) { $need = true; }
         }
         if (!$need) { return $n; }
         $args = [];
-        foreach ($n->args as $a) {
+        foreach ($n->args as $i => $a) {
             if ($a->kind === Node::KIND_SPREAD) {
                 $sp = $this->asSpreadNode($a);
                 $args[] = $this->invokeArgRunsCode($sp->operand)
                     ? new \Compile\Mir\Spread_($this->dynHoistOperand($sp->operand, $out, $owned, false), $a->type)
                     : $a;
             } else {
-                $args[] = $this->invokeArgRunsCode($a) ? $this->dynHoistOperand($a, $out, $owned, true) : $a;
+                $args[] = $this->invokeArgRunsCode($a) && ($refGate & (1 << $i)) === 0 ? $this->dynHoistOperand($a, $out, $owned, true) : $a;
             }
         }
         $n2 = new Invoke_($n->callee, $args, $n->type);
         $n2->line = $n->line;
+        $n2->byValue = $n->byValue;
         return $n2;
     }
 
@@ -3408,6 +3414,10 @@ trait EmitLlvmCalls
                     // callee's write lands somewhere (PHP discards it).
                     $out .= $this->emitRefValueSlot($a, $calleeParams[$capCnt + $pi] ?? null, -1, $pi);
                     $padDrops .= $this->lastRefSlotDrop;
+                    if (!$this->frame->isPrelude && !$iv->byValue && VivifyRefArgs::isSendValue($a)) {
+                        $out .= $this->emitThrowIf('true', 'Error', '{closure}(): Argument #' . (string)($pi + 1)
+                            . ' ($' . (string)($this->sigs->paramNames[$fn][$rpi] ?? '') . ') could not be passed by reference');
+                    }
                 }
                 $out .= $this->coerceToI64();
                 $argList .= ', i64 ' . $this->lastValue;
@@ -3421,7 +3431,8 @@ trait EmitLlvmCalls
             // nothing, since the value operand must be computed regardless (an
             // argument is evaluated exactly once, `$f($i++)` included).
             if ($dynMask !== '' && ($refGate & (1 << $pi)) !== 0) {
-                $out .= $this->emitDynByRefArg($a, $dynMask, $pi, $dynRawMask);
+                $out .= $this->emitDynByRefArg($a, $dynMask, $pi, $dynRawMask, $dynFp, !$iv->byValue && VivifyRefArgs::isSendValue($a));
+                $erasedArgDrops .= $this->dynRefDrop;
                 $argList .= ', i64 ' . $this->lastValue;
                 $argRegs[] = $this->lastValue;
                 $argTypes .= ', i64';
@@ -4720,8 +4731,9 @@ trait EmitLlvmCalls
      * creates whenever the mask bit turns out to be 0. A named compile error is
      * the honest answer; a silently mutated array is not.
      */
-    private function emitDynByRefArg(Node $a, string $maskReg, int $pi, string $rawMask = ''): string
+    private function emitDynByRefArg(Node $a, string $maskReg, int $pi, string $rawMask = '', string $fpReg = '', bool $sendValue = false): string
     {
+        $this->dynRefDrop = '';
         $this->dynRefSlot = '';
         $this->dynRefTmp = '';
         $this->dynRefBit = '';
@@ -4733,7 +4745,9 @@ trait EmitLlvmCalls
         $out .= $this->closureArgRepr($a->type, null, $a);
         $val = $this->lastValue;
 
-        $pure = ($a->kind === Node::KIND_LOAD_LOCAL && isset($this->locals->slots[$a->name]))
+        // a spilled temporary ({@see SpillFreshBases}) is a value, not the caller's variable
+        $spill = $a->kind === Node::KIND_LOAD_LOCAL && \str_starts_with($a->name, '__fb_');
+        $pure = (!$spill && $a->kind === Node::KIND_LOAD_LOCAL && isset($this->locals->slots[$a->name]))
             || ($a->kind === Node::KIND_LOAD_LOCAL && isset($this->locals->refLocals[$a->name]))
             // A module cell (a global, a superglobal, a `static`) is a slot like
             // a frame local's: its address is free and a CELL one takes the
@@ -4741,7 +4755,7 @@ trait EmitLlvmCalls
             || ($a->kind === Node::KIND_LOAD_LOCAL && isset($this->locals->globalBacked[$a->name]))
             || ($a->kind === Node::KIND_PROPERTY_ACCESS && $this->isByRefAddressable($a));
         if (!$pure) {
-            if ($this->isByRefAddressable($a)) {
+            if (!$spill && $this->isByRefAddressable($a)) {
                 // `$a[$k]` at a slot some closure declares by-ref. Its address
                 // can be taken, but not for free: `__mir_array_ref_slot`
                 // VIVIFIES a missing key, so computing it unconditionally would
@@ -4774,11 +4788,23 @@ trait EmitLlvmCalls
                 $this->lastValueType = 'i64';
                 return $out;
             }
-            // Not an lvalue at all — php refuses to bind one to a by-ref param,
-            // and the known-closure path already backs it with a throwaway slot.
+            // Not an lvalue. The scratch owns a count of the value: the callee's write releases the old one, so
+            // whatever is in it after the call is given back. A call result passes as that copy (php: a Notice);
+            // anything else is php's Error when the callee takes it by reference.
+            $owned = $this->closureArgOwnsBox($a->type, null) || $this->freshRcArgFlavor($a) !== '';
+            if ($sendValue) {
+                $out .= $this->emitDynSendValueError($maskReg, $fpReg, $pi, $owned ? $val : '');
+            }
+            if (!$owned) {
+                $this->rt->needsTagged = true;
+                $out .= '  call void @__mir_cell_retain(i64 ' . $val . ")\n";
+            }
             $tmp = $this->ssa->allocReg();
             $out .= '  ' . $tmp . " = alloca i64\n";
             $out .= '  store i64 ' . $val . ', ptr ' . $tmp . "\n";
+            $left = $this->ssa->allocReg();
+            $this->dynRefDrop = '  ' . $left . ' = load i64, ptr ' . $tmp . "\n"
+                . '  call void @__mir_cell_drop(i64 ' . $left . ")\n";
             $addrT = $this->ssa->allocReg();
             $out .= '  ' . $addrT . ' = ptrtoint ptr ' . $tmp . " to i64\n";
             $out .= $this->dynByRefSelect($maskReg, $pi, $addrT, $val);
@@ -4880,6 +4906,40 @@ trait EmitLlvmCalls
         return $out;
     }
 
+    /**
+     * php's `Error` for a by-value expression reaching a by-reference parameter of the closure run-time `$fpReg` names,
+     * raised when the mask says so. The parameter's name comes from the closure the pointer matches.
+     */
+    private function emitDynSendValueError(string $maskReg, string $fpReg, int $pi, string $drop): string
+    {
+        $out = $this->dynByRefBit($maskReg, $pi);
+        $bit = $this->lastIsRef;
+        /** @var array<string, string> $names closure → its parameter's name */
+        $names = [];
+        foreach ($this->closureCaptures as $cname => $capCnt) {
+            if (($this->closureOwnRefMask($cname, $capCnt) & (1 << $pi)) !== 0) {
+                $names[$cname] = (string)($this->sigs->paramNames[$cname][$capCnt + $pi] ?? '');
+            }
+        }
+        $msg = static fn (string $p): string => '{closure}(): Argument #' . (string)($pi + 1)
+            . ($p === '' ? '' : ' ($' . $p . ')') . ' could not be passed by reference';
+        $release = $drop === '' ? '' : '  call void @__mir_cell_drop(i64 ' . $drop . ")\n";
+        $fail = $this->ssa->allocLabel('sendval.throw');
+        $ok = $this->ssa->allocLabel('sendval.ok');
+        $out .= '  br i1 ' . $bit . ', label %' . $fail . ', label %' . $ok . "\n" . $fail . ":\n" . $release;
+        $first = (string)(\reset($names) ?: '');
+        if ($fpReg !== '' && \count(\array_unique($names)) > 1) {
+            foreach ($names as $cname => $p) {
+                if ($p === $first) { continue; }
+                $is = $this->ssa->allocReg();
+                $out .= '  ' . $is . ' = icmp eq i64 ' . $fpReg . ', ptrtoint (ptr @manticore_' . $this->mangle($cname) . " to i64)\n";
+                $out .= $this->emitThrowIf($is, 'Error', $msg($p));
+            }
+        }
+        $out .= $this->emitThrowIf('true', 'Error', $msg($first));
+        return $out . '  br label %' . $ok . "\n" . $ok . ":\n";
+    }
+
     /** Named fatal when the runtime mask binds `$pi` by reference but the
      *  caller's variable is concretely typed. {@see emitDynByRefArg} */
     private function dynByRefTypedGuard(string $maskReg, int $pi, Type $t): string
@@ -4936,6 +4996,8 @@ trait EmitLlvmCalls
     private string $dynRefBit = '';
     /** The scratch holds a CELL the post-call step unboxes into a concrete array slot ({@see emitDynByRefRebox}). */
     private bool $dynRefUnbox = false;
+    /** IR that releases what a by-value argument's scratch holds after the call ('' = none). */
+    private string $dynRefDrop = '';
     /** The `%isref` predicate {@see dynByRefSelect} just produced. */
     private string $lastIsRef = '';
 
