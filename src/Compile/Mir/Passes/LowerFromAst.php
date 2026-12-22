@@ -810,7 +810,15 @@ final class LowerFromAst implements Pass
     public const FE_SUBJ_PREFIX = '__fe_subj_';
 
     private ?Module $module = null;
-    private int $closureCounter = 0;
+
+    /** Source file of the top-level statement being lowered: part of a closure's content-derived id. */
+    private string $currentLowerFile = '';
+
+    /** @var array<string, int> closures minted so far per scope (file, class, function) */
+    private array $userClosureOrd = [];
+
+    /** @var array<int, bool> */
+    private array $userClosureIds = [];
     /** @var array<string, int> next closure ordinal per prelude `Class::function` scope */
     private array $preludeClosureOrd = [];
     /** @var array<int, bool> prelude closure ids handed out */
@@ -1594,6 +1602,7 @@ final class LowerFromAst implements Pass
             // focused on user code, not boilerplate).
             $isPrelude = $stmtIdx < $preludeCount;
             $this->lowerInPrelude = $isPrelude;
+            $this->currentLowerFile = $stmt->span->file;
             $stmtIdx = $stmtIdx + 1;
             // FunctionStmt wraps FunctionDecl in `$decl`; the kind
             // discriminant is 'Function' (mirrors how ClassStmt

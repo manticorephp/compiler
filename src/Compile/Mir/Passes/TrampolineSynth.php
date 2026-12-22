@@ -241,7 +241,7 @@ final class TrampolineSynth
             foreach ($names as $method) {
                 if (!isset($methods[$method]) || $method === '' || $method === '__construct' || $method === '__call') { continue; }
                 $cls = '\\' . \ltrim($class, '\\');
-                $arm = '__mc_dsf_arm_' . (string)$n;
+                $arm = '__mc_dsf_arm_' . \substr(\sha1(\strtolower($class . '::' . $method)), 0, 12);
                 $n = $n + 1;
                 $fns .= self::ARGS_HINT . 'function ' . $arm . '(' . $cls . ' $o, array $a): mixed { return $o->' . $method . "(...\$a); }\n";
                 if (!isset($byName[$method])) { $byName[$method] = ''; }
@@ -276,7 +276,7 @@ final class TrampolineSynth
             // `Closure::fromCallable` is a compiler intrinsic, not a declared method.
             $call = \strtolower($fqn . '::' . $arm[1]) === '\\closure::fromcallable'
                 ? '\\Closure::fromCallable($a[0])' : $fqn . '::' . $arm[1] . '(...$a)';
-            $name = '__mc_static_callable_arm_' . (string)$n;
+            $name = '__mc_static_callable_arm_' . \substr(\sha1(\strtolower($fqn . '::' . $arm[1])), 0, 12);
             $n = $n + 1;
             // Through `__mc_static_callable_box`: a function with a direct caller has its `mixed` return
             // narrowed to the body's scalar, while the trampoline ABI still boxes it — the value must

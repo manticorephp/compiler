@@ -751,8 +751,12 @@ trait LowerFns
     private function allocClosureId(): int
     {
         if (!$this->lowerInPrelude) {
-            $id = $this->closureCounter;
-            $this->closureCounter = $id + 1;
+            $scope = $this->currentLowerFile . '|' . $this->currentLowerClass . '::' . $this->currentLowerFn;
+            $ord = $this->userClosureOrd[$scope] ?? 0;
+            $this->userClosureOrd[$scope] = $ord + 1;
+            $id = 281474976710656 + (int)\hexdec(\substr(\sha1($scope . '#' . (string)$ord), 0, 12));
+            while (isset($this->userClosureIds[$id])) { $id = $id + 1; }
+            $this->userClosureIds[$id] = true;
             return $id;
         }
         $scope = $this->currentLowerClass . '::' . $this->currentLowerFn;

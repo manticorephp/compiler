@@ -92,3 +92,21 @@ file (storage unit), keyed by source hash; a `composer.lock` change just misses 
 ## Left to the builder
 
 Type decode format, file layout of the store, whether stage 3 lands as its own PR (it is useful alone: parallel scans).
+
+## Stage 1 result (2026-12-22)
+
+Unstable names were the `__closure_<N>` counter (lowering order) and the program-wide dispatch arms. A closure edit in
+`ProjectController` renamed or retyped 1 130 vendor and 40 other functions; a new class retyped 245 arms.
+
+- User closure ids come from `sha1(file | class::function # ordinal)` in `[2^48, 2^49)` (`LowerFns::allocClosureId`;
+  prelude ids stay at 2^53 and up, which `frameIsPreludeCode` tests). `Monomorphize` freshened closures derive from
+  the clone name and the original id, not from `max id + 1`.
+- `__mir_dump_object_arm_`, `__mir_obj_to_str_arm_`, `__mc_uninit_`, `__mc_unser_magic_arm_`, `__mc_dsf_arm_`,
+  `__mc_static_callable_arm_` carry `sha1(class)[0:12]` instead of an index / class id.
+
+Measured with `MANTICORE_FN_FP` on symfony-app: the closure edit now changes 1 app function (2 new), no vendor or
+other function. A new controller class changes 1 vendor (`__mc_constant`) and 6 other functions, all whole-program
+aggregates (`class_uses`, `__mc_uninit_ci`, `__mc_uninit_by_name`, `__mc_unser_set`, `__mc_unser_msg`,
+`__mc_incl_resolve`): keyed by the whole class set, they are re-inferred, as they should be.
+
+`tests/aot/mir` goldens were already stale before this work (pass list and types differ); not regenerated.
