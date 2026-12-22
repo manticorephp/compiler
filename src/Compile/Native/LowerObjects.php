@@ -399,7 +399,9 @@ trait LowerObjects
             if ($own) {
                 $this->pushTmp($cv, 'c');
             }
-            $suffix = ' to property ' . $where . ' of type ' . $dt->toString();
+            // (php names the declared type: an array static's is `array`, not the element type inference gave it)
+            $hint = $k === 'a' ? ($this->staticAllowsNull($n->global) ? '?array' : 'array') : $dt->toString();
+            $suffix = ' to property ' . $where . ' of type ' . $hint;
             $nullArr = null;
             if ($k === 'a' && $this->staticAllowsNull($n->global)) {
                 // a `?array` static: a null cell is the null buffer (native's empty array, as a `?array` local's null)
