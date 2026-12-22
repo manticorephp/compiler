@@ -194,6 +194,7 @@ trait InferScans
         /** @var array<string, array<string, Type>> $factsByFn */
         $factsByFn = [];
         foreach ($module->functions as $fn) {
+            if ($fn->isExtern) { continue; }
             $factsByFn[$fn->name] = $this->extractAssocPropFacts($fn);
         }
         return $this->reduceAssocProps($module, $factsByFn);
@@ -296,6 +297,7 @@ trait InferScans
         /** @var array<string, array<string, bool|Type>> $factsByFn */
         $factsByFn = [];
         foreach ($module->functions as $fn) {
+            if ($fn->isExtern) { continue; }
             $factsByFn[$fn->name] = $this->extractCtorPropFacts($fn);
         }
         $this->reduceCtorPropContainers($module, $factsByFn);
@@ -450,6 +452,7 @@ trait InferScans
         /** @var array<string, array<string, Type>> $factsByFn */
         $factsByFn = [];
         foreach ($module->functions as $fn) {
+            if ($fn->isExtern) { continue; }
             $factsByFn[$fn->name] = $this->extractPropReturnFacts($fn);
         }
         $this->reducePropElementReturns($module, $factsByFn);
@@ -712,6 +715,7 @@ trait InferScans
         /** @var array<string, array<string, bool|Type>> $factsByFn */
         $factsByFn = [];
         foreach ($module->functions as $fn) {
+            if ($fn->isExtern) { continue; }
             $factsByFn[$fn->name] = $this->extractCellElemFacts($fn, $module->hasRefStoredElems);
         }
         $this->reduceCellElemProps($module, $factsByFn);
@@ -861,6 +865,7 @@ trait InferScans
         /** @var array<string, array<string, bool|Type>> $factsByFn */
         $factsByFn = [];
         foreach ($module->functions as $fn) {
+            if ($fn->isExtern) { continue; }
             $factsByFn[$fn->name] = $this->extractPropArrayAssignFacts($fn);
         }
         return $this->reducePropArrayAssigns($factsByFn);
@@ -937,6 +942,7 @@ trait InferScans
         /** @var array<string, array<string, bool|Type>> $factsByFn */
         $factsByFn = [];
         foreach ($module->functions as $fn) {
+            if ($fn->isExtern) { continue; }
             $factsByFn[$fn->name] = $this->extractPropElemFacts($fn);
         }
         return $this->reducePropElemFromStores($factsByFn);
@@ -1051,6 +1057,7 @@ trait InferScans
         /** @var array<string, array<string, bool|Type>> $factsByFn */
         $factsByFn = [];
         foreach ($module->functions as $fn) {
+            if ($fn->isExtern) { continue; }
             $factsByFn[$fn->name] = $this->extractStaticPropElemFacts($fn);
         }
         return $this->reduceStaticPropElemFromStores($module, $factsByFn);
@@ -1801,6 +1808,7 @@ trait InferScans
         /** @var array<string, array<string, bool>> $factsByFn */
         $factsByFn = [];
         foreach ($module->functions as $fn) {
+            if ($fn->isExtern) { continue; }
             $factsByFn[$fn->name] = $this->extractDocListKeyFacts($fn);
         }
         if ($this->scanVerifyOn()) {
@@ -2000,6 +2008,7 @@ trait InferScans
         /** @var array<string, array<string, bool|Type>> $factsByFn */
         $factsByFn = [];
         foreach ($module->functions as $fn) {
+            if ($fn->isExtern) { continue; }
             // only a skip: a body calling no candidate has no fact the reduce would keep
             if (!$this->bodyHasAnyOf($fn, $candCallees)) { continue; }
             $factsByFn[$fn->name] = $this->extractRefArgFacts($fn);
@@ -2160,6 +2169,7 @@ trait InferScans
         /** @var array<string, array<string, bool|Type>> $factsByFn */
         $factsByFn = [];
         foreach ($module->functions as $fn) {
+            if ($fn->isExtern) { continue; }
             $factsByFn[$fn->name] = $this->extractStaticLocalFacts($fn);
         }
         return $this->reduceStaticLocalTypes($module, $factsByFn);
@@ -2451,6 +2461,7 @@ trait InferScans
         /** @var array<string, array<string, bool|Type>> $factsByFn */
         $factsByFn = [];
         foreach ($module->functions as $fn) {
+            if ($fn->isExtern) { continue; }
             $factsByFn[$fn->name] = $this->extractGlobalFacts($fn);
         }
         return $this->reduceGlobalTypes($module, $factsByFn);
@@ -2760,6 +2771,7 @@ trait InferScans
         /** @var array<string, array<string, bool>> $factsByFn */
         $factsByFn = [];
         foreach ($module->functions as $fn) {
+            if ($fn->isExtern) { continue; }
             $factsByFn[$fn->name] = $this->extractByRefCaptureFacts($fn);
         }
         return $this->reduceByRefCaptureWiden($module, $factsByFn);
@@ -2792,6 +2804,7 @@ trait InferScans
         $changed = false;
         $this->rescanTouched = [];
         foreach ($module->functions as $fn) {
+            if ($fn->isExtern) { continue; }
             $sites = $factsByFn[$fn->name] ?? [];
             foreach ($sites as $site => $unused) {
                 // Flat "closureFn#idx#local#kind" — a nested array here is the
@@ -2969,6 +2982,7 @@ trait InferScans
         /** @var array<string, array<string, bool>> $factsByFn */
         $factsByFn = [];
         foreach ($module->functions as $fn) {
+            if ($fn->isExtern) { continue; }
             $factsByFn[$fn->name] = $this->extractLocalElemFacts($fn);
         }
         return $this->reduceLocalElemFromStores($module, $factsByFn);
@@ -3092,6 +3106,7 @@ trait InferScans
         $this->lastInferenceChangedFunctions = [];
         $postMono = $module->hasPassApplied(Monomorphize::NAME);
         foreach ($module->functions as $fn) {
+            if ($fn->isExtern) { continue; }
             $facts = $factsByFn[$fn->name] ?? [];
             if ($facts === []) { continue; }
             /** @var array<string, array<string, bool>> $whole */
@@ -3248,6 +3263,7 @@ trait InferScans
         /** @var array<string, array<string, bool>> $factsByFn */
         $factsByFn = [];
         foreach ($module->functions as $fn) {
+            if ($fn->isExtern) { continue; }
             $factsByFn[$fn->name] = $this->extractUnshiftFacts($fn);
         }
         return $this->reduceUnshiftElemWiden($module, $factsByFn);
@@ -3287,6 +3303,7 @@ trait InferScans
         $changed = false;
         $this->lastInferenceChangedFunctions = [];
         foreach ($module->functions as $fn) {
+            if ($fn->isExtern) { continue; }
             $facts = $factsByFn[$fn->name] ?? [];
             if ($facts === []) { continue; }
             /** @var array<string, array<string, bool>> $classes */
@@ -3348,6 +3365,7 @@ trait InferScans
         /** @var array<string, array<string, bool>> $factsByFn */
         $factsByFn = [];
         foreach ($module->functions as $fn) {
+            if ($fn->isExtern) { continue; }
             $factsByFn[$fn->name] = $this->extractNestedStoreFacts($fn);
         }
         return $this->reduceNestedElemStoreWiden($module, $factsByFn);
@@ -3381,6 +3399,7 @@ trait InferScans
         $changed = false;
         $this->lastInferenceChangedFunctions = [];
         foreach ($module->functions as $fn) {
+            if ($fn->isExtern) { continue; }
             $facts = $factsByFn[$fn->name] ?? [];
             if ($facts === []) { continue; }
             /** @var array<string, bool> $found */

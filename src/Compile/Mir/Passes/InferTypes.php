@@ -244,15 +244,18 @@ final class InferTypes implements Pass
      * @var array<string, array<string, bool>>
      */
     private array $bodyKinds = [];
+    /** @var array<string, Node> fn name → the body its kinds were taken from: an extern stub and the definition share a name */
+    private array $bodyKindsOf = [];
 
     private function bodyHas(FunctionDef $fn, string $kind): bool
     {
         // Read in place: copying the per-body set out (`$set = $this->bodyKinds[…]`)
         // retains and releases it on every call, and this runs millions of times.
-        if (!isset($this->bodyKinds[$fn->name])) {
+        if (!isset($this->bodyKindsOf[$fn->name]) || $this->bodyKindsOf[$fn->name] !== $fn->body) {
             $set = [];
             $this->collectBodyKinds($fn->body, $set);
             $this->bodyKinds[$fn->name] = $set;
+            $this->bodyKindsOf[$fn->name] = $fn->body;
         }
         return isset($this->bodyKinds[$fn->name][$kind]);
     }
@@ -801,6 +804,7 @@ final class InferTypes implements Pass
         $this->declaredReturns = $module->declaredReturnTypes;
         $this->callGraph = null;
         $this->bodyKinds = [];
+        $this->bodyKindsOf = [];
         $this->resetScanNodes();
         $all = $seed;
         foreach ($seed as $name => $unused) {
@@ -1337,6 +1341,7 @@ final class InferTypes implements Pass
         $this->recCallees = [];
         $this->rescanTouched = [];
         $this->bodyKinds = [];
+        $this->bodyKindsOf = [];
         $this->resetScanNodes();
         $this->classes = $module->classes;
         $this->interfaceAncestors = $module->interfaceAncestors;
