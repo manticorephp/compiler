@@ -390,10 +390,20 @@ trait EmitLlvmExceptions
             && ($this->locals->ownedBoxes !== [] || $this->locals->elemRefBoxes !== []);
     }
 
+    /** A resume body with `@unb.` words releases them on every unwind out of it, as a frame does its boxes. */
+    private function ehGenBoxesReady(): void
+    {
+        if ($this->gen->unbound === [] || $this->ehFn === null) { return; }
+        $this->ehPersonality = true;
+        $this->ehOn = true;
+        $this->ehBoxes = true;
+    }
+
     /** The frame's box releases, for a cleanup pad ({@see emitOwnedBoxReleases} without the hand-out). */
     private function ehBoxReleases(): string
     {
         $out = $this->byRefParamWriteBackIr();
+        if ($this->gen->inGenerator) { $out .= $this->genUnboundDropsIr(); }
         foreach ($this->locals->ownedBoxes as $name => $_) { $out .= $this->ownedBoxReleaseIr($name, false); }
         foreach ($this->locals->elemRefBoxes as $ename => $eo) {
             $eb = $this->ssa->allocReg();

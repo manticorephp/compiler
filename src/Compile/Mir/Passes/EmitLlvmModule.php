@@ -1456,7 +1456,7 @@ trait EmitLlvmModule
             }
             $bodySink->write($this->newOwnedBoxIr($bname, $this->emptyBoxWord($bname)));
         }
-        // a `static` / `global` name a by-ref foreach rebinds: its slot points at the cell until then
+        // a `static` / `global` name a by-ref foreach or a conditional `=&` rebinds: its slot points at the cell until then
         /** @var array<string, Type> $bound */
         $bound = [];
         if ($fn->name !== '__main') { LocalSlots::boundRefTypes($fn->body, $bound); }
@@ -3094,6 +3094,8 @@ trait EmitLlvmModule
             $rv = '';
             $moved = $r->ownMove && $v !== null && $v->kind === Node::KIND_LOAD_LOCAL
                 ? $this->asLoadLocalNode($v)->name : '';
+            // an `@unb.` word is released with the frame, so the return takes its own count
+            if (isset($this->gen->unbound[$moved])) { $moved = ''; }
             if ($v !== null) {
                 // `retval`@48 is the frame's own cell: an owned local moves in,
                 // a fresh value's +1 does, a borrow is co-owned.

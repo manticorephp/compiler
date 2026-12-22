@@ -125,7 +125,7 @@ trait EmitLlvmGenerator
         \Compile\Mir\LocalSlots::boundRefTypes($fn->body, $bound);
         foreach ($fn->params as $p) { if ($p->byRef) { unset($bound[$p->name]); } }
         foreach ($bound as $bn => $_) {
-            // a `static` / `global` name points at its own cell until bound ({@see leaveGlobalForBoundRef})
+            // a `static` / `global` name points at its own cell until bound ({@see leaveGlobalForRef})
             $locals[isset($this->locals->globalBacked[$bn]) ? $bn : '@unb.' . $bn] ??= \count($locals);
         }
         $frameSize = self::GEN_HEADER + 8 * \count($locals);
@@ -356,10 +356,16 @@ trait EmitLlvmGenerator
         $this->locals->elemRefBoxes = [];
         $this->locals->elemRefTargets = [];
         $this->locals->aliasLocals = [];
+        // the frame words behind conditionally rebound locals: released wherever the frame lets go of its locals
+        $this->gen->unbound = [];
+        foreach ($bound as $bn => $bt) {
+            if (!isset($genBoxed[$bn]) && !isset($this->locals->globalBacked[$bn])) { $this->gen->unbound[$bn] = $bt; }
+        }
         $this->frame->returnType = $fn->returnType;
         $this->frame->erasedArrayReturn = false;
         $this->frame->erasedCond = null;
         $this->ehBegin($fn, true);
+        $this->ehGenBoxesReady();
         $out .= 'define ' . $defLinkage . 'i64 ' . $resume . '(ptr %frame)' . " {\nentry:\n";
         // Local slots = frame GEPs computed in entry (dominate every block).
         $this->gen->frameSlots = [];
@@ -435,7 +441,7 @@ trait EmitLlvmGenerator
             }
         }
         $out .= '  switch i64 ' . $st . ', label %' . $startLabel . " [\n" . $cases . "  ]\n";
-        $out .= "gen.destroy.0:\n" . $this->genOwnDropsIr($fn->ownGenParams) . "  br label %gen.done\n";
+        $out .= "gen.destroy.0:\n" . $this->genOwnDropsIr($fn->ownGenParams) . $this->genUnboundDropsIr() . "  br label %gen.done\n";
         $out .= "gen.done:\n  ret i64 0\n";
         $out .= $startLabel . ":\n" . $bodyIr;
 
@@ -465,6 +471,22 @@ trait EmitLlvmGenerator
         foreach ($ops as $name => $op) {
             if (isset($this->locals->refLocals[$name]) || !isset($this->locals->slots[$name])) { continue; }
             $out .= $this->ownDropIr($this->locals->slots[$name], $op);
+        }
+        return $out;
+    }
+
+    /** Release what each `@unb.` word holds ({@see \Compile\Mir\LocalSlots::boundRefTypes}): the local's value while
+     *  it was not bound. The word is cleared, since an unwind out of a finishing frame passes here again. */
+    private function genUnboundDropsIr(): string
+    {
+        $out = '';
+        foreach ($this->gen->unbound as $name => $type) {
+            $flavor = $this->boxValueFlavor($type);
+            if ($flavor === '') { continue; }
+            $slot = $this->locals->slots['@unb.' . $name];
+            $v = $this->ssa->allocReg();
+            $out .= '  ' . $v . ' = load i64, ptr ' . $slot . "\n  store i64 0, ptr " . $slot . "\n";
+            $out .= $this->rcReleaseReg($v, $flavor);
         }
         return $out;
     }
@@ -513,7 +535,7 @@ trait EmitLlvmGenerator
     private function genFinishCurrent(): string
     {
         $this->rt->needsTagged = true;
-        $out = $this->genDropCurrent() . $this->genDropKey();
+        $out = $this->genDropCurrent() . $this->genDropKey() . $this->genUnboundDropsIr();
         $bn = $this->ssa->allocReg();
         $out .= '  ' . $bn . " = call i64 @__manticore_box_null()\n";
         $out .= '  store i64 ' . $bn . ', ptr ' . $this->gen->keyPtr . "\n";
@@ -741,6 +763,7 @@ trait EmitLlvmGenerator
         $nFin = $this->cf->finallyCount();
         $out .= $this->emitPendingDiscard() . $this->emitFinallysLeaving($nFin);
         $out .= $this->genOwnDropsIr($nFin > 0 ? $this->cf->finallyOwn(0) : $y->ownLive);
+        $out .= $this->genUnboundDropsIr();
         $out .= $this->releaseFramedAggIters();
         $out .= "  ret i64 0\n";
         $out .= 'gen.resume.' . (string)$k . ":\n";
