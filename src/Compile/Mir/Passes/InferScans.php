@@ -2012,6 +2012,42 @@ trait InferScans
             || $n === '_COOKIE' || $n === '_FILES' || $n === '_REQUEST' || $n === '_SESSION';
     }
 
+    /**
+     * Globals `__main` assigns before it runs anything that could read them:
+     * the leading run of top-level statements made of constants, array
+     * literals, operators and stores. Anything else ends the run.
+     * @return array<string, bool>
+     */
+    private function globalsAssignedFirst(Module $module): array
+    {
+        /** @var array<string, bool> $out */
+        $out = [];
+        foreach ($module->functions as $fn) {
+            if ($fn->name !== '__main') { continue; }
+            foreach (Walk::children($fn->body) as $st) {
+                if (!$this->runsNoUserCode($st)) { break; }
+                if ($st->kind === Node::KIND_STORE_LOCAL && $st->value->kind !== Node::KIND_NULL_CONST) { $out[$st->name] = true; }
+            }
+        }
+        return $out;
+    }
+
+    private function runsNoUserCode(Node $n): bool
+    {
+        $k = $n->kind;
+        if ($k !== Node::KIND_STORE_LOCAL && $k !== Node::KIND_STATIC_LOCAL_DECL && $k !== Node::KIND_BLOCK
+            && $k !== Node::KIND_INT_CONST && $k !== Node::KIND_FLOAT_CONST && $k !== Node::KIND_STRING_CONST
+            && $k !== Node::KIND_BOOL_CONST && $k !== Node::KIND_NULL_CONST && $k !== Node::KIND_ARRAY_LIT
+            && $k !== Node::KIND_ADD && $k !== Node::KIND_SUB && $k !== Node::KIND_MUL && $k !== Node::KIND_NEG
+            && $k !== Node::KIND_CONCAT) {
+            return false;
+        }
+        foreach (Walk::children($n) as $c) {
+            if (!$this->runsNoUserCode($c)) { return false; }
+        }
+        return true;
+    }
+
     private function scanGlobalTypes(Module $module): bool
     {
         if (\count($module->globalVarNames) === 0) { return false; }
@@ -2071,8 +2107,21 @@ trait InferScans
             unset($elems[$gname]);
             $names[$gname] = true;
         }
+        // A read that may precede every assignment answers NULL, which an int /
+        // float / bool word (natively an array word too) cannot hold: such a
+        // global is a cell starting NULL. Strings and objects are a null pointer.
+        $assigned = $this->globalsAssignedFirst($module);
+        foreach ($module->globalVarNames as $gname) {
+            if (!isset($assigned[$gname]) && !self::isSuperglobalVar($gname)) { $names[$gname] = true; }
+        }
         foreach ($names as $name => $_) {
             $t = $observed[$name] ?? null;
+            if (!isset($assigned[$name]) && !self::isSuperglobalVar($name)
+                && ($t === null || $t->isArray() || $t->kind === Type::KIND_INT
+                    || $t->kind === Type::KIND_FLOAT || $t->kind === Type::KIND_BOOL)) {
+                $t = Type::unknown();
+                unset($elems[$name], $elemBad[$name]);
+            }
             // An array global whose element is still erased takes the element
             // joined from its appends — the `$g[] = v` shape carries the only
             // evidence of what the global holds. An append also PROVES the
