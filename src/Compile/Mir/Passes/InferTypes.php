@@ -1330,6 +1330,7 @@ final class InferTypes implements Pass
     public function run(Module $module): Module
     {
         $tRun = \Compile\Stats::now();
+        $this->scanNs = [];
         $this->sigs = [];
         $this->dynNameLits = null;
         $this->callGraph = null;
@@ -1402,7 +1403,7 @@ final class InferTypes implements Pass
         // assoc layout — the property analogue of the assocLocals scan.
         // Without this a bare `array $p = []` infers vec and a string-key
         // store reads the key ptr as an i64 index → wild gep → SIGBUS.
-        $this->scanAssocProps($module);
+        $this->timedScan('AssocProps', \Compile\Stats::now(), $this->scanAssocProps($module));
         // Module pre-scan: a getter `M(): T { return $this->prop[$i]; }`
         // reveals that `prop` is a vec[T]. Without the element type the
         // borrowed-element return isn't +1-retained (Ownership::returnBorrowsObj
@@ -1421,14 +1422,20 @@ final class InferTypes implements Pass
         // fires on a still-unknown/bare property, so running this first is what
         // keeps it off. symfony's TableCell has both.
         $this->hasRefStoredElems = $module->hasRefStoredElems;
+        $tScan = \Compile\Stats::now();
         $this->scanCellElemProps($module);
+        $this->timedScan('CellElemProps', $tScan, true);
+        $tScan = \Compile\Stats::now();
         $this->scanPropElementReturns($module);
+        $this->timedScan('PropElementReturns', $tScan, true);
         // BEFORE the first inference walk: a property a `&` points at from a
         // storing position is a CELL for its whole lifetime, and every read of
         // it in that walk has to already agree. Same one-slot-one-representation
         // rule the local promotion follows, and the same reason it is computed
         // up front rather than forced afterwards.
+        $tScan = \Compile\Stats::now();
         $this->scanRefCellProps($module);
+        $this->timedScan('RefCellProps', $tScan, true);
         $tWalk = \Compile\Stats::now();
         if ($this->scopeNames === null || $this->ctx === null) {
             foreach ($this->functionsForScope($module) as $fn) {
@@ -1450,7 +1457,7 @@ final class InferTypes implements Pass
         // scans below, for the callees whose foreignness is only visible once
         // their own rebuild buffer is typed. Bounded: a seed only widens to cell.
         $guard = 0;
-        while ($guard < 4 && $this->scanByRefElemWiden($module)) {
+        while ($guard < 4 && $this->timedScan('ByRefElemWiden', \Compile\Stats::now(), $this->scanByRefElemWiden($module))) {
             $this->rescanPropagating($module, 'byref_elem');
             $guard = $guard + 1;
         }
@@ -1460,7 +1467,7 @@ final class InferTypes implements Pass
         // to unknown, so a foreach value renders as a raw ptr and an
         // element-used-as-key lands under a positional int. Externs (the
         // separately-linked stdlib) can't be specialized this way.
-        if ($this->scanCallSiteArrayElems($module)) {
+        if ($this->timedScan('CallSiteArrayElems', \Compile\Stats::now(), $this->scanCallSiteArrayElems($module))) {
             $this->rescanPropagating($module, 'callsite_array');
         }
         // A doc-declared `T[]` / `array<V>` param handed a STRING-KEYED array by
@@ -1473,7 +1480,7 @@ final class InferTypes implements Pass
         // Monotone (a slot only ever moves packed → tagged, never back), so the
         // guard is a backstop, not the termination argument.
         $docGuard = 0;
-        while ($docGuard < 4 && $this->scanDocListKeyPromote($module)) {
+        while ($docGuard < 4 && $this->timedScan('DocListKeyPromote', \Compile\Stats::now(), $this->scanDocListKeyPromote($module))) {
             $this->rescanPropagating($module, 'doc_list_key');
             $docGuard = $docGuard + 1;
         }
@@ -1483,7 +1490,7 @@ final class InferTypes implements Pass
         // tagged cell instead of a raw i64 (the property analogue of a typed
         // local literal). Runs before the element scan so the shape is set first.
         $this->retypedProps = [];
-        if ($this->scanPropTypeFromArrayAssign($module)) {
+        if ($this->timedScan('PropTypeFromArrayAssign', \Compile\Stats::now(), $this->scanPropTypeFromArrayAssign($module))) {
             $this->inferAfterPropScan($module, 'prop_type');
         }
         // Property-element inference from stores: a bare-`array` property that
@@ -1494,14 +1501,14 @@ final class InferTypes implements Pass
         // it the property element stays erased and a read-back bitcasts each raw
         // i64 to a garbage double.
         $this->retypedProps = [];
-        if ($this->scanPropElemFromStores($module)) {
+        if ($this->timedScan('PropElemFromStores', \Compile\Stats::now(), $this->scanPropElemFromStores($module))) {
             $this->inferAfterPropScan($module, 'prop_elem');
         }
         // The same, for a STATIC property. Its stores mostly sit outside the
         // declaring class, so neither the lowering-time AST scan nor the
         // instance scan above can reach them.
         $this->retypedProps = [];
-        if ($this->scanStaticPropElemFromStores($module)) {
+        if ($this->timedScan('StaticPropElemFromStores', \Compile\Stats::now(), $this->scanStaticPropElemFromStores($module))) {
             $this->rescanProps = [];
             $this->rescanPropagating($module, 'static_prop_elem');
         }
@@ -1509,7 +1516,7 @@ final class InferTypes implements Pass
         // caller's RAW slot value (a string/array pointer), but a cell type
         // makes string/array ops misread it as a NaN-boxed value. Refine it to
         // the concrete type every call site passes (a TYPED `&$p` already works).
-        if ($this->scanCallSiteRefParams($module)) {
+        if ($this->timedScan('CallSiteRefParams', \Compile\Stats::now(), $this->scanCallSiteRefParams($module))) {
             $this->inferFunctionsForScope($module, 'callsite_ref');
         }
         // An uninitialised `static $x;` is hard-lowered `int` and its value
@@ -1517,7 +1524,7 @@ final class InferTypes implements Pass
         // reachable from the store that filled it and keeps the int. Join every
         // store and re-infer, exactly as the global unification below does.
         $this->rescanTargets = [];
-        if ($this->scanStaticLocalTypes($module)) {
+        if ($this->timedScan('StaticLocalTypes', \Compile\Stats::now(), $this->scanStaticLocalTypes($module))) {
             foreach ($this->functionsForScope($module) as $fn) {
                 if (isset($this->undeclaredReturnFns[$fn->name]) && isset($this->rescanTargets[$fn->name])) {
                     $fn->returnType = Type::unknown();
@@ -1530,7 +1537,7 @@ final class InferTypes implements Pass
         // stores to it keeps the hard-lowered `int` type and mis-renders/leaks a
         // string/obj global. Join all stores and re-infer so pure-read scopes
         // pick up the real type.
-        if ($this->scanGlobalTypes($module)) {
+        if ($this->timedScan('GlobalTypes', \Compile\Stats::now(), $this->scanGlobalTypes($module))) {
             // A pure-read return (`global $g; return $g;`) was locked to `int`
             // in pass 1 (the return narrowing only ADOPTS a scalar when the type
             // is still unknown). Reset every UNDECLARED return to unknown so the
@@ -1593,7 +1600,7 @@ final class InferTypes implements Pass
         // variable, so the local kept vec[unknown] and its reads came back raw.
         // Bounded — a seed only widens unknown → cell, so it converges at once.
         $guard = 0;
-        while ($guard < 4 && $this->scanLocalElemFromStores($module)) {
+        while ($guard < 4 && $this->timedScan('LocalElemFromStores', \Compile\Stats::now(), $this->scanLocalElemFromStores($module))) {
             $this->inferFunctionsForScope(
                 $module, 'local_elem', $this->lastInferenceChangedFunctions,
             );
@@ -1603,7 +1610,7 @@ final class InferTypes implements Pass
         // `array_unshift($local, 's', 2)` has no signature for the by-ref scans
         // to read ({@see scanUnshiftElemWiden}).
         $guard = 0;
-        while ($guard < 4 && $this->scanUnshiftElemWiden($module)) {
+        while ($guard < 4 && $this->timedScan('UnshiftElemWiden', \Compile\Stats::now(), $this->scanUnshiftElemWiden($module))) {
             $this->inferFunctionsForScope(
                 $module, 'unshift_elem', $this->lastInferenceChangedFunctions,
             );
@@ -1612,13 +1619,13 @@ final class InferTypes implements Pass
         // …and through a NESTED store: `$t[] = ['a', 'b']; $t[0][2] = true;`
         // writes a bool into an inner `string[]` ({@see scanNestedElemStoreWiden}).
         $guard = 0;
-        while ($guard < 4 && $this->scanNestedElemStoreWiden($module)) {
+        while ($guard < 4 && $this->timedScan('NestedElemStoreWiden', \Compile\Stats::now(), $this->scanNestedElemStoreWiden($module))) {
             $this->inferFunctionsForScope(
                 $module, 'nested_elem', $this->lastInferenceChangedFunctions,
             );
             // A callee the call-site scans pinned to the pre-widening element
             // (`array_reverse($t)`) is re-observed against the widened local.
-            if ($this->scanCallSiteArrayElems($module)) {
+            if ($this->timedScan('CallSiteArrayElems', \Compile\Stats::now(), $this->scanCallSiteArrayElems($module))) {
                 $this->rescanPropagating($module, 'nested_elem_callsite_array');
             }
             $guard = $guard + 1;
@@ -1635,9 +1642,9 @@ final class InferTypes implements Pass
         // element observation right here — a vec[cell] argument is ground truth
         // there and overrides an earlier refinement.
         $guard = 0;
-        while ($guard < 4 && $this->scanByRefElemWiden($module)) {
+        while ($guard < 4 && $this->timedScan('ByRefElemWiden', \Compile\Stats::now(), $this->scanByRefElemWiden($module))) {
             $this->inferFunctionsForScope($module, 'byref_elem_second');
-            if ($this->scanCallSiteArrayElems($module)) {
+            if ($this->timedScan('CallSiteArrayElems', \Compile\Stats::now(), $this->scanCallSiteArrayElems($module))) {
                 $this->rescanPropagating($module, 'byref_elem_callsite_array');
             }
             $guard = $guard + 1;
@@ -1647,7 +1654,7 @@ final class InferTypes implements Pass
         // element scans because the disagreement is only visible once both the
         // capture site and the closure body have been typed once.
         $guard = 0;
-        while ($guard < 4 && $this->scanByRefCaptureWiden($module)) {
+        while ($guard < 4 && $this->timedScan('ByRefCaptureWiden', \Compile\Stats::now(), $this->scanByRefCaptureWiden($module))) {
             $this->rescanPropagating($module, 'byref_capture');
             $guard = $guard + 1;
         }
@@ -1668,19 +1675,19 @@ final class InferTypes implements Pass
         $cap = \count($module->functions) + 8;
         while (true) {
             $this->rescanTargets = [];
-            $retyped = $this->scanByRefParamRetype($module);
+            $retyped = $this->timedScan('ByRefParamRetype', \Compile\Stats::now(), $this->scanByRefParamRetype($module));
             if ($retyped) {
                 $this->inferFunctionsForScope($module, 'byref_param_retype', $this->rescanTargets);
             }
             $this->rescanTargets = [];
-            $widened = $this->scanRefCellArgWiden($module);
+            $widened = $this->timedScan('RefCellArgWiden', \Compile\Stats::now(), $this->scanRefCellArgWiden($module));
             if ($widened) {
                 $this->inferFunctionsForScope($module, 'byref_cell_arg', $this->rescanTargets);
             }
             $this->rescanTargets = [];
             // A retyped param captured `use (&$i)` is a cell at the capture
             // site now, and the closure's side of that word must follow.
-            $captured = $retyped && $this->scanByRefCaptureWiden($module);
+            $captured = $retyped && $this->timedScan('ByRefCaptureWiden', \Compile\Stats::now(), $this->scanByRefCaptureWiden($module));
             if ($captured) { $this->rescanPropagating($module, 'byref_capture'); }
             if (!$retyped && !$widened && !$captured) { break; }
             $rounds = $rounds + 1;
@@ -1699,14 +1706,14 @@ final class InferTypes implements Pass
         // and the subsequent append now see obj elements → rc them).
         $this->rescanTouched = [];
         $this->rescanProps = [];
-        $changed = $this->scanCtorPropContainers($module);
+        $changed = $this->timedScan('CtorPropContainers', \Compile\Stats::now(), $this->scanCtorPropContainers($module));
         // Second assoc-prop scan now that node types are inferred: a
         // string-keyed store whose key is a property read / method call
         // (`$this->classDecls[$decl->name] = …`) only reveals itself as
         // an assoc once `$decl->name`'s type resolved to string. Without
         // this the property keeps its `[]` vec layout while stores take
         // the assoc path → assoc_cow reads past the 16-byte vec buffer.
-        if ($this->scanAssocProps($module)) { $changed = true; }
+        if ($this->timedScan('AssocProps', \Compile\Stats::now(), $this->scanAssocProps($module))) { $changed = true; }
         if ($changed) {
             $this->rescanPropagating($module, 'assoc_prop');
         }
@@ -1752,7 +1759,7 @@ final class InferTypes implements Pass
         // string pointer raw, the outer read decoded a tagged cell, and `echo`
         // printed the address.
         $guard = 0;
-        while ($guard < 4 && $this->scanPropElemFromStores($module)) {
+        while ($guard < 4 && $this->timedScan('PropElemFromStores', \Compile\Stats::now(), $this->scanPropElemFromStores($module))) {
             $this->inferFunctionsForScope($module, 'prop_elem_post_capture');
             $guard = $guard + 1;
         }
@@ -1762,7 +1769,7 @@ final class InferTypes implements Pass
         // cell store the outer frame cannot read raw. The earlier run saw the
         // add as `unknown` and found no disagreement; this one sees the cell.
         $guard = 0;
-        while ($guard < 4 && $this->scanByRefCaptureWiden($module)) {
+        while ($guard < 4 && $this->timedScan('ByRefCaptureWiden', \Compile\Stats::now(), $this->scanByRefCaptureWiden($module))) {
             $this->rescanPropagating($module, 'byref_capture_post');
             $guard = $guard + 1;
         }
@@ -1777,14 +1784,16 @@ final class InferTypes implements Pass
             $tailGuard = $tailGuard + 1;
             $moved = false;
             $this->retypedProps = [];
+            $tScan = \Compile\Stats::now();
             $this->scanCellElemProps($module);
+            $this->timedScan('CellElemProps', $tScan, true);
             if ($this->retypedProps !== []) {
                 $this->inferAfterPropScan($module, 'cell_elem_prop_tail');
                 $moved = true;
             }
             $this->rescanTouched = [];
             $this->rescanProps = [];
-            if ($this->scanCallSiteArrayElems($module)) {
+            if ($this->timedScan('CallSiteArrayElems', \Compile\Stats::now(), $this->scanCallSiteArrayElems($module))) {
                 $this->rescanPropagating($module, 'callsite_array_tail');
                 $moved = true;
             }
@@ -1805,6 +1814,7 @@ final class InferTypes implements Pass
         $module->inferByRefCaptureElemLocals = $this->byRefCaptureElemLocals;
         if ($this->scopeNames === null && \Compile\Mir\ShadowDeps::enabled()) { \Compile\Mir\ShadowDeps::observe($module); }
         $module->markPassApplied(self::NAME);
+        if (\Compile\Stats::reporting()) { $this->reportScanTimes(); }
         if (\Compile\Stats::$on) {
             \Compile\Stats::bump('infer.t.pre_scans_ms', \intdiv($tWalk - $tRun, 1000000));
             \Compile\Stats::bump('infer.t.walk_ms', \intdiv($tPost - $tWalk, 1000000));
@@ -1814,6 +1824,25 @@ final class InferTypes implements Pass
                 . (string)\intdiv($tPost - $tWalk, 1000000) . 'ms post=' . (string)\intdiv(\Compile\Stats::now() - $tPost, 1000000) . 'ms');
         }
         return $module;
+    }
+
+    /** @var array<string, int> scan name → ns spent in the scan itself this run */
+    private array $scanNs = [];
+
+    /** Charge the time since `$start` to scan `$name`; hands the scan's result through. */
+    private function timedScan(string $name, int $start, bool $result): bool
+    {
+        $this->scanNs[$name] = ($this->scanNs[$name] ?? 0) + (\Compile\Stats::now() - $start);
+        return $result;
+    }
+
+    private function reportScanTimes(): void
+    {
+        $ns = $this->scanNs;
+        \arsort($ns);
+        $line = '    scans:';
+        foreach ($ns as $name => $t) { $line .= ' ' . $name . '=' . (string)\intdiv($t, 1000000); }
+        \Compile\Stats::line($line);
     }
 
     /** @var ?Type running union of return-value types in the current fn body */
