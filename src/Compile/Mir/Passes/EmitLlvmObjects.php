@@ -2624,7 +2624,7 @@ trait EmitLlvmObjects
         // every subtype holds the slot, and the class_id default is what keeps
         // a store into one that does not off a foreign offset.
         if ($within === '' && \count($fixed) === 1 && !$hasBag && $magic === [] && !$setHooked) {
-            $out .= $this->emitCellSlotStoreDropping($objPtr, $fixed[0], $prop, $cellVal, true, true);
+            $out .= $this->emitCellSlotStoreDropping($objPtr, $fixed[0], $prop, $cellVal, true, true, true);
             $this->lastValue = $cellVal;
             $this->lastValueType = 'i64';
             return $out;
@@ -2706,7 +2706,7 @@ trait EmitLlvmObjects
         return $out . '  call void @__mir_cell_drop(i64 ' . $cellVal . ")\n";
     }
 
-    private function emitCellSlotStoreDropping(string $obj, ClassDef $cd, string $prop, string $cellVal, bool $dropRaw, bool $dropBoxed): string
+    private function emitCellSlotStoreDropping(string $obj, ClassDef $cd, string $prop, string $cellVal, bool $dropRaw, bool $dropBoxed, bool $owned): string
     {
         // A user-level store ($dropBoxed) into a property with a set hook runs the
         // hook, as the class-typed path does; the caller's retain of the value
@@ -2734,22 +2734,54 @@ trait EmitLlvmObjects
             $out .= '  ' . $og . ' = getelementptr inbounds i8, ptr ' . $obj . ', i64 ' . (string)$cd->propertyOffset($prop) . "\n";
             $out .= '  ' . $oldSlot . ' = load i64, ptr ' . $og . "\n";
         }
-        // a slot holding a REF cell stores through its box, as the class-typed store does
+        // A slot holding a REF cell stores through its box. A store that hands over a count ($owned) is the
+        // class-typed store: the box takes it and drops its old value. A by-ref write-back / relocated buffer hands
+        // none: the box's count moved into the temp and comes back, so nothing is dropped (it may be freed already).
         $thruDone = '';
         if ($spt !== null && $spt->kind === Type::KIND_CELL && $this->propMayHoldRef(null, $cd, $prop)) {
             $tg = $this->ssa->allocReg();
+            $out .= '  ' . $tg . ' = getelementptr inbounds i8, ptr ' . $obj . ', i64 ' . (string)$cd->propertyOffset($prop) . "\n";
+            $this->rt->needsRefCells = true;
+            if (!$owned) {
+                $out .= $this->emitInitMark($obj, $cd, $prop, $cd->propertyOffset($prop));
+                $out .= $this->refSlotTargetIr($tg);
+                return $out . '  store i64 ' . $cellVal . ', ptr ' . $this->lastValue . "\n";
+            }
             $wt = $this->ssa->allocReg();
             $plain = $this->ssa->allocLabel('pw.plain');
             $thruDone = $this->ssa->allocLabel('pw.thru');
-            $out .= '  ' . $tg . ' = getelementptr inbounds i8, ptr ' . $obj . ', i64 ' . (string)$cd->propertyOffset($prop) . "\n"
-                . '  ' . $wt . ' = call i1 @__mir_ref_slot_store(ptr ' . $tg . ', i64 ' . $cellVal . ")\n"
+            $out .= '  ' . $wt . ' = call i1 @__mir_ref_slot_store(ptr ' . $tg . ', i64 ' . $cellVal . ")\n"
                 . '  br i1 ' . $wt . ', label %' . $thruDone . ', label %' . $plain . "\n" . $plain . ":\n";
-            $this->rt->needsRefCells = true;
         }
         $out .= $this->emitCellSlotStore($obj, $cd, $prop, $cellVal);
         if ($oldSlot !== '') { $out .= $this->rcReleaseReg($oldSlot, $oldFlavor); }
         if ($thruDone !== '') { $out .= '  br label %' . $thruDone . "\n" . $thruDone . ":\n"; }
         return $out;
+    }
+
+    /** lastValue = where the value of slot `$g` lives: the box of the REF cell it holds, else the slot. */
+    private function refSlotTargetIr(string $g): string
+    {
+        $w = $this->ssa->allocReg();
+        $hi = $this->ssa->allocReg();
+        $isCell = $this->ssa->allocReg();
+        $tag = $this->ssa->allocReg();
+        $isTag = $this->ssa->allocReg();
+        $isRef = $this->ssa->allocReg();
+        $pay = $this->ssa->allocReg();
+        $box = $this->ssa->allocReg();
+        $to = $this->ssa->allocReg();
+        $this->lastValue = $to;
+        $this->lastValueType = 'ptr';
+        return '  ' . $w . ' = load i64, ptr ' . $g . "\n"
+            . '  ' . $isCell . ' = icmp ugt i64 ' . $w . ", -4503599627370496\n"
+            . '  ' . $hi . ' = lshr i64 ' . $w . ", 48\n"
+            . '  ' . $tag . ' = and i64 ' . $hi . ", 15\n"
+            . '  ' . $isTag . ' = icmp eq i64 ' . $tag . ", 9\n"
+            . '  ' . $isRef . ' = and i1 ' . $isCell . ', ' . $isTag . "\n"
+            . '  ' . $pay . ' = and i64 ' . $w . ', ' . (string)\Compile\MemoryAbi::CELL_PAYLOAD_MASK . "\n"
+            . '  ' . $box . ' = inttoptr i64 ' . $pay . " to ptr\n"
+            . '  ' . $to . ' = select i1 ' . $isRef . ', ptr ' . $box . ', ptr ' . $g . "\n";
     }
 
     /** Store the already-boxed `$cellVal` into `$cd`'s fixed `$prop` slot, in the
@@ -5137,7 +5169,7 @@ trait EmitLlvmObjects
             // element array is cellified into a fresh copy, so the seed never
             // aliased the slot) must give the slot's OLD buffer back: the raw
             // overwrite below would strand it, and every element it holds.
-            $bodies .= $this->emitCellSlotStoreDropping($obj, $cd, $prop, $cellVal, $dropOld, $dropBoxed);
+            $bodies .= $this->emitCellSlotStoreDropping($obj, $cd, $prop, $cellVal, $dropOld, $dropBoxed, $hooks);
             $bodies .= '  br label %' . $end . "\n";
         }
         $magicLbl = '';
