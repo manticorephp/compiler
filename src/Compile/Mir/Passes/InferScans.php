@@ -191,11 +191,11 @@ trait InferScans
 
     private function scanAssocProps(Module $module): bool
     {
-        /** @var array<string, array<string, Type>> $factsByFn */
+        /** @var array<int, array<string, Type>> $factsByFn */
         $factsByFn = [];
         foreach ($module->functions as $fn) {
             if ($fn->isExtern) { continue; }
-            $factsByFn[$fn->name] = $this->extractAssocPropFacts($fn);
+            $factsByFn[] = $this->extractAssocPropFacts($fn);
         }
         return $this->reduceAssocProps($module, $factsByFn);
     }
@@ -223,7 +223,7 @@ trait InferScans
     }
 
     /**
-     * @param array<string, array<string, Type>> $factsByFn in module order
+     * @param array<int, array<string, Type>> $factsByFn in module order
      */
     private function reduceAssocProps(Module $module, array $factsByFn): bool
     {
@@ -296,11 +296,11 @@ trait InferScans
             if (\substr($fn->name, -13) === '____construct') { $this->ctorFnIdx[$fn->name] = $ci; }
             $ci = $ci + 1;
         }
-        /** @var array<string, array<string, bool|Type>> $factsByFn */
+        /** @var array<int, array<string, bool|Type>> $factsByFn */
         $factsByFn = [];
         foreach ($module->functions as $fn) {
             if ($fn->isExtern) { continue; }
-            $factsByFn[$fn->name] = $this->extractCtorPropFacts($fn);
+            $factsByFn[] = $this->extractCtorPropFacts($fn);
         }
         $this->reduceCtorPropContainers($module, $factsByFn);
         return $this->ctorPropChanged;
@@ -337,7 +337,7 @@ trait InferScans
 
     /**
      * Reads the constructor bodies ({@see ctorStoredParams}) and owns the property writes.
-     * @param array<string, array<string, bool|Type>> $factsByFn in module order
+     * @param array<int, array<string, bool|Type>> $factsByFn in module order
      */
     private function reduceCtorPropContainers(Module $module, array $factsByFn): void
     {
@@ -453,11 +453,11 @@ trait InferScans
      */
     private function scanPropElementReturns(Module $module): void
     {
-        /** @var array<string, array<string, Type>> $factsByFn */
+        /** @var array<int, array<string, Type>> $factsByFn */
         $factsByFn = [];
         foreach ($module->functions as $fn) {
             if ($fn->isExtern) { continue; }
-            $factsByFn[$fn->name] = $this->extractPropReturnFacts($fn);
+            $factsByFn[] = $this->extractPropReturnFacts($fn);
         }
         $this->reducePropElementReturns($module, $factsByFn);
     }
@@ -492,7 +492,7 @@ trait InferScans
     }
 
     /**
-     * @param array<string, array<string, Type>> $factsByFn in module order
+     * @param array<int, array<string, Type>> $factsByFn in module order
      */
     private function reducePropElementReturns(Module $module, array $factsByFn): void
     {
@@ -560,11 +560,11 @@ trait InferScans
      */
     private function scanRefCellProps(Module $module): void
     {
-        /** @var array<string, array<string, bool>> $factsByFn */
+        /** @var array<int, array<string, bool>> $factsByFn */
         $factsByFn = [];
         foreach ($module->functions as $fn) {
             if ($fn->isExtern) { continue; }
-            $factsByFn[$fn->name] = $this->extractRefCellFacts($fn);
+            $factsByFn[] = $this->extractRefCellFacts($fn);
         }
         $this->reduceRefCellProps($module, $factsByFn);
     }
@@ -588,7 +588,7 @@ trait InferScans
     }
 
     /**
-     * @param array<string, array<string, bool>> $factsByFn in module order
+     * @param array<int, array<string, bool>> $factsByFn in module order
      */
     private function reduceRefCellProps(Module $module, array $factsByFn): void
     {
@@ -723,11 +723,11 @@ trait InferScans
 
     private function scanCellElemProps(Module $module): void
     {
-        /** @var array<string, array<string, bool|Type>> $factsByFn */
+        /** @var array<int, array<string, bool|Type>> $factsByFn */
         $factsByFn = [];
         foreach ($module->functions as $fn) {
             if ($fn->isExtern) { continue; }
-            $factsByFn[$fn->name] = $this->extractCellElemFacts($fn, $module->hasRefStoredElems);
+            $factsByFn[] = $this->extractCellElemFacts($fn, $module->hasRefStoredElems);
         }
         $this->reduceCellElemProps($module, $factsByFn);
     }
@@ -764,7 +764,7 @@ trait InferScans
     }
 
     /**
-     * @param array<string, array<string, bool|Type>> $factsByFn in module order
+     * @param array<int, array<string, bool|Type>> $factsByFn in module order
      */
     private function reduceCellElemProps(Module $module, array $factsByFn): void
     {
@@ -881,11 +881,11 @@ trait InferScans
      */
     private function scanPropTypeFromArrayAssign(Module $module): bool
     {
-        /** @var array<string, array<string, bool|Type>> $factsByFn */
+        /** @var array<int, array<string, bool|Type>> $factsByFn */
         $factsByFn = [];
         foreach ($module->functions as $fn) {
             if ($fn->isExtern) { continue; }
-            $factsByFn[$fn->name] = $this->extractPropArrayAssignFacts($fn);
+            $factsByFn[] = $this->extractPropArrayAssignFacts($fn);
         }
         return $this->reducePropArrayAssigns($factsByFn);
     }
@@ -913,7 +913,7 @@ trait InferScans
     }
 
     /**
-     * @param array<string, array<string, bool|Type>> $factsByFn in module order
+     * @param array<int, array<string, bool|Type>> $factsByFn in module order
      */
     private function reducePropArrayAssigns(array $factsByFn): bool
     {
@@ -961,11 +961,11 @@ trait InferScans
      */
     private function scanPropElemFromStores(Module $module): bool
     {
-        /** @var array<string, array<string, bool|Type>> $factsByFn */
+        /** @var array<int, array<string, bool|Type>> $factsByFn */
         $factsByFn = [];
         foreach ($module->functions as $fn) {
             if ($fn->isExtern) { continue; }
-            $factsByFn[$fn->name] = $this->extractPropElemFacts($fn);
+            $factsByFn[] = $this->extractPropElemFacts($fn);
         }
         return $this->reducePropElemFromStores($factsByFn);
     }
@@ -994,7 +994,7 @@ trait InferScans
     }
 
     /**
-     * @param array<string, array<string, bool|Type>> $factsByFn in module order
+     * @param array<int, array<string, bool|Type>> $factsByFn in module order
      */
     private function reducePropElemFromStores(array $factsByFn): bool
     {
@@ -1076,11 +1076,11 @@ trait InferScans
      */
     private function scanStaticPropElemFromStores(Module $module): bool
     {
-        /** @var array<string, array<string, bool|Type>> $factsByFn */
+        /** @var array<int, array<string, bool|Type>> $factsByFn */
         $factsByFn = [];
         foreach ($module->functions as $fn) {
             if ($fn->isExtern) { continue; }
-            $factsByFn[$fn->name] = $this->extractStaticPropElemFacts($fn);
+            $factsByFn[] = $this->extractStaticPropElemFacts($fn);
         }
         return $this->reduceStaticPropElemFromStores($module, $factsByFn);
     }
@@ -1104,7 +1104,7 @@ trait InferScans
 
     /**
      * Folds the events, then owns the default widening and the node-type rewrite walk.
-     * @param array<string, array<string, bool|Type>> $factsByFn in module order
+     * @param array<int, array<string, bool|Type>> $factsByFn in module order
      */
     private function reduceStaticPropElemFromStores(Module $module, array $factsByFn): bool
     {
@@ -1485,11 +1485,11 @@ trait InferScans
         }
         if (\count($cand) === 0) { return false; }
         $this->callArgCand = $cand;
-        /** @var array<string, array<string, Type>> $factsByFn */
+        /** @var array<int, array<string, Type>> $factsByFn */
         $factsByFn = [];
-        foreach ($module->functions as $fn) {
+        foreach ($module->functions as $i => $fn) {
             if ($fn->isExtern) { continue; }
-            $factsByFn[$fn->name] = $this->extractCallArgFacts($fn);
+            $factsByFn[$i] = $this->extractCallArgFacts($fn);
         }
         $this->callArgCand = [];
         return $this->reduceCallSiteArrayElems($module, $factsByFn, $cand, $dynCand, $refined);
@@ -1524,7 +1524,7 @@ trait InferScans
     /**
      * Folds the sites into one observation per candidate (a conflict is sticky and masks every later site, so the order
      * counts), then owns every param write. Reads the callee params live.
-     * @param array<string, array<string, Type>> $factsByFn in module order
+     * @param array<int, array<string, Type>> $factsByFn in module order
      * @param array<string, bool> $cand "fn#idx"
      * @param array<string, bool> $dynCand candidates a string callable can name
      * @param array<string, bool> $refined candidates that carry a guess already
@@ -1542,7 +1542,8 @@ trait InferScans
         /** @var array<string, string[]> $forward "fn#idx" → caller candidate params its erased sites forward */
         $forward = [];
         $candByFn = self::candPrefixIndex($cand);
-        foreach ($factsByFn as $fname => $facts) {
+        foreach ($factsByFn as $i => $facts) {
+            $fname = $module->functions[$i]->name;
             if ($facts === []) { continue; }
             $synth = \Compile\Mir\Passes\TrampolineSynth::isSynthReturn($fname);
             foreach ($facts as $fact => $at) {
@@ -2000,11 +2001,11 @@ trait InferScans
             }
         }
         if (\count($cand) === 0 && \count($propCand) === 0) { return false; }
-        /** @var array<string, array<string, bool>> $factsByFn */
+        /** @var array<int, array<string, bool>> $factsByFn */
         $factsByFn = [];
         foreach ($module->functions as $fn) {
             if ($fn->isExtern) { continue; }
-            $factsByFn[$fn->name] = $this->extractDocListKeyFacts($fn);
+            $factsByFn[] = $this->extractDocListKeyFacts($fn);
         }
         if ($this->scanVerifyOn()) {
             $walked = [];
@@ -2037,7 +2038,7 @@ trait InferScans
     }
 
     /**
-     * @param array<string, array<string, bool>> $factsByFn in module order
+     * @param array<int, array<string, bool>> $factsByFn in module order
      * @param array<string, bool> $cand "fn#idx"
      * @param array<string, bool> $propCand "Class::prop"
      */
@@ -2199,13 +2200,13 @@ trait InferScans
             $cut = \strrpos($ck, '#');
             if ($cut !== false) { $candCallees['callf:' . \substr($ck, 0, $cut)] = true; }
         }
-        /** @var array<string, array<string, bool|Type>> $factsByFn */
+        /** @var array<int, array<string, bool|Type>> $factsByFn */
         $factsByFn = [];
         foreach ($module->functions as $fn) {
             if ($fn->isExtern) { continue; }
             // only a skip: a body calling no candidate has no fact the reduce would keep
             if (!$this->bodyHasAnyOf($fn, $candCallees)) { continue; }
-            $factsByFn[$fn->name] = $this->extractRefArgFacts($fn);
+            $factsByFn[] = $this->extractRefArgFacts($fn);
         }
         return $this->reduceCallSiteRefParams($module, $cand, $factsByFn);
     }
@@ -2270,7 +2271,7 @@ trait InferScans
 
     /**
      * @param array<string, bool> $cand
-     * @param array<string, array<string, bool|Type>> $factsByFn in module order
+     * @param array<int, array<string, bool|Type>> $factsByFn in module order
      */
     private function reduceCallSiteRefParams(Module $module, array $cand, array $factsByFn): bool
     {
@@ -2360,11 +2361,11 @@ trait InferScans
      */
     private function scanStaticLocalTypes(Module $module): bool
     {
-        /** @var array<string, array<string, bool|Type>> $factsByFn */
+        /** @var array<int, array<string, bool|Type>> $factsByFn */
         $factsByFn = [];
-        foreach ($module->functions as $fn) {
+        foreach ($module->functions as $i => $fn) {
             if ($fn->isExtern) { continue; }
-            $factsByFn[$fn->name] = $this->extractStaticLocalFacts($fn);
+            $factsByFn[$i] = $this->extractStaticLocalFacts($fn);
         }
         return $this->reduceStaticLocalTypes($module, $factsByFn);
     }
@@ -2516,12 +2517,13 @@ trait InferScans
     }
 
     /**
-     * @param array<string, array<string, bool|Type>> $factsByFn in module order
+     * @param array<int, array<string, bool|Type>> $factsByFn in module order
      */
     private function reduceStaticLocalTypes(Module $module, array $factsByFn): bool
     {
         $changed = false;
-        foreach ($factsByFn as $fnName => $facts) {
+        foreach ($factsByFn as $i => $facts) {
+            $fnName = $module->functions[$i]->name;
             foreach ($facts as $ek => $t) {
                 $p1 = \strpos($ek, '|');
                 $code = \substr($ek, $p1 + 1, 1);
@@ -2652,11 +2654,11 @@ trait InferScans
     private function scanGlobalTypes(Module $module): bool
     {
         if (\count($module->globalVarNames) === 0) { return false; }
-        /** @var array<string, array<string, bool|Type>> $factsByFn */
+        /** @var array<int, array<string, bool|Type>> $factsByFn */
         $factsByFn = [];
-        foreach ($module->functions as $fn) {
+        foreach ($module->functions as $i => $fn) {
             if ($fn->isExtern) { continue; }
-            $factsByFn[$fn->name] = $this->extractGlobalFacts($fn);
+            $factsByFn[$i] = $this->extractGlobalFacts($fn);
         }
         return $this->reduceGlobalTypes($module, $factsByFn);
     }
@@ -2736,7 +2738,7 @@ trait InferScans
     }
 
     /**
-     * @param array<string, array<string, bool|Type>> $factsByFn in module order
+     * @param array<int, array<string, bool|Type>> $factsByFn in module order
      */
     private function reduceGlobalTypes(Module $module, array $factsByFn): bool
     {
@@ -2751,7 +2753,8 @@ trait InferScans
         $elemAll = [];                   // "name#kind" → an element store's Type
         /** @var array<string, bool> $refCaptured */
         $refCaptured = [];
-        foreach ($factsByFn as $fname => $facts) {
+        foreach ($factsByFn as $i => $facts) {
+            $fname = $module->functions[$i]->name;
             $active = [];                // names that are global-backed HERE
             foreach ($facts as $ek => $unusedF) {
                 if (\str_starts_with($ek, 'G|')) { $active[\substr($ek, 2)] = true; }
@@ -2965,11 +2968,11 @@ trait InferScans
      */
     private function scanByRefCaptureWiden(Module $module): bool
     {
-        /** @var array<string, array<string, bool>> $factsByFn */
+        /** @var array<int, array<string, bool>> $factsByFn */
         $factsByFn = [];
-        foreach ($module->functions as $fn) {
+        foreach ($module->functions as $i => $fn) {
             if ($fn->isExtern) { continue; }
-            $factsByFn[$fn->name] = $this->extractByRefCaptureFacts($fn);
+            $factsByFn[$i] = $this->extractByRefCaptureFacts($fn);
         }
         return $this->reduceByRefCaptureWiden($module, $factsByFn);
     }
@@ -2994,7 +2997,7 @@ trait InferScans
     /**
      * Reads the closure and enclosing bodies per site, so the boxing it does ({@see boxParamAtEntry}) is seen by the
      * sites after it.
-     * @param array<string, array<string, bool>> $factsByFn
+     * @param array<int, array<string, bool>> $factsByFn
      */
     private function reduceByRefCaptureWiden(Module $module, array $factsByFn): bool
     {
@@ -3002,9 +3005,9 @@ trait InferScans
         foreach ($module->functions as $f) { $byName[$f->name] = $f; }
         $changed = false;
         $this->rescanTouched = [];
-        foreach ($module->functions as $fn) {
+        foreach ($module->functions as $i => $fn) {
             if ($fn->isExtern) { continue; }
-            $sites = $factsByFn[$fn->name] ?? [];
+            $sites = $factsByFn[$i] ?? [];
             foreach ($sites as $site => $unused) {
                 // Flat "closureFn#idx#local#kind" — a nested array here is the
                 // known self-host miscompile hazard the other scans avoid too.
@@ -3178,11 +3181,11 @@ trait InferScans
 
     private function scanLocalElemFromStores(Module $module): bool
     {
-        /** @var array<string, array<string, bool>> $factsByFn */
+        /** @var array<int, array<string, bool>> $factsByFn */
         $factsByFn = [];
-        foreach ($module->functions as $fn) {
+        foreach ($module->functions as $i => $fn) {
             if ($fn->isExtern) { continue; }
-            $factsByFn[$fn->name] = $this->extractLocalElemFacts($fn);
+            $factsByFn[$i] = $this->extractLocalElemFacts($fn);
         }
         return $this->reduceLocalElemFromStores($module, $factsByFn);
     }
@@ -3297,16 +3300,16 @@ trait InferScans
     }
 
     /**
-     * @param array<string, array<string, bool>> $factsByFn
+     * @param array<int, array<string, bool>> $factsByFn
      */
     private function reduceLocalElemFromStores(Module $module, array $factsByFn): bool
     {
         $changed = false;
         $this->lastInferenceChangedFunctions = [];
         $postMono = $module->hasPassApplied(Monomorphize::NAME);
-        foreach ($module->functions as $fn) {
+        foreach ($module->functions as $i => $fn) {
             if ($fn->isExtern) { continue; }
-            $facts = $factsByFn[$fn->name] ?? [];
+            $facts = $factsByFn[$i] ?? [];
             if ($facts === []) { continue; }
             /** @var array<string, array<string, bool>> $whole */
             $whole = [];
@@ -3459,11 +3462,11 @@ trait InferScans
      */
     private function scanUnshiftElemWiden(Module $module): bool
     {
-        /** @var array<string, array<string, bool>> $factsByFn */
+        /** @var array<int, array<string, bool>> $factsByFn */
         $factsByFn = [];
-        foreach ($module->functions as $fn) {
+        foreach ($module->functions as $i => $fn) {
             if ($fn->isExtern) { continue; }
-            $factsByFn[$fn->name] = $this->extractUnshiftFacts($fn);
+            $factsByFn[$i] = $this->extractUnshiftFacts($fn);
         }
         return $this->reduceUnshiftElemWiden($module, $factsByFn);
     }
@@ -3500,15 +3503,15 @@ trait InferScans
     }
 
     /**
-     * @param array<string, array<string, bool>> $factsByFn
+     * @param array<int, array<string, bool>> $factsByFn
      */
     private function reduceUnshiftElemWiden(Module $module, array $factsByFn): bool
     {
         $changed = false;
         $this->lastInferenceChangedFunctions = [];
-        foreach ($module->functions as $fn) {
+        foreach ($module->functions as $i => $fn) {
             if ($fn->isExtern) { continue; }
-            $facts = $factsByFn[$fn->name] ?? [];
+            $facts = $factsByFn[$i] ?? [];
             if ($facts === []) { continue; }
             /** @var array<string, array<string, bool>> $classes */
             $classes = [];
@@ -3566,11 +3569,11 @@ trait InferScans
      */
     private function scanNestedElemStoreWiden(Module $module): bool
     {
-        /** @var array<string, array<string, bool>> $factsByFn */
+        /** @var array<int, array<string, bool>> $factsByFn */
         $factsByFn = [];
-        foreach ($module->functions as $fn) {
+        foreach ($module->functions as $i => $fn) {
             if ($fn->isExtern) { continue; }
-            $factsByFn[$fn->name] = $this->extractNestedStoreFacts($fn);
+            $factsByFn[$i] = $this->extractNestedStoreFacts($fn);
         }
         return $this->reduceNestedElemStoreWiden($module, $factsByFn);
     }
@@ -3599,15 +3602,15 @@ trait InferScans
     }
 
     /**
-     * @param array<string, array<string, bool>> $factsByFn
+     * @param array<int, array<string, bool>> $factsByFn
      */
     private function reduceNestedElemStoreWiden(Module $module, array $factsByFn): bool
     {
         $changed = false;
         $this->lastInferenceChangedFunctions = [];
-        foreach ($module->functions as $fn) {
+        foreach ($module->functions as $i => $fn) {
             if ($fn->isExtern) { continue; }
-            $facts = $factsByFn[$fn->name] ?? [];
+            $facts = $factsByFn[$i] ?? [];
             if ($facts === []) { continue; }
             /** @var array<string, bool> $found */
             $found = [];
@@ -3710,12 +3713,12 @@ trait InferScans
     {
         $this->rescanTouched = [];
         $this->indexRefParamFns();
-        /** @var array<string, array<string, bool>> $tokFacts */
+        /** @var array<int, array<string, bool>> $tokFacts */
         $tokFacts = [];
-        foreach ($module->functions as $fn) {
+        foreach ($module->functions as $i => $fn) {
             if ($fn->isExtern) { continue; }
             $facts = $this->extractForeignTokenFacts($fn);
-            if ($facts !== []) { $tokFacts[$fn->name] = $facts; }
+            if ($facts !== []) { $tokFacts[$i] = $facts; }
         }
         $foreign = $this->buildForeignElemMap($module, $tokFacts);
         if (\count($foreign) === 0) { return false; }
@@ -3735,16 +3738,16 @@ trait InferScans
                 if (isset($foreignCallees['callf:' . $cn . '__' . $mm])) { $foreignCallees['callm:' . $mm] = true; }
             }
         }
-        /** @var array<string, array<string, bool|Type>> $factsByFn */
+        /** @var array<int, array<string, bool|Type>> $factsByFn */
         $factsByFn = [];
-        foreach ($module->functions as $fn) {
+        foreach ($module->functions as $i => $fn) {
             // A prelude body is linkonce_odr and shared across modules — never
             // specialize one from this module's call sites ({@see scanCallSiteRefParams}).
             if ($fn->isPrelude) { continue; }
             // Nor an imported one, whose body lives in a dependency's `.o`.
             if ($fn->isExtern) { continue; }
             $facts = $this->extractByRefSinkFacts($fn, $foreign, $foreignCallees);
-            if ($facts !== []) { $factsByFn[$fn->name] = $facts; }
+            if ($facts !== []) { $factsByFn[$i] = $facts; }
         }
         return $this->reduceByRefElemWiden($module, $factsByFn, $foreign);
     }
@@ -3789,15 +3792,15 @@ trait InferScans
     /**
      * Reads the callee params live ({@see widenIfForeign}): a by-ref param {@see ownsElemRepr} retyped here is seen by the
      * functions after it.
-     * @param array<string, array<string, bool|Type>> $factsByFn
+     * @param array<int, array<string, bool|Type>> $factsByFn
      * @param array<string, array<string, bool>> $foreign
      */
     private function reduceByRefElemWiden(Module $module, array $factsByFn, array $foreign): bool
     {
         $changed = false;
-        foreach ($module->functions as $fn) {
+        foreach ($module->functions as $i => $fn) {
             if ($fn->isExtern) { continue; }
-            $facts = $factsByFn[$fn->name] ?? [];
+            $facts = $factsByFn[$i] ?? [];
             if ($facts === []) { continue; }
             // A locally-CONSTRUCTED `[]` is ours to retype; a param only where
             // its representation is converted ({@see widenElemParam}).
@@ -3856,7 +3859,7 @@ trait InferScans
      * Fixpoint, because the hand-off is transitive: `outer(array &$a){ inner($a); }`
      * appends whatever `inner` appends.
      *
-     * @param array<string, array<string, bool>> $tokFacts {@see extractForeignTokenFacts} per function
+     * @param array<int, array<string, bool>> $tokFacts {@see extractForeignTokenFacts} per function
      * @return array<string, array<string,bool>>
      */
     private function buildForeignElemMap(Module $module, array $tokFacts): array
@@ -3867,9 +3870,9 @@ trait InferScans
         while ($changed && $guard < 4) {
             $changed = false;
             $guard = $guard + 1;
-            foreach ($module->functions as $fn) {
+            foreach ($module->functions as $i => $fn) {
                 if ($fn->isExtern) { continue; }
-                $facts = $tokFacts[$fn->name] ?? [];
+                $facts = $tokFacts[$i] ?? [];
                 if ($facts === []) { continue; }
                 $idx = -1;
                 foreach ($fn->params as $p) {
@@ -4683,13 +4686,17 @@ trait InferScans
      */
     private function scanByRefParamRetype(Module $module): bool
     {
-        /** @var array<string, array<string, bool>> $factsByFn */
+        /** @var array<int, array<string, bool>> $factsByFn */
         $factsByFn = [];
-        foreach ($module->functions as $fn) {
+        /** @var array<string, array<string, bool>> $factsByName the body `fnByName` answers with */
+        $factsByName = [];
+        foreach ($module->functions as $i => $fn) {
             $facts = $this->extractRefWordFacts($fn);
-            if ($facts !== []) { $factsByFn[$fn->name] = $facts; }
+            if ($facts === []) { continue; }
+            $factsByFn[$i] = $facts;
+            if (($this->fnByName[$fn->name] ?? null) === $fn) { $factsByName[$fn->name] = $facts; }
         }
-        return $this->reduceByRefParamRetype($module, $factsByFn);
+        return $this->reduceByRefParamRetype($module, $factsByFn, $factsByName);
     }
 
     /**
@@ -4771,11 +4778,12 @@ trait InferScans
      * {@see refWordForeign} over the facts of {@see extractRefWordFacts}: can by-ref param `$idx` of `$fname` (declared
      * kind `$kind`) be rewritten as a word of ANOTHER kind? The callee params are read live, so a param this scan
      * already retyped counts.
-     * @param array<string, array<string, bool>> $factsByFn
+     * @param array<string, array<string, bool>> $factsByName
+     * @param array<string, bool> $facts the body under question
      */
-    private function refWordForeignFacts(array $factsByFn, string $fname, int $idx, string $kind, int $depth): bool
+    private function refWordForeignFacts(array $factsByName, array $facts, int $idx, string $kind, int $depth): bool
     {
-        foreach ($factsByFn[$fname] ?? [] as $ek => $unused) {
+        foreach ($facts as $ek => $unused) {
             $parts = \explode('|', $ek);
             if ((int)$parts[1] !== $idx) { continue; }
             if ($parts[0] === 'K') {
@@ -4790,16 +4798,19 @@ trait InferScans
                 if ($pk !== Type::KIND_UNKNOWN && $pk !== $kind) { return true; }
             } elseif ($parts[0] === 'C') {
                 if ($depth >= 4 || !isset($this->fnByName[$parts[2]])) { continue; }
-                if ($this->refWordForeignFacts($factsByFn, $parts[2], (int)$parts[3], $kind, $depth + 1)) { return true; }
+                if ($this->refWordForeignFacts($factsByName, $factsByName[$parts[2]] ?? [], (int)$parts[3], $kind, $depth + 1)) { return true; }
             }
         }
         return false;
     }
 
-    /** @param array<string, array<string, bool>> $factsByFn */
-    private function paramWordForeign(array $factsByFn, FunctionDef $fn, int $idx, string $kind): bool
+    /**
+     * @param array<string, array<string, bool>> $factsByName
+     * @param array<string, bool> $facts of `$fn`
+     */
+    private function paramWordForeign(array $factsByName, array $facts, FunctionDef $fn, int $idx, string $kind): bool
     {
-        $r = $this->refWordForeignFacts($factsByFn, $fn->name, $idx, $kind, 0);
+        $r = $this->refWordForeignFacts($factsByName, $facts, $idx, $kind, 0);
         if ($this->scanVerifyOn() && $r !== $this->refWordForeign($fn->body, $fn->params[$idx]->name, $kind, 0)) {
             throw new \RuntimeException('MIR.infer: MANTICORE_SCAN_VERIFY: scanByRefParamRetype facts differ from the walk in '
                 . $fn->name . '/$' . $fn->params[$idx]->name);
@@ -4807,8 +4818,11 @@ trait InferScans
         return $r;
     }
 
-    /** @param array<string, array<string, bool>> $factsByFn */
-    private function reduceByRefParamRetype(Module $module, array $factsByFn): bool
+    /**
+     * @param array<int, array<string, bool>> $factsByFn by position in `$module->functions`
+     * @param array<string, array<string, bool>> $factsByName
+     */
+    private function reduceByRefParamRetype(Module $module, array $factsByFn, array $factsByName): bool
     {
         $changed = false;
         /** @var array<string, string> $methodOf fn name → method name */
@@ -4821,11 +4835,11 @@ trait InferScans
         }
         /** @var array<string, bool> $retyped "fn#idx" of every method param widened here */
         $retyped = [];
-        foreach ($module->functions as $fn) {
+        foreach ($module->functions as $i => $fn) {
             if ($fn->isPrelude || $fn->isExtern) { continue; }
             $idx = -1;
             $caps = $module->closureCaptures[$fn->name] ?? 0;
-            $facts = $factsByFn[$fn->name] ?? [];
+            $facts = $factsByFn[$i] ?? [];
             foreach ($fn->params as $p) {
                 $idx = $idx + 1;
                 if (!$p->byRef || $p->variadic) { continue; }
@@ -4855,12 +4869,12 @@ trait InferScans
                 if (!$this->isByRefRetypeKind($p->type) && ($idx < $caps
                     || (!($p->refKept)
                         && !isset($facts['R|' . (string)$idx])
-                        && !($p->type->isArray() && $this->paramWordForeign($factsByFn, $fn, $idx, Type::KIND_ARRAY))))) { continue; }
+                        && !($p->type->isArray() && $this->paramWordForeign($factsByName, $facts, $fn, $idx, Type::KIND_ARRAY))))) { continue; }
                 // A param the body keeps a reference to is handed the caller's REF cell (a
                 // property slot retyped by scanRefCellProps): a raw scalar param would be fed a
                 // scratch copy written back only on a normal return.
                 if (!($p->refKept)
-                    && !$this->paramWordForeign($factsByFn, $fn, $idx, $p->type->kind)
+                    && !$this->paramWordForeign($factsByName, $facts, $fn, $idx, $p->type->kind)
                     && !isset($facts['R|' . (string)$idx])) { continue; }
                 $this->retypeByRefParamCell($fn, $p);
                 $changed = true;
@@ -5024,13 +5038,13 @@ trait InferScans
     private function scanRefCellArgWiden(Module $module): bool
     {
         $this->indexRefParamFns();
-        /** @var array<string, array<string, bool>> $factsByFn */
+        /** @var array<int, array<string, bool>> $factsByFn */
         $factsByFn = [];
-        foreach ($module->functions as $fn) {
+        foreach ($module->functions as $i => $fn) {
             if ($fn->isPrelude) { continue; }
             // An imported body lives in a dependency's `.o`, not ours to retype.
             if ($fn->isExtern) { continue; }
-            $factsByFn[$fn->name] = $this->extractRefArgSites($fn);
+            $factsByFn[$i] = $this->extractRefArgSites($fn);
         }
         return $this->reduceRefCellArgWiden($module, $factsByFn);
     }
@@ -5078,13 +5092,13 @@ trait InferScans
      * Judges each site against its callee's params, then widens. The site NODES are read here, not in the extractor: a
      * by-ref param this loop retyped ({@see retypeByRefParamElems}) and a static whose nodes it retyped
      * ({@see widenStaticPropElem}) are seen by the functions after it, and {@see markByRefPropTypeError} writes the node.
-     * @param array<string, array<string, bool>> $factsByFn in module order
+     * @param array<int, array<string, bool>> $factsByFn in module order
      */
     private function reduceRefCellArgWiden(Module $module, array $factsByFn): bool
     {
         $changed = false;
-        foreach ($module->functions as $fn) {
-            $facts = $factsByFn[$fn->name] ?? [];
+        foreach ($module->functions as $i => $fn) {
+            $facts = $factsByFn[$i] ?? [];
             if ($facts === [] && !$this->scanVerifyOn()) { continue; }
             if ($fn->isPrelude || $fn->isExtern) { continue; }
             $names = [];
