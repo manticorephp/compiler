@@ -261,6 +261,17 @@ final class InferTypes implements Pass
     }
 
     /**
+     * `MANTICORE_SCAN_VERIFY=1` runs a scan's extractor on the bodies its {@see bodyHas} gate skips too: a gate must be a
+     * NECESSARY condition of every fact, and one that is not loses a widening silently (a miscompile, not a slow scan).
+     */
+    private function checkGateSkip(string $scan, FunctionDef $fn, int $facts): void
+    {
+        if ($facts === 0) { return; }
+        throw new \RuntimeException('MIR.infer: MANTICORE_SCAN_VERIFY: the ' . $scan . ' gate skipped ' . $fn->name
+            . ', which yields ' . (string)$facts . ' facts');
+    }
+
+    /**
      * Semi-naive module scans: per body, the nodes a scan's per-node step acts
      * on, in the pre-order a full `Walk::children` recursion visits them, under
      * three tags filled by ONE walk ({@see collectScanNodes}):

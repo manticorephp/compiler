@@ -209,14 +209,16 @@ trait InferScans
     private function extractAssocPropFacts(FunctionDef $fn): array
     {
         $facts = [];
-        if (!$this->bodyHas($fn, 'se:' . Node::KIND_PROPERTY_ACCESS)
-            && !$this->bodyHas($fn, 'se:' . Node::KIND_ARRAY_ACCESS)) { return $facts; }
+        $skip = !$this->bodyHas($fn, Node::KIND_PROPERTY_ACCESS)
+            || (!$this->bodyHas($fn, 'se:' . Node::KIND_PROPERTY_ACCESS) && !$this->bodyHas($fn, 'se:' . Node::KIND_ARRAY_ACCESS));
+        if ($skip && !$this->scanVerifyOn()) { return $facts; }
         // Reuse $this->localTypes (well-typed array<string,Type>) for
         // param lookups so isStringKey / scanObjClass resolve element
         // types under self-host (a bare local map would not).
         $this->localTypes = [];
         foreach ($fn->params as $p) { $this->localTypes[$p->name] = $p->type; }
         $this->scanAssocPropsNode($fn->body, $facts);
+        if ($skip) { $this->checkGateSkip('scanAssocProps', $fn, \count($facts)); }
         return $facts;
     }
 
@@ -312,8 +314,10 @@ trait InferScans
     private function extractCtorPropFacts(FunctionDef $fn): array
     {
         $facts = [];
-        if (!$this->bodyHas($fn, Node::KIND_NEW_OBJ)) { return $facts; }
+        $skip = !$this->bodyHas($fn, Node::KIND_NEW_OBJ);
+        if ($skip && !$this->scanVerifyOn()) { return $facts; }
         $this->collectCtorPropSites($fn->body, $facts);
+        if ($skip) { $this->checkGateSkip('scanCtorPropContainers', $fn, \count($facts)); }
         return $facts;
     }
 
@@ -479,7 +483,11 @@ trait InferScans
             $cls = $fn->params[0]->type->class;
         }
         if ($cls === '') { return $facts; }
+        $skip = !$this->bodyHas($fn, Node::KIND_RETURN) || !$this->bodyHas($fn, Node::KIND_ARRAY_ACCESS)
+            || !$this->bodyHas($fn, Node::KIND_PROPERTY_ACCESS);
+        if ($skip && !$this->scanVerifyOn()) { return $facts; }
         $this->findPropReturns($fn->body, $cls, $rt, $facts);
+        if ($skip) { $this->checkGateSkip('scanPropElementReturns', $fn, \count($facts)); }
         return $facts;
     }
 
@@ -570,9 +578,12 @@ trait InferScans
     private function extractRefCellFacts(FunctionDef $fn): array
     {
         $facts = [];
+        $skip = !$this->bodyHas($fn, Node::KIND_REF_CELL);
+        if ($skip && !$this->scanVerifyOn()) { return $facts; }
         $this->findRefCellProps($fn->body, $facts);
         $thisCls = ($fn->params !== [] && $fn->params[0]->name === 'this') ? ($fn->params[0]->type->class ?? '') : '';
         $this->findRefBoundProps($fn->body, $thisCls, $facts);
+        if ($skip) { $this->checkGateSkip('scanRefCellProps', $fn, \count($facts)); }
         return $facts;
     }
 
@@ -737,10 +748,18 @@ trait InferScans
             && $fn->params[0]->type->class !== null) {
             $cls = $fn->params[0]->type->class;
         }
-        $this->findCellElemStores($fn->body, $cls, $facts);
+        $skip = !$this->bodyHas($fn, Node::KIND_STORE_PROPERTY) && !$this->bodyHas($fn, 'se:' . Node::KIND_PROPERTY_ACCESS);
+        if (!$skip || $this->scanVerifyOn()) {
+            $this->findCellElemStores($fn->body, $cls, $facts);
+            if ($skip) { $this->checkGateSkip('scanCellElemProps stores', $fn, \count($facts)); }
+        }
         if ($fn->isExtern) { return $facts; }
-        if (!$refStoredElems && !$fn->returnsByRef && !$this->bodyHas($fn, Node::KIND_REF_CELL) && !$this->bodyHas($fn, Node::KIND_REF_ADDR)) { return $facts; }
+        $skip = !$this->bodyHas($fn, Node::KIND_PROPERTY_ACCESS) || !$this->bodyHas($fn, Node::KIND_ARRAY_ACCESS)
+            || (!$refStoredElems && !$fn->returnsByRef && !$this->bodyHas($fn, Node::KIND_REF_CELL) && !$this->bodyHas($fn, Node::KIND_REF_ADDR));
+        if ($skip && !$this->scanVerifyOn()) { return $facts; }
+        $stores = \count($facts);
         $this->findRefElemProps($fn->body, $fn->returnsByRef && !$fn->isGenerator, $facts);
+        if ($skip) { $this->checkGateSkip('scanCellElemProps references', $fn, \count($facts) - $stores); }
         return $facts;
     }
 
@@ -886,7 +905,10 @@ trait InferScans
             $cls = $fn->params[0]->type->class;
         }
         if ($cls === '') { return $facts; }
+        $skip = !$this->bodyHas($fn, Node::KIND_STORE_PROPERTY);
+        if ($skip && !$this->scanVerifyOn()) { return $facts; }
         $this->collectPropArrayAssigns($fn->body, $cls, $facts);
+        if ($skip) { $this->checkGateSkip('scanPropTypeFromArrayAssign', $fn, \count($facts)); }
         return $facts;
     }
 
@@ -1070,10 +1092,13 @@ trait InferScans
     private function extractStaticPropElemFacts(FunctionDef $fn): array
     {
         $facts = [];
-        if (!$this->bodyHas($fn, 'se:' . Node::KIND_STATIC_PROP)
-            && !$this->bodyHas($fn, 'se:' . Node::KIND_ARRAY_ACCESS)
-            && !$this->bodyHas($fn, Node::KIND_REF_ADDR) && !$this->bodyHas($fn, Node::KIND_REF_CELL)) { return $facts; }
+        $skip = !$this->bodyHas($fn, Node::KIND_STATIC_PROP)
+            || (!$this->bodyHas($fn, 'se:' . Node::KIND_STATIC_PROP)
+                && !$this->bodyHas($fn, 'se:' . Node::KIND_ARRAY_ACCESS)
+                && !$this->bodyHas($fn, Node::KIND_REF_ADDR) && !$this->bodyHas($fn, Node::KIND_REF_CELL));
+        if ($skip && !$this->scanVerifyOn()) { return $facts; }
         $this->collectStaticPropElemStores($fn->body, $facts);
+        if ($skip) { $this->checkGateSkip('scanStaticPropElemFromStores', $fn, \count($facts)); }
         return $facts;
     }
 
@@ -1361,16 +1386,21 @@ trait InferScans
         $lits = [];
         foreach ($module->functions as $fn) {
             if ($fn->isExtern) { continue; }
+            $skip = !$this->bodyHas($fn, Node::KIND_STRING_CONST);
+            if ($skip && !$this->scanVerifyOn()) { continue; }
+            $found = 0;
             /** @var Node[] $st */
             $st = [$fn->body];
             while ($st !== []) {
                 $n = \array_pop($st);
                 if ($n instanceof StringConst) {
                     $lits[\strtolower(\ltrim($n->value, '\\'))] = true;
+                    $found = $found + 1;
                     continue;
                 }
                 foreach (Walk::children($n) as $c) { $st[] = $c; }
             }
+            if ($skip) { $this->checkGateSkip('dynNameLiterals', $fn, $found); }
         }
         $this->dynNameLits = $lits;
         return $lits;
@@ -1948,9 +1978,8 @@ trait InferScans
             $argl = $args;
             $i = 0;
             foreach ($argl as $a) {
-                $key = $fnName . '#' . (string)($base + $i);
+                if ($this->keyIsNonPacked($a->type)) { $out['a|' . $fnName . '#' . (string)($base + $i)] = true; }
                 $i = $i + 1;
-                if ($this->keyIsNonPacked($a->type)) { $out['a|' . $key] = true; }
             }
         }
     }
@@ -2481,9 +2510,12 @@ trait InferScans
     {
         $facts = [];
         $active = [];
-        $this->collectGlobalBacked($fn->body, $active);
-        foreach ($active as $name => $unusedA) { $facts['G|' . $name] = true; }
         $isMain = $fn->name === '__main';
+        $skip = !$this->bodyHas($fn, Node::KIND_STATIC_LOCAL_DECL);
+        if ($skip && !$isMain && !$this->scanVerifyOn()) { return $facts; }
+        $this->collectGlobalBacked($fn->body, $active);
+        if ($skip) { $this->checkGateSkip('scanGlobalTypes', $fn, \count($active)); }
+        foreach ($active as $name => $unusedA) { $facts['G|' . $name] = true; }
         if (!$isMain && \count($active) === 0) { return $facts; }
         $this->collectGlobalEvents($fn->body, $facts);
         if (!$isMain && $this->bodyHas($fn, Node::KIND_CLOSURE)) { $this->collectRefCapturedEvents($fn->body, $facts); }
@@ -2787,8 +2819,10 @@ trait InferScans
         // A prelude body is linkonce_odr and shared across modules — never
         // specialize one from this module's capture sites.
         if ($fn->isPrelude) { return $sites; }
-        if (!$this->bodyHas($fn, Node::KIND_CLOSURE)) { return $sites; }
+        $skip = !$this->bodyHas($fn, Node::KIND_CLOSURE);
+        if ($skip && !$this->scanVerifyOn()) { return $sites; }
         $this->scanByRefCaptureNode($fn->body, $sites);
+        if ($skip) { $this->checkGateSkip('scanByRefCaptureWiden', $fn, \count($sites)); }
         return $sites;
     }
 
@@ -3283,11 +3317,16 @@ trait InferScans
         // an imported body is not ours to retype.
         if ($fn->isPrelude && !\str_contains($fn->name, '$mono$')) { return $facts; }
         if ($fn->isExtern) { return $facts; }
-        if (!$this->bodyHas($fn, 'call:array_unshift')) { return $facts; }
-        $lits = [];
-        $this->scanArrayLitLocals($fn->body, $lits);
+        $skip = !$this->bodyHas($fn, 'call:array_unshift');
+        if ($skip && !$this->scanVerifyOn()) { return $facts; }
         $classes = [];
         $this->scanUnshiftClasses($fn->body, $classes);
+        if ($skip) {
+            $this->checkGateSkip('scanUnshiftElemWiden', $fn, \count($classes));
+            return $facts;
+        }
+        $lits = [];
+        $this->scanArrayLitLocals($fn->body, $lits);
         foreach ($classes as $name => $seen) {
             foreach ($seen as $cls => $unused) { $facts['C|' . $name . '|' . $cls] = true; }
         }
@@ -3381,8 +3420,11 @@ trait InferScans
         $facts = [];
         if ($fn->isPrelude && !\str_contains($fn->name, '$mono$')) { return $facts; }
         if ($fn->isExtern) { return $facts; }
+        $skip = !$this->bodyHas($fn, 'se:' . Node::KIND_ARRAY_ACCESS);
+        if ($skip && !$this->scanVerifyOn()) { return $facts; }
         $found = [];
         $this->scanNestedForeignStores($fn->body, $found);
+        if ($skip) { $this->checkGateSkip('scanNestedElemStoreWiden', $fn, \count($found)); }
         if ($found === []) { return $facts; }
         $lits = [];
         $this->scanArrayLitLocals($fn->body, $lits);
