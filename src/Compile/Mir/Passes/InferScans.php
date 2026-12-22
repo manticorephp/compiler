@@ -1785,6 +1785,26 @@ trait InferScans
                     $changed = true;
                 }
             }
+            // A by-ref foreach binds `$v` to an element: the name reads in the
+            // ELEMENT's representation from then on, and, the textual binding
+            // being flow-insensitive, before the loop too. The slot agrees.
+            /** @var array<string, Type> $boundTypes */
+            $boundTypes = [];
+            \Compile\Mir\LocalSlots::boundForeachTypes($fn->body, $boundTypes);
+            foreach ($boundTypes as $bname => $bt) {
+                $bcell = $cells[$bname] ?? '';
+                if ($bcell === '') { continue; }
+                $bit = $initTypes[$bname] ?? null;
+                if ($bit !== null && $bit->kind === $bt->kind) { continue; }
+                if ($bit === null || $bit->kind === Type::KIND_NULL) {
+                    $this->setGlobalCellDefault($module, $bcell, new IntConst(\Compile\MemoryAbi::CELL_NULL, Type::int_()));
+                }
+                $prev = $this->staticLocalTypes[$bcell] ?? null;
+                if ($prev !== null && $prev->kind === Type::KIND_CELL) { continue; }
+                $this->staticLocalTypes[$bcell] = Type::cell();
+                $this->rescanTargets[$fn->name] = true;
+                $changed = true;
+            }
             // A static a closure captures by reference is one word shared with
             // the closure's capture param, which the capture-site type does not pin
             // (`use (&$s)` over `static $s = 5` while the body stores a string):
@@ -2076,6 +2096,14 @@ trait InferScans
             /** @var array<string,string> $aliasOf */
             $aliasOf = [];
             $this->collectGlobalStoreTypes($fn->body, $active, $observed, $elems, $elemBad, $strKey, $elemAll, $aliasOf);
+            // A by-ref foreach binding a global reads it in the element's representation: that joins in as a store.
+            /** @var array<string, Type> $boundTypes */
+            $boundTypes = [];
+            \Compile\Mir\LocalSlots::boundForeachTypes($fn->body, $boundTypes);
+            foreach ($boundTypes as $bname => $bt) {
+                if (!isset($active[$bname]) || $bt->kind === Type::KIND_UNKNOWN) { continue; }
+                $observed[$bname] = isset($observed[$bname]) ? $this->unionTypes($observed[$bname], $bt) : $bt;
+            }
             // A `global $x` a closure inside a FUNCTION captures by reference: the capture
             // param shares the module cell, and the stores `__main` makes are invisible to
             // this frame's own disagreement test ({@see scanByRefCaptureWiden}). The cell
