@@ -14,7 +14,7 @@
  * Implemented: a A Z (NUL/space-padded and NUL-terminated strings), h H (hex,
  * low- and high-nibble-first), c C (8-bit), s S n v (16-bit), i I l L N V
  * (32-bit), q Q J P (64-bit), x (skip a byte), X (back up one byte), @ (seek to
- * an absolute position).
+ * an absolute position). `<` / `>` right after s S l L q Q f d picks the byte order.
  *
  * NOT implemented, and deliberately so: the float family f g G d e E. Reading
  * them needs a bit-level reinterpretation of a double that this layer has no
@@ -42,6 +42,12 @@ function unpack(string $format, string $string, int $offset = 0): mixed
         if ($g === "") { continue; }
         $code = $g[0];
         $rest = \substr($g, 1);
+        $big = false;
+        if ($rest !== "" && ($rest[0] === "<" || $rest[0] === ">")) {
+            $big = __mc_endian_is_big($code, $rest[0]);
+            $code = __mc_endian_float($code, $big);
+            $rest = \substr($rest, 1);
+        }
         // Split the repeat count (digits or `*`) from the trailing name.
         $cnt = "";
         $i = 0;
@@ -83,7 +89,7 @@ function unpack(string $format, string $string, int $offset = 0): mixed
             $raw = \substr($string, $pos, $take);
             $pos = $pos + $take;
             $val = $raw;
-            if ($code === "A") { $val = \rtrim($raw, " \t\n\r\0\x0B"); }
+            if ($code === "A") { $val = \rtrim($raw, " \t\n\r\0"); }
             if ($code === "Z") {
                 // Hand-rolled scan: a NUL NEEDLE is exactly the case a
                 // C-string-shaped strpos cannot answer.
@@ -105,7 +111,7 @@ function unpack(string $format, string $string, int $offset = 0): mixed
         $k = 0;
         while ($k < $repeat) {
             if ($pos + $size > $slen) { break; }
-            $v = __mc_unpack_num($string, $pos, $code);
+            $v = __mc_unpack_num($string, $pos, $code, $big);
             $pos = $pos + $size;
             $k = $k + 1;
             // An unnamed group yields INT keys 1..N (a string "1" would not
@@ -173,11 +179,31 @@ function __mc_float_carrier(string $code): string
     return "";
 }
 
+/** Byte order named by the modifier `$mod` after `$code`; throws where php does. */
+function __mc_endian_is_big(string $code, string $mod): bool
+{
+    if (\str_contains("nvNVJPgGeE", $code)) {
+        throw new \ValueError("Endianness modifier '" . $mod . "' cannot be applied to format code '" . $code . "' which already has inherent endianness");
+    }
+    if (\str_contains("aAZhHcCiIxX@", $code)) {
+        throw new \ValueError("Endianness modifier is not supported for format code '" . $code . "'");
+    }
+    return $mod === ">";
+}
+
+/** A float code with a modifier is one of the fixed-order float codes. */
+function __mc_endian_float(string $code, bool $big): string
+{
+    if ($code === "f") { return $big ? "G" : "g"; }
+    if ($code === "d") { return $big ? "E" : "e"; }
+    return $code;
+}
+
 /** One fixed-width number at `$pos`: an int, or a float for the float codes. */
-function __mc_unpack_num(string $s, int $pos, string $code): mixed
+function __mc_unpack_num(string $s, int $pos, string $code, bool $big = false): mixed
 {
     $carrier = __mc_float_carrier($code);
-    if ($carrier === "") { return __mc_unpack_int($s, $pos, $code); }
+    if ($carrier === "") { return __mc_unpack_int($s, $pos, $code, $big); }
     $bits = __mc_unpack_int($s, $pos, $carrier);
     if ($carrier === "P" || $carrier === "J") { return __mc_bits_f64($bits); }
     return __mc_bits_f32($bits);
@@ -242,15 +268,15 @@ function __mc_f32_bits(float $v): int
 }
 
 /** One fixed-width integer at `$pos`, decoded per `$code`. */
-function __mc_unpack_int(string $s, int $pos, string $code): int
+function __mc_unpack_int(string $s, int $pos, string $code, bool $big = false): int
 {
     if ($code === "c") {
         $b = \ord($s[$pos]);
         return $b > 127 ? $b - 256 : $b;
     }
     if ($code === "C") { return \ord($s[$pos]); }
-    // Big-endian codes: n (16), N (32), J (64).
-    $big = $code === "n" || $code === "N" || $code === "J";
+    // Big-endian: n (16), N (32), J (64), or a `>` modifier.
+    $big = $big || $code === "n" || $code === "N" || $code === "J";
     $size = __mc_unpack_size($code);
     $v = 0;
     $i = 0;
@@ -289,6 +315,12 @@ function pack(string $format, mixed ...$values): string
     while ($i < $n) {
         $code = $format[$i];
         $i = $i + 1;
+        $big = false;
+        if ($i < $n && ($format[$i] === "<" || $format[$i] === ">")) {
+            $big = __mc_endian_is_big($code, $format[$i]);
+            $code = __mc_endian_float($code, $big);
+            $i = $i + 1;
+        }
         $cnt = "";
         while ($i < $n && ($format[$i] === "*" || \ctype_digit($format[$i]))) {
             $cnt = $cnt . $format[$i];
@@ -337,7 +369,7 @@ function pack(string $format, mixed ...$values): string
             continue;
         }
         $size = __mc_unpack_size($code);
-        if ($size === 0) { return ""; }
+        if ($size === 0) { throw new \ValueError("Type " . $code . ": unknown format code"); }
         $carrier = __mc_float_carrier($code);
         $rep = 1;
         if ($star) {
@@ -363,7 +395,7 @@ function pack(string $format, mixed ...$values): string
             }
             $v = (int)($values[$vi] ?? 0);
             $vi = $vi + 1;
-            $out = $out . __mc_pack_int($v, $code, $size);
+            $out = $out . __mc_pack_int($v, $code, $size, $big);
             $k = $k + 1;
         }
     }
@@ -371,9 +403,9 @@ function pack(string $format, mixed ...$values): string
 }
 
 /** One integer as `$size` bytes in the endianness `$code` names. */
-function __mc_pack_int(int $v, string $code, int $size): string
+function __mc_pack_int(int $v, string $code, int $size, bool $big = false): string
 {
-    $big = $code === "n" || $code === "N" || $code === "J";
+    $big = $big || $code === "n" || $code === "N" || $code === "J";
     $s = "";
     $i = 0;
     while ($i < $size) {
