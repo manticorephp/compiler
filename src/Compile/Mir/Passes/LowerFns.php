@@ -529,6 +529,13 @@ trait LowerFns
         return $d;
     }
 
+    /** The type `$this` has in a closure made here: the enclosing class, unknown where `$this` is only bound later. */
+    private function lowerThisType(bool $isStatic): Type
+    {
+        $late = !$isStatic && !$this->currentLowerFnHasThis && !$this->bindLateThis;
+        return $this->currentLowerClass !== '' && !$late ? Type::obj($this->currentLowerClass) : Type::unknown();
+    }
+
     /**
      * @param string[]            $capNames
      * @param \Parser\Ast\Param[] $declParams
@@ -541,8 +548,7 @@ trait LowerFns
         // and it isn't already captured, prepend it so the closure fn gets
         // a `this` param; type it to the enclosing class so `$this->prop`
         // resolves inside the closure.
-        $thisType = $this->currentLowerClass !== ''
-            ? Type::obj($this->currentLowerClass) : Type::unknown();
+        $thisType = $this->lowerThisType($isStatic);
         $hasThis = false;
         foreach ($capNames as $cn) { if ($cn === 'this') { $hasThis = true; } }
         // A reflecting program also binds `$this` into a closure that never reads it,
@@ -583,6 +589,14 @@ trait LowerFns
         }
         if ($capCopies !== []) {
             $body = new Block(\array_merge($capCopies, $body->stmts), $body->type);
+        }
+        // Made straight in a static method and never bound, `$this` is null: php's Error, not a null access.
+        // ponytail: checked on entry, so a body that only sometimes reads `$this` throws on every unbound call.
+        if (!$isStatic && !$this->currentLowerFnHasThis && !$this->bindLateThis && $this->lowerClosureDepth === 0
+            && $this->currentLowerClass !== '' && ($capNames[0] ?? '') === 'this') {
+            $guard = new If_(new Not_(new LoadLocal('this', Type::unknown())),
+                new Block([$this->throwErrorExpr('Using $this when not in object context')], Type::void()), null);
+            $body = new Block(\array_merge([$guard], $body->stmts), $body->type);
         }
         foreach ($declParams as $p) {
             $cp = new Param(
@@ -664,11 +678,13 @@ trait LowerFns
     private function closureValue(int $id, array $capNames, array $capByRef): Closure_
     {
         $fnName = '__closure_' . (string)$id;
-        $thisType = $this->currentLowerClass !== '' ? Type::obj($this->currentLowerClass) : Type::unknown();
+        $thisType = $this->lowerThisType(false);
         $captures = [];
         $captureByRef = [];
         foreach ($capNames as $cn) {
-            if ($cn === 'this' && ($this->currentLowerClass === '' || $this->bindLateThis)) {
+            // (made straight in a static method there is no `$this` either; nested in a closure it takes that one's)
+            if ($cn === 'this' && ($this->currentLowerClass === '' || $this->bindLateThis
+                || (!$this->currentLowerFnHasThis && $this->lowerClosureDepth === 0))) {
                 // A top-level closure that reads `$this` has no enclosing object
                 // to capture — the slot is a LATE-BOUND placeholder filled by
                 // Closure::bind / ->bindTo / ->call. Capture NULL (0) so no

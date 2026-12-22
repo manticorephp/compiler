@@ -1,0 +1,4 @@
+Error: Cannot modify readonly property RO::$v
+Error: Cannot modify readonly property RO::$v
+Error: Cannot modify protected(set) readonly property Lazy::$v from global scope
+Error: Cannot modify protected(set) readonly property Lazy::$v from global scope
