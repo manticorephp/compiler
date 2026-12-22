@@ -1331,6 +1331,51 @@ trait LowerRefs
     }
 
     /**
+     * `$o->$name` passed by reference: by name over the class's cell properties, each arm the static property's slot
+     * (its box when the callee keeps it), else a bag element promoted to a box. Any other name raises.
+     */
+    private function dynPropRefAddr(\Compile\Mir\DynProp_ $n, string $cls, bool $keeps): int
+    {
+        $mark = \count($this->tmpV);
+        [$nm, $fresh] = $this->dynName($n->name);
+        $d = $this->cellJoinVreg('i');
+        $join = $this->f->newBlock();
+        $cd = $this->ct->classes[$cls];
+        foreach ($cd->propertyNames as $prop) {
+            $meta = $cd->propertyMeta[$prop] ?? null;
+            if (self::kind($this->slotType($cls, $prop)) !== 'c' || ($cd->propertyReadonly[$prop] ?? false) || ($cd->propHooks[$prop] ?? []) !== []
+                || ($meta !== null && !$this->visibleFrom($meta->visibility, $meta->declaringClass))) {
+                continue;
+            }
+            $hit = $this->f->newBlock();
+            $next = $this->f->newBlock();
+            $this->strIsLitBytes($nm, $cd->propDisplayName($prop), $hit, $next);
+            $this->start($hit);
+            $pa = new \Compile\Mir\PropertyAccess_($n->object, $prop, Type::cell());
+            $this->emit(new LirOp('mov', $d, [$keeps ? $this->propBox($pa, $n) : $this->propSlotAddr($pa, $n)]));
+            $this->br($join);
+            $this->start($next);
+        }
+        if ($cd->hasBag) {
+            $this->late[self::BAGSLOT] = true;
+            $s = $this->call(self::BAGSLOT, [$this->expr($n->object)], 'i');
+            $box = $this->call(RefRuntime::BOX . '_s', [$s, $nm], 'i');
+            $this->stamp($this->ldw($s, 0), MemoryAbi::ARRAY_ELEM_HINT_CELL);
+            $this->emit(new LirOp('mov', $d, [$box]));
+        } else {
+            $this->raiseParts('Error', [[$this->lit('Cannot pass property ' . $cls . '::$'), 's'], [$nm, 's'], [$this->lit(' by reference'), 's']]);
+            $this->emit(new LirOp('mov', $d, [$this->kInt(0)]));
+        }
+        $this->br($join);
+        $this->start($join);
+        $this->truncTmp($mark);
+        if ($fresh) {
+            $this->release($nm);
+        }
+        return $d;
+    }
+
+    /**
      * The address of property slot `$p` of a declared class (no hook, no magic, not readonly) on a local's object, read
      * as class `$k` ('' = the slot's own); a cell slot holding a REF answers its box's value word. Null receivers
      * raise php's Error.
@@ -1907,6 +1952,11 @@ trait LowerRefs
             $v = $pk === 'c' ? $this->cellElemWord($a) : ($pk === 's' ? $this->argFor('s', $a) : $this->kInt(0));
             $this->emit(new LirOp('mov', $this->local($tmp), [$v]));
             $root = new LoadLocal($tmp, $p->type);
+        }
+        if ($root instanceof \Compile\Mir\DynProp_ && $levels === [] && $root->object instanceof LoadLocal
+            && self::kind($root->object->type) === 'o' && $this->ct->has($dc = $this->objClass($root->object))) {
+            $addr = $this->dynPropRefAddr($root, $dc, $ctx !== null && RefPlan::keeps($ctx, $p));
+            return $pk === 'c' || $pk === '' ? $addr : $this->refConvert($addr, $p, $ctx, $pi, $line);
         }
         if ($root instanceof \Compile\Mir\PropertyAccess_ && $levels === []) {
             // a property: its slot's address (the callee keeps it: the cell slot's box)

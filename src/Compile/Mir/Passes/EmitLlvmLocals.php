@@ -1754,8 +1754,66 @@ trait EmitLlvmLocals
         return $out;
     }
 
+    /**
+     * The address of `$o->$name` passed by reference: the slot of the cell property the name selects, else the
+     * bag element, else a scratch holding the value (a typed or undeclared name is bound by value).
+     */
+    private function emitDynPropByRefAddr(DynProp_ $n): string
+    {
+        $this->rt->needsStrcmp = true;
+        $cd = $this->classes[$n->object->type->class ?? ''];
+        $out = '';
+        $deny = $this->dynPropDenyCheck($n->object, $n->name, '__get');
+        if ($deny !== '') { $out .= $deny . $this->emitDynDeniedThrow($this->lastValue); }
+        $out .= $this->emitDynMemberKey($n->name);
+        $keyP = $this->lastValue;
+        $res = $this->ssa->allocReg();
+        $out .= '  ' . $res . " = alloca i64\n";
+        $end = $this->ssa->allocLabel('dynref.end');
+        foreach ($this->declaredPropTypes($cd) as $p => $pt) {
+            if ($pt->kind !== Type::KIND_CELL) { continue; }
+            $hit = $this->ssa->allocLabel('dynref.hit');
+            $next = $this->ssa->allocLabel('dynref.next');
+            $cmp = $this->ssa->allocReg();
+            $out .= '  ' . $cmp . ' = call i32 @strcmp(ptr ' . $keyP . ', ptr ' . $this->litStr((string)$p) . ")\n";
+            $eq = $this->ssa->allocReg();
+            $out .= '  ' . $eq . ' = icmp eq i32 ' . $cmp . ", 0\n";
+            $out .= '  br i1 ' . $eq . ', label %' . $hit . ', label %' . $next . "\n" . $hit . ":\n";
+            $out .= $this->byRefAddrOf(new PropertyAccess_($n->object, (string)$p, $pt));
+            $out .= '  store i64 ' . $this->lastValue . ', ptr ' . $res . "\n";
+            $out .= '  br label %' . $end . "\n" . $next . ":\n";
+        }
+        $addr = $this->ssa->allocReg();
+        if ($cd->usesBag()) {
+            $out .= $this->emitNode($n->object);
+            $out .= $this->cellToPtr();
+            $slot = $this->ssa->allocReg();
+            $out .= '  ' . $slot . ' = getelementptr inbounds i8, ptr ' . $this->lastValue
+                  . ', i64 ' . (string)$cd->bagOffset() . "\n";
+            $ep = $this->ssa->allocReg();
+            $out .= '  ' . $ep . ' = call ptr @__mir_array_ref_slot_str(ptr ' . $slot . ', ptr ' . $keyP . ")\n";
+            $out .= '  ' . $addr . ' = ptrtoint ptr ' . $ep . " to i64\n";
+        } else {
+            $scratch = $this->ssa->allocReg();
+            $out .= '  ' . $scratch . " = alloca i64\n";
+            $out .= $this->emitDynPropRead($n) . $this->coerceToI64();
+            $out .= '  store i64 ' . $this->lastValue . ', ptr ' . $scratch . "\n";
+            $out .= '  ' . $addr . ' = ptrtoint ptr ' . $scratch . " to i64\n";
+        }
+        $out .= '  store i64 ' . $addr . ', ptr ' . $res . "\n";
+        $out .= '  br label %' . $end . "\n" . $end . ":\n";
+        $r = $this->ssa->allocReg();
+        $out .= '  ' . $r . ' = load i64, ptr ' . $res . "\n";
+        $this->lastValue = $r;
+        $this->lastValueType = 'i64';
+        return $out;
+    }
+
     private function byRefAddrOfRaw(Node $a): ?string
     {
+        if ($a->kind === Node::KIND_DYN_PROP) {
+            return $this->isByRefAddressable($a) ? $this->emitDynPropByRefAddr($a) : null;
+        }
         $this->refElemBase = '';
         if ($a->kind === Node::KIND_LOAD_LOCAL) {
             $name = $a->name;

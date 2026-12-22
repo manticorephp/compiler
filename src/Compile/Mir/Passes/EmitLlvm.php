@@ -5117,6 +5117,11 @@ final class EmitLlvm implements EmitVisitor
             // An element a callee keeps a reference to is handed over as its box, whatever the base's static type.
             return $a->refStored && $this->elemRefBoxable($a);
         }
+        // `$o->$name` of a known class: {@see EmitLlvmLocals::emitDynPropByRefAddr}.
+        if ($a->kind === Node::KIND_DYN_PROP) {
+            $cls = $a->object->type->class ?? '';
+            return $a->object->kind === Node::KIND_LOAD_LOCAL && isset($this->classes[$cls]) && !$this->isRebindableThis($a->object);
+        }
         // A static property is an external-linkage global, and
         // {@see EmitLlvmLocals::byRefAddrOf} hands its address over. Not listed
         // here, `uksort(self::$defs, …)` rode the throwaway-slot path: the sort

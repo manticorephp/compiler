@@ -455,6 +455,10 @@ final class VivifyRefArgs implements Pass
             }
             if (!$fits) { continue; }
             if (!($this->storingAny[$slot] ?? false)) { continue; }
+            if ($a->kind === Node::KIND_DYN_PROP) {
+                $this->byRefDynProp($a);
+                continue;
+            }
             if ($a->kind === Node::KIND_ARRAY_ACCESS) {
                 $this->asArrayAccess($a)->refStored = true;
                 $this->storedElems = true;
@@ -498,6 +502,13 @@ final class VivifyRefArgs implements Pass
                 $this->storedPropKeys[$c . '::' . $prop] = true;
             }
         }
+    }
+
+    /** `f($o->$name)` by reference binds any property of the class ({@see storeDynProp}); only a known class. */
+    private function byRefDynProp(Node $a): void
+    {
+        $cls = Walk::children($a)[0]->type->class ?? '';
+        if ($cls !== '' && !$this->internalFn) { $this->storeDynProp($cls); }
     }
 
     /**
@@ -550,6 +561,10 @@ final class VivifyRefArgs implements Pass
             $ai = $ai + 1;
             if (!($this->storingByMethod[$method][$slot] ?? false)) { continue; }
             // The same argument shapes {@see holdAnyStoring} hands over boxed.
+            if ($a->kind === Node::KIND_DYN_PROP) {
+                $this->byRefDynProp($a);
+                continue;
+            }
             if ($a->kind === Node::KIND_ARRAY_ACCESS) {
                 $this->asArrayAccess($a)->refStored = true;
                 $this->storedElems = true;
@@ -931,6 +946,10 @@ final class VivifyRefArgs implements Pass
             $pi = $base + $ai;
             $ai = $ai + 1;
             if (!($mask[$pi] ?? false)) { continue; }
+            if ($a->kind === Node::KIND_DYN_PROP) {
+                $this->byRefDynProp($a);
+                continue;
+            }
             if ($a->kind === Node::KIND_PROPERTY_ACCESS && $this->storesAt($fnName, $pi, $method)) {
                 $this->storeProp($this->asPropAccess($a));
                 continue;
