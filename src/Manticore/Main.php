@@ -6085,6 +6085,7 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
                 foreach ($rfns as $rfn => $_r) { $dynRefs[(string)$rc][$diag->resolveFn((string)$rfn)] = true; }
             }
             $reach = \Compile\Mir\Reachability::compute($module, $classRefs, $dynRefs, CompileArgs::$emitLibrary);
+            $reach->closureDisplay = $lower->closureDisplay;
             \Compile\Stats::step('Reachability', $reachT, \count($module->functions), \count($module->classes));
             $reachDump = (string)\getenv('MANTICORE_REACH_DUMP');
             if ($reachDump === '1' || $reachDump === '2') {

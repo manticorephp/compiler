@@ -819,6 +819,8 @@ final class LowerFromAst implements Pass
 
     /** @var array<int, bool> */
     private array $userClosureIds = [];
+    /** @var array<string, string> closure symbol => the name diagnostics show (lowering order) */
+    public array $closureDisplay = [];
     /** @var array<string, int> next closure ordinal per prelude `Class::function` scope */
     private array $preludeClosureOrd = [];
     /** @var array<int, bool> prelude closure ids handed out */
