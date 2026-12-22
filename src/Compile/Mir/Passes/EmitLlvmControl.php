@@ -1534,50 +1534,6 @@ trait EmitLlvmControl
         return $out;
     }
 
-    /**
-     * A by-ref foreach bound per element makes `$v` a reference local from the loop on, but it may run zero
-     * times: before the first one, `$v` is pointed at storage of its own holding its current value, so a later
-     * read or write has somewhere to go. The flag keeps a re-run (an outer loop) off the bound slot.
-     */
-    private function bindRefOwnStorageIr(Foreach_ $fe): string
-    {
-        if (!$fe->body instanceof \Compile\Mir\Block) { return ''; }
-        $first = $fe->body->stmts[0] ?? null;
-        if (!$first instanceof \Compile\Mir\RefAddr_) { return ''; }
-        $v = $first->target;
-        if (isset($this->locals->refLocals[$v]) || isset($this->locals->globalBacked[$v])
-            || !isset($this->locals->slots['@unb.' . $v])) {
-            return '';
-        }
-        $slot = $this->locals->slots[$v];
-        $own = $this->locals->slots['@unb.' . $v];
-        $flag = $this->locals->slots['@unbf.' . $v];
-        $f = $this->ssa->allocReg();
-        $out = '  ' . $f . ' = load i64, ptr ' . $flag . "\n";
-        $c = $this->ssa->allocReg();
-        $out .= '  ' . $c . ' = icmp eq i64 ' . $f . ", 0\n";
-        $wrap = $this->ssa->allocLabel('fe.unb');
-        $done = $this->ssa->allocLabel('fe.unbdone');
-        $out .= '  br i1 ' . $c . ', label %' . $wrap . ', label %' . $done . "\n" . $wrap . ":\n";
-        $cur = $this->ssa->allocReg();
-        $out .= '  ' . $cur . ' = load i64, ptr ' . $slot . "\n";
-        $ek = $first->lvalue->type->kind;
-        if ($ek === Type::KIND_CELL || $ek === Type::KIND_UNKNOWN) {
-            // a never-assigned slot is the word 0, which a cell reader would take for float 0.0
-            $z = $this->ssa->allocReg();
-            $out .= '  ' . $z . ' = icmp eq i64 ' . $cur . ", 0\n";
-            $sel = $this->ssa->allocReg();
-            $out .= '  ' . $sel . ' = select i1 ' . $z . ', i64 ' . (string)\Compile\MemoryAbi::CELL_NULL . ', i64 ' . $cur . "\n";
-            $cur = $sel;
-        }
-        $out .= '  store i64 ' . $cur . ', ptr ' . $own . "\n";
-        $a = $this->ssa->allocReg();
-        $out .= '  ' . $a . ' = ptrtoint ptr ' . $own . " to i64\n";
-        $out .= '  store i64 ' . $a . ', ptr ' . $slot . "\n";
-        $out .= '  store i64 1, ptr ' . $flag . "\n";
-        return $out . '  br label %' . $done . "\n" . $done . ":\n";
-    }
-
     private function emitForeach(Foreach_ $n): string
     {
         $fe = $n;
@@ -1603,7 +1559,7 @@ trait EmitLlvmControl
             $fe->array = new \Compile\Mir\Call('__mir_name_keys', [new \Compile\Mir\Call($this->accessScope() === '' ? '__mc_public_object_vars' : 'get_object_vars', [$fe->array],
                 Type::assoc(Type::cell(), Type::cell()))], Type::assoc(Type::cell(), Type::cell()));
         }
-        $out = $fe->bindRef ? $this->bindRefOwnStorageIr($fe) : '';
+        $out = '';
         if (!isset($this->locals->slots[$fe->valueVar])) {
             $vs = $this->ssa->allocReg();
             $this->locals->slots[$fe->valueVar] = $vs;

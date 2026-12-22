@@ -2088,7 +2088,12 @@ final class LowerFromAst implements Pass
         }
         if ($n instanceof \Compile\Mir\Switch_) {
             // an arm's body is a statement list, not a Block
-            foreach ($n->arms as $arm) { $arm->body = $this->rebindRefTakenList($arm->body, $taken, $fd); }
+            $this->rebindRefTakenForeach($n->subject, $taken, $fd);
+            foreach ($n->arms as $arm) {
+                if ($arm->value !== null) { $this->rebindRefTakenForeach($arm->value, $taken, $fd); }
+                $arm->body = $this->rebindRefTakenList($arm->body, $taken, $fd);
+            }
+            return;
         }
         foreach (Walk::children($n) as $c) { $this->rebindRefTakenForeach($c, $taken, $fd); }
     }

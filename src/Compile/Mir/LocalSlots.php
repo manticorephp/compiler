@@ -280,16 +280,48 @@ final class LocalSlots
         }
     }
 
+    /** The `$v = &$xs[$k]` heading a by-ref foreach bound per element, else null. */
+    private static function boundForeachRef(Node $n): ?RefAddr_
+    {
+        if (!$n instanceof Foreach_ || !$n->bindRef || !$n->body instanceof Block) {
+            return null;
+        }
+        $first = $n->body->stmts[0] ?? null;
+        return $first instanceof RefAddr_ ? $first : null;
+    }
+
+    /** @param array<string, Type> $out each `$v` bound per element under `$n` (a closure's body is its own frame) */
+    public static function boundForeachTypes(Node $n, array &$out): void
+    {
+        $bound = self::boundForeachRef($n);
+        if ($bound !== null) {
+            $out[$bound->target] = $bound->lvalue->type;
+        }
+        foreach (Walk::children($n) as $c) {
+            self::boundForeachTypes($c, $out);
+        }
+    }
+
+    private function noteByRefCaptured(string $name, Type $type): void
+    {
+        $prev = $this->byRefCaptured[$name] ?? null;
+        $this->byRefCaptured[$name] = ($prev === null || $prev->kind === $type->kind) ? $type : Type::cell();
+    }
+
     public function collectByRefCaptured(Node $n): void
     {
+        // A by-ref foreach bound per element makes `$v` a reference on whichever path reaches it, or on none
+        // (an empty array, a branch not taken): `$v` lives in a box from entry, as a by-ref captured local does.
+        $bound = self::boundForeachRef($n);
+        if ($bound !== null) {
+            $this->noteByRefCaptured($bound->target, $bound->lvalue->type);
+        }
         if ($n->kind === Node::KIND_CLOSURE) {
             $cl = $n;
             $i = 0;
             foreach ($cl->captures as $c) {
                 if (($cl->captureByRef[$i] ?? false) && $c->kind === Node::KIND_LOAD_LOCAL) {
-                    $prev = $this->byRefCaptured[$c->name] ?? null;
-                    $this->byRefCaptured[$c->name] = ($prev === null || $prev->kind === $c->type->kind)
-                        ? $c->type : Type::cell();
+                    $this->noteByRefCaptured($c->name, $c->type);
                 }
                 $i = $i + 1;
             }

@@ -118,6 +118,13 @@ trait EmitLlvmGenerator
         $locals = [];
         foreach ($fn->params as $p) { $locals[$p->name] = \count($locals); }
         $this->collectGenLocals($fn->body, $locals);
+        // a `$v` bound per element is a reference on whichever path reaches the loop, or on none: from creation it
+        // points at a frame word of its own. ponytail: a value left in that word is not released with the frame.
+        /** @var array<string, \Compile\Mir\Type> $bound */
+        $bound = [];
+        \Compile\Mir\LocalSlots::boundForeachTypes($fn->body, $bound);
+        foreach ($fn->params as $p) { if ($p->byRef) { unset($bound[$p->name]); } }
+        foreach ($bound as $bn => $_) { $locals['@unb.' . $bn] = \count($locals); }
         $frameSize = self::GEN_HEADER + 8 * \count($locals);
 
         // THIS function's ownership facts. The emit frame is shared across
@@ -291,6 +298,22 @@ trait EmitLlvmGenerator
                 $out .= $this->genStoreAt($fr, $off, '0');
             }
         }
+        foreach ($bound as $bn => $bt) {
+            if (isset($genBoxed[$bn])) { continue; }
+            $at = $this->ssa->allocReg();
+            $out .= '  ' . $at . ' = getelementptr inbounds i8, ptr ' . $fr . ', i64 ' . (string)(self::GEN_HEADER + 8 * $locals[$bn]) . "\n";
+            $cur = $this->ssa->allocReg();
+            $out .= '  ' . $cur . ' = load i64, ptr ' . $at . "\n";
+            if (!isset($paramNames[$bn]) && ($bt->kind === Type::KIND_CELL || $bt->kind === Type::KIND_UNKNOWN)) {
+                $cur = (string)\Compile\MemoryAbi::CELL_NULL;
+            }
+            $own = $this->ssa->allocReg();
+            $out .= '  ' . $own . ' = getelementptr inbounds i8, ptr ' . $fr . ', i64 ' . (string)(self::GEN_HEADER + 8 * $locals['@unb.' . $bn]) . "\n";
+            $out .= '  store i64 ' . $cur . ', ptr ' . $own . "\n";
+            $oa = $this->ssa->allocReg();
+            $out .= '  ' . $oa . ' = ptrtoint ptr ' . $own . " to i64\n";
+            $out .= '  store i64 ' . $oa . ', ptr ' . $at . "\n";
+        }
         $ri = $this->ssa->allocReg();
         $out .= '  ' . $ri . ' = ptrtoint ptr ' . $fr . " to i64\n";
         $out .= '  ret i64 ' . $ri . "\n}\n\n";
@@ -312,6 +335,11 @@ trait EmitLlvmGenerator
         foreach ($genBoxed as $gbn => $_) {
             $this->locals->refLocals[$gbn] = true;
             $this->locals->refParamTypes[$gbn] = Type::cell();
+        }
+        foreach ($bound as $bn => $bt) {
+            if (isset($genBoxed[$bn])) { continue; }
+            $this->locals->refLocals[$bn] = true;
+            $this->locals->refParamTypes[$bn] = $bt;
         }
         $this->locals->ownedBoxes = [];
         // a generator frame owns no element boxes; the previous function's slots are not its own
@@ -557,11 +585,6 @@ trait EmitLlvmGenerator
                 $locals["@try.pv." . (string)$tc->genPendSlot] = \count($locals);
             }
         } elseif ($n->kind === Node::KIND_FOREACH) {
-            $first = $n->bindRef && $n->body instanceof \Compile\Mir\Block ? ($n->body->stmts[0] ?? null) : null;
-            if ($first instanceof \Compile\Mir\RefAddr_ && !isset($locals['@unb.' . $first->target])) {
-                $locals['@unb.' . $first->target] = \count($locals);
-                $locals['@unbf.' . $first->target] = \count($locals);
-            }
             if (!isset($locals[$n->valueVar])) { $locals[$n->valueVar] = \count($locals); }
             if ($n->keyVar !== null && !isset($locals[$n->keyVar])) {
                 $locals[$n->keyVar] = \count($locals);

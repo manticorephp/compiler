@@ -185,20 +185,6 @@ trait EmitLlvmLocals
             }
             return $this->preallocateLocals($lv);
         }
-        // {@see bindRefOwnStorageIr}: the loop's `$v` gets private storage and a flag, both zeroed at entry
-        if ($k === Node::KIND_FOREACH && $n->bindRef) {
-            $out = '';
-            $first = $n->body instanceof \Compile\Mir\Block ? ($n->body->stmts[0] ?? null) : null;
-            if ($first instanceof \Compile\Mir\RefAddr_ && !isset($this->locals->slots['@unb.' . $first->target])) {
-                foreach (['@unb.', '@unbf.'] as $pfx) {
-                    $slot = $this->ssa->allocReg();
-                    $this->locals->slots[$pfx . $first->target] = $slot;
-                    $out .= $this->localVarSlot($slot);
-                }
-            }
-            foreach (\Compile\Mir\Walk::children($n) as $c) { $out .= $this->preallocateLocals($c); }
-            return $out;
-        }
         if ($k === Node::KIND_BLOCK) {
             $out = '';
             foreach ($n->stmts as $s) { $out .= $this->preallocateLocals($s); }
