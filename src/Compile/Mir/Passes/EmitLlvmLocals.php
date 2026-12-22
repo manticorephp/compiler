@@ -1763,8 +1763,30 @@ trait EmitLlvmLocals
     private function emitDynPropByRefAddr(DynProp_ $n): string
     {
         $this->rt->needsStrcmp = true;
-        $cd = $this->classes[$n->object->type->class ?? ''] ?? null;
-        $out = '';
+        $cls = (string)($n->object->type->class ?? '');
+        $cd = $this->isRebindableThis($n->object) ? null : ($this->classes[$cls] ?? null);
+        // receiver and name are evaluated once: the guards, the arms and the store back read the captures
+        $on = $this->ssa->allocReg();
+        $out = '  ' . $on . " = alloca i64\n";
+        $cv = $this->ssa->allocReg();
+        $out .= '  ' . $cv . " = alloca i64\n";
+        $caps = [];
+        foreach ([$n->object, $n->name] as $part) {
+            $out .= $this->emitNode($part) . $this->coerceToI64();
+            $val = $this->lastValue;
+            $out .= $this->ownRefSeed($part, $val);
+            $slot = $this->ssa->allocReg();
+            $out .= '  ' . $slot . " = alloca i64\n";
+            $out .= '  store i64 ' . $val . ', ptr ' . $slot . "\n";
+            $name = '__dynb' . \str_replace('%', '_', $slot);
+            $this->locals->slots[$name] = $slot;
+            $caps[] = new \Compile\Mir\LoadLocal($name, $part->type);
+        }
+        $out .= '  store i64 1, ptr ' . $on . "\n";
+        $n = new DynProp_($caps[0], $caps[1], $n->type);
+        foreach (\Compile\Mir\Passes\VivifyRefArgs::dynRefGuards($this->classes, $cd === null ? '' : $cls, $n->object, $n->name) as $guard) {
+            $out .= $this->emitNode($guard);
+        }
         $deny = $this->dynPropDenyCheck($n->object, $n->name, '__get');
         if ($deny !== '') { $out .= $deny . $this->emitDynDeniedThrow($this->lastValue); }
         $out .= $this->emitDynMemberKey($n->name);
@@ -1773,9 +1795,6 @@ trait EmitLlvmLocals
         $out .= '  ' . $res . " = alloca i64\n";
         $scratch = $this->ssa->allocReg();
         $out .= '  ' . $scratch . " = alloca i64\n";
-        $on = $this->ssa->allocReg();
-        $out .= '  ' . $on . " = alloca i64\n";
-        $out .= '  store i64 0, ptr ' . $on . "\n";
         $end = $this->ssa->allocLabel('dynref.end');
         $copy = $this->ssa->allocLabel('dynref.copy');
         foreach ($cd === null ? [] : $this->declaredPropTypes($cd) as $p => $pt) {
@@ -1787,14 +1806,7 @@ trait EmitLlvmLocals
             $eq = $this->ssa->allocReg();
             $out .= '  ' . $eq . ' = icmp eq i32 ' . $cmp . ", 0\n";
             $out .= '  br i1 ' . $eq . ', label %' . $hit . ', label %' . $next . "\n" . $hit . ":\n";
-            $ro = $this->readonlyDeclClass($cd->name, $p);
-            if ($ro !== '') {
-                $out .= $this->emitThrowError('Cannot indirectly modify readonly property ' . $ro . '::$' . $p);
-                $out .= '  br label %' . $copy . "\n";
-            } elseif (($cd->propHooks[$p] ?? []) !== []) {
-                $out .= $this->emitThrowError('Indirect modification of ' . $cd->name . '::$' . $p . ' is not allowed');
-                $out .= '  br label %' . $copy . "\n";
-            } elseif ($pt->kind === Type::KIND_CELL) {
+            if ($pt->kind === Type::KIND_CELL && ($cd->propHooks[$p] ?? []) === [] && $this->readonlyDeclClass($cd->name, $p) === '') {
                 $out .= $this->byRefAddrOf(new PropertyAccess_($n->object, $p, $pt));
                 $out .= '  store i64 ' . $this->lastValue . ', ptr ' . $res . "\n";
                 $out .= '  br label %' . $end . "\n";
@@ -1823,7 +1835,7 @@ trait EmitLlvmLocals
         $val = $this->lastValue;
         $out .= $this->ownRefSeed($n, $val);
         $out .= '  store i64 ' . $val . ', ptr ' . $scratch . "\n";
-        $out .= '  store i64 1, ptr ' . $on . "\n";
+        $out .= '  store i64 2, ptr ' . $on . "\n";
         $sa = $this->ssa->allocReg();
         $out .= '  ' . $sa . ' = ptrtoint ptr ' . $scratch . " to i64\n";
         $out .= '  store i64 ' . $sa . ', ptr ' . $res . "\n";
@@ -1831,6 +1843,8 @@ trait EmitLlvmLocals
         $this->dynBack[] = $n;
         $this->dynBackSlots[] = $scratch;
         $this->dynBackFlags[] = $on;
+        $this->dynBackConv[] = $cv;
+        $this->dynBackTmps[] = '';
         $r = $this->ssa->allocReg();
         $out .= '  ' . $r . ' = load i64, ptr ' . $res . "\n";
         $this->lastValue = $r;
@@ -1838,35 +1852,97 @@ trait EmitLlvmLocals
         return $out;
     }
 
-    /** The stores owed for `$o->$name` copies {@see emitDynPropByRefAddr} handed to the call just emitted. */
-    private function drainDynBack(int $mark): string
+    /**
+     * `$ir` (the call of `$n`) followed by what its `$o->$name` arguments owe ({@see emitDynPropByRefAddr}), on the
+     * return edge and on the throw edge: php keeps the callee's write when it throws.
+     */
+    private function wrapDynBack(string $ir, int $mark, Node $n): string
     {
-        $out = '';
         $keep = $this->lastValue;
         $keepT = $this->lastValueType;
-        while (\count($this->dynBack) > $mark) {
-            $n = \array_pop($this->dynBack);
-            $scratch = (string)\array_pop($this->dynBackSlots);
-            $on = (string)\array_pop($this->dynBackFlags);
-            $name = '__dynback' . (string)\count($this->dynBack) . \str_replace('%', '_', $scratch);
-            $this->locals->slots[$name] = $scratch;
-            $f = $this->ssa->allocReg();
-            $c = $this->ssa->allocReg();
-            $do = $this->ssa->allocLabel('dynback.do');
-            $done = $this->ssa->allocLabel('dynback.done');
-            $out .= '  ' . $f . ' = load i64, ptr ' . $on . "\n";
-            $out .= '  ' . $c . ' = icmp ne i64 ' . $f . ", 0\n";
-            $out .= '  br i1 ' . $c . ', label %' . $do . ', label %' . $done . "\n" . $do . ":\n";
-            $out .= $this->emitNode(new StoreDynProp_($n->object, $n->name, new \Compile\Mir\LoadLocal($name, Type::cell()), Type::cell()));
-            $v = $this->ssa->allocReg();
-            $out .= '  ' . $v . ' = load i64, ptr ' . $scratch . "\n";
-            $out .= $this->rcReleaseReg($v, 'cell');
-            $out .= '  br label %' . $done . "\n" . $done . ":\n";
+        $init = '';
+        for ($i = $mark; $i < \count($this->dynBack); $i = $i + 1) {
+            $init .= '  store i64 0, ptr ' . $this->dynBackFlags[$i] . "\n  store i64 0, ptr " . $this->dynBackConv[$i] . "\n";
         }
+        if ($this->nothrow === null) {
+            $out = $init . $ir . $this->dynBackIr($mark, false);
+        } else {
+            $try = $this->ssa->allocLabel('dynback.try');
+            $pad = $this->ssa->allocLabel('dynback.pad');
+            $done = $this->ssa->allocLabel('dynback.ok');
+            $region = '  br label %' . $try . "\n" . $try . ":\n" . (string)\preg_replace('/ ;!e[0-9]+/', '', $ir)
+                . '  br label %' . $done . "\n";
+            $region = $this->ehInvokeRegion($region, $pad, -1);
+            $padIr = $this->ehPad($pad);
+            $thrown = $this->ehPadObj;
+            $padIr .= $this->dynBackIr($mark, true)
+                . $this->ehMarkRaise($this->emitRethrowAt($thrown), \Compile\Mir\NothrowSummary::ownLive($n));
+            $out = $init . $region . $padIr . $done . ":\n" . $this->dynBackIr($mark, false);
+        }
+        \array_splice($this->dynBack, $mark);
+        \array_splice($this->dynBackSlots, $mark);
+        \array_splice($this->dynBackFlags, $mark);
+        \array_splice($this->dynBackConv, $mark);
+        \array_splice($this->dynBackTmps, $mark);
         $this->lastValue = $keep;
         $this->lastValueType = $keepT;
         return $out;
     }
+
+    /** The store backs and releases of the entries from `$mark`; `$threw` first takes a converted scratch back. */
+    private function dynBackIr(int $mark, bool $threw): string
+    {
+        $out = '';
+        for ($i = $mark; $i < \count($this->dynBack); $i = $i + 1) {
+            $n = $this->dynBack[$i];
+            $scratch = $this->dynBackSlots[$i];
+            $on = $this->dynBackFlags[$i];
+            $done = $this->ssa->allocLabel('dynback.done');
+            $f = $this->ssa->allocReg();
+            $out .= '  ' . $f . ' = load i64, ptr ' . $on . "\n";
+            $copyL = $this->ssa->allocLabel('dynback.copy');
+            $capL = $this->ssa->allocLabel('dynback.cap');
+            $relL = $this->ssa->allocLabel('dynback.rel');
+            $some = $this->ssa->allocReg();
+            $out .= '  ' . $some . ' = icmp ne i64 ' . $f . ", 0\n";
+            $out .= '  br i1 ' . $some . ', label %' . $capL . ', label %' . $done . "\n" . $capL . ":\n";
+            $two = $this->ssa->allocReg();
+            $out .= '  ' . $two . ' = icmp eq i64 ' . $f . ", 2\n";
+            $out .= '  br i1 ' . $two . ', label %' . $copyL . ', label %' . $relL . "\n" . $copyL . ":\n";
+            if ($threw && $this->dynBackTmps[$i] !== '') {
+                // the callee threw with the value converted into its own scratch: take it back first
+                $c = $this->ssa->allocReg();
+                $is = $this->ssa->allocReg();
+                $reL = $this->ssa->allocLabel('dynback.rebox');
+                $stL = $this->ssa->allocLabel('dynback.store');
+                $sa = $this->ssa->allocReg();
+                $out .= '  ' . $c . ' = load i64, ptr ' . $this->dynBackConv[$i] . "\n";
+                $out .= '  ' . $is . ' = icmp ne i64 ' . $c . ", 0\n";
+                $out .= '  br i1 ' . $is . ', label %' . $reL . ', label %' . $stL . "\n" . $reL . ":\n";
+                $out .= '  ' . $sa . ' = ptrtoint ptr ' . $scratch . " to i64\n";
+                $out .= $this->emitByRefCellRebox([$sa], [$this->dynBackTmps[$i]]);
+                $out .= '  br label %' . $stL . "\n" . $stL . ":\n";
+            }
+            $name = '__dynback' . \str_replace('%', '_', $scratch);
+            $this->locals->slots[$name] = $scratch;
+            $out .= $this->emitNode(new StoreDynProp_($n->object, $n->name, new \Compile\Mir\LoadLocal($name, Type::cell()), Type::cell()));
+            $v = $this->ssa->allocReg();
+            $out .= '  ' . $v . ' = load i64, ptr ' . $scratch . "\n";
+            $out .= $this->rcReleaseReg($v, 'cell');
+            $out .= '  br label %' . $relL . "\n" . $relL . ":\n";
+            foreach ([$n->object, $n->name] as $cap) {
+                $flavor = $this->discardReleaseFlavor($cap->type);
+                if ($flavor === '') { continue; }
+                $r = $this->ssa->allocReg();
+                $out .= '  ' . $r . ' = load i64, ptr ' . $this->locals->slots[$this->capName($cap)] . "\n";
+                $out .= $this->rcReleaseReg($r, $flavor);
+            }
+            $out .= '  br label %' . $done . "\n" . $done . ":\n";
+        }
+        return $out;
+    }
+
+    private function capName(\Compile\Mir\LoadLocal $l): string { return $l->name; }
 
     private function byRefAddrOfRaw(Node $a): ?string
     {

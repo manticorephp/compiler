@@ -4435,7 +4435,9 @@ trait EmitLlvmCalls
             $unset = $this->ssa->allocReg();
             $out .= '  ' . $unset . ' = icmp eq i64 ' . $this->lastValue . ", 0\n";
         }
+        $dynMark = \count($this->dynBack);
         $out .= $this->byRefAddrOf($a);
+        $dynIdx = \count($this->dynBack) > $dynMark ? \count($this->dynBack) - 1 : -1;
         if ($unset !== '') {
             $addr = $this->lastValue;
             $eb = $this->refElemBase;
@@ -4515,6 +4517,10 @@ trait EmitLlvmCalls
         $this->byRefScalarTmps[$tmp] = ($scalar || ($pt !== null && $this->isByRefPtrParam($pt))) ? $pt : null;
         $out .= '  store i64 ' . $raw . ', ptr ' . $tmp . "\n";
         $this->byRefElemBase[$tmp] = $elemBase;
+        if ($dynIdx >= 0) {
+            $this->dynBackTmps[$dynIdx] = $tmp;
+            $out .= '  store i64 1, ptr ' . $this->dynBackConv[$dynIdx] . "\n";
+        }
         $taddr = $this->ssa->allocReg();
         $out .= '  ' . $taddr . ' = ptrtoint ptr ' . $tmp . " to i64\n";
         $this->refBoxSlot = $slotAddr;

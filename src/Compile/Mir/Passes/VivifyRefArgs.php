@@ -512,6 +512,45 @@ final class VivifyRefArgs implements Pass
     }
 
     /**
+     * The statements raising php's Error before `$obj->$name` is bound by reference, for every readonly or hooked
+     * property a receiver of class `$cls` ('' = any) may hold under that name. Shared by both backends.
+     *
+     * @param array<string, \Compile\Mir\ClassDef> $classes
+     * @return \Compile\Mir\If_[]
+     */
+    public static function dynRefGuards(array $classes, string $cls, Node $obj, Node $name): array
+    {
+        $isA = static function (string $c, string $of) use ($classes): bool {
+            for ($g = 0; $g < 64 && $c !== ''; $g = $g + 1) {
+                if ($c === $of) { return true; }
+                $c = isset($classes[$c]) ? $classes[$c]->parent : '';
+            }
+            return false;
+        };
+        $out = [];
+        foreach ($classes as $k => $cd) {
+            $k = (string)$k;
+            if ($cls !== '' && !$isA($k, $cls) && !$isA($cls, $k)) { continue; }
+            foreach ($cd->propertyNames as $p) {
+                $p = (string)$p;
+                if (isset($cd->propertyMeta[$p]) && $cd->propertyMeta[$p]->declaringClass !== $k) { continue; }
+                if ($cd->propertyReadonly[$p] ?? false) { $msg = 'Cannot indirectly modify readonly property ' . $k . '::$' . $p; }
+                elseif (($cd->propHooks[$p] ?? []) !== []) { $msg = 'Indirect modification of ' . $k . '::$' . $p . ' is not allowed'; }
+                else { continue; }
+                $throw = new \Compile\Mir\Throw_(new \Compile\Mir\NewObj('Error', [
+                    new \Compile\Mir\StringConst($msg, Type::string_()),
+                    new \Compile\Mir\IntConst(0, Type::int_()),
+                    new NullConst(Type::obj('Throwable')),
+                ], Type::obj('Error')), Type::void());
+                $is = new \Compile\Mir\If_(new \Compile\Mir\Instanceof_($obj, $k), new \Compile\Mir\Block([$throw], Type::void()), null);
+                $out[] = new \Compile\Mir\If_(new \Compile\Mir\Cmp($name, new \Compile\Mir\StringConst($p, Type::string_()), '==='),
+                    new \Compile\Mir\Block([$is], Type::void()), null);
+            }
+        }
+        return $out;
+    }
+
+    /**
      * Element arguments of a dynamic call rooted at an array property: a run-time target may take them by reference
      * ({@see elemProp}). Records only; answers false.
      * @param Node[] $args

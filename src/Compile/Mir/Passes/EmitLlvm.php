@@ -3257,8 +3257,13 @@ final class EmitLlvm implements EmitVisitor
     private array $dynBack = [];
     /** @var string[] their scratch slots */
     private array $dynBackSlots = [];
-    /** @var string[] their "store back" flag slots */
+    /** @var string[] state slots: 0 nothing, 1 receiver / name captured, 2 and a copy to store back */
     private array $dynBackFlags = [];
+    /** @var string[] "the copy was converted for the callee" slots */
+    private array $dynBackConv = [];
+    /** @var string[] the converted scratch ('' = none) */
+    private array $dynBackTmps = [];
+    private int $dynCallDepth = 0;
     /** @var string[] */
     private array $preEvalRegs = [];
     /** @var string[] */
@@ -3296,6 +3301,10 @@ final class EmitLlvm implements EmitVisitor
             }
         }
         $dynMark = \count($this->dynBack);
+        $k = $n->kind;
+        $dynCall = $k === Node::KIND_CALL || $k === Node::KIND_METHOD_CALL || $k === Node::KIND_STATIC_CALL
+            || $k === Node::KIND_NEW_OBJ || $k === Node::KIND_INVOKE;
+        if ($dynCall) { $this->dynCallDepth = $this->dynCallDepth + 1; }
         if ($this->ehOn) {
             $out = $this->emitNodeEh($n);
         } elseif ($this->irCensus) {
@@ -3304,12 +3313,9 @@ final class EmitLlvm implements EmitVisitor
             $out = $n->accept($this);
             if ($this->cellGuard) { $this->markCellCalleeResult($n); }
         }
-        if (\count($this->dynBack) > $dynMark) {
-            $k = $n->kind;
-            if ($k === Node::KIND_CALL || $k === Node::KIND_METHOD_CALL || $k === Node::KIND_STATIC_CALL
-                || $k === Node::KIND_NEW_OBJ || $k === Node::KIND_INVOKE) {
-                $out .= $this->drainDynBack($dynMark);
-            }
+        if ($dynCall) {
+            $this->dynCallDepth = $this->dynCallDepth - 1;
+            if (\count($this->dynBack) > $dynMark) { $out = $this->wrapDynBack($out, $dynMark, $n); }
         }
         foreach ($this->consumedOperands($n) as $op) {
             if ($op instanceof StoreLocal && \str_starts_with($op->name, '__fb_')) {
@@ -5132,11 +5138,10 @@ final class EmitLlvm implements EmitVisitor
             // An element a callee keeps a reference to is handed over as its box, whatever the base's static type.
             return $a->refStored && $this->elemRefBoxable($a);
         }
-        // `$o->$name`: {@see EmitLlvmLocals::emitDynPropByRefAddr}.
+        // `$o->$name` as a call argument ({@see EmitLlvmLocals::emitDynPropByRefAddr}); `=&`, `[&…]` and a
+        // by-ref return have no call to store back after, and keep their by-value handling.
         if ($a->kind === Node::KIND_DYN_PROP) {
-            // the receiver and the name are read again by the store back
-            return $a->object->kind === Node::KIND_LOAD_LOCAL && !$this->isRebindableThis($a->object)
-                && ($a->name->kind === Node::KIND_LOAD_LOCAL || $a->name->kind === Node::KIND_STRING_CONST);
+            return $this->dynCallDepth > 0;
         }
         // A static property is an external-linkage global, and
         // {@see EmitLlvmLocals::byRefAddrOf} hands its address over. Not listed
