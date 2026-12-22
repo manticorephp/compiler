@@ -269,7 +269,7 @@ final class Reachability
         $out = [];
         $cur = $fnSymbol;
         while (\count($out) < $max && isset($this->staticParent[$cur])) {
-            $out[] = $cur;
+            $out[] = $this->closureDisplay[$cur] ?? $cur;
             $cur = $this->staticParent[$cur];
             if ($cur === '') { break; }
         }
@@ -299,6 +299,9 @@ final class Reachability
         return isset($this->maybeUsedClasses[$lc]);
     }
 
+    /** @var array<string, string> closure symbol => shown name */
+    public array $closureDisplay = [];
+
     /** `reach:` lines for every reached user function, then `class:` lines for every used user class. */
     public function dump(bool $why = false): string
     {
@@ -306,7 +309,7 @@ final class Reachability
         foreach ($this->parent as $sym => $_) {
             if (isset($this->hiddenFns[$sym])) { continue; }
             if ($this->isSynthesized($sym)) { continue; }
-            $fns[] = (isset($this->staticParent[$sym]) ? 'reach: ' : 'reach?: ') . $sym;
+            $fns[] = (isset($this->staticParent[$sym]) ? 'reach: ' : 'reach?: ') . ($this->closureDisplay[$sym] ?? $sym);
         }
         \sort($fns);
         $cls = [];

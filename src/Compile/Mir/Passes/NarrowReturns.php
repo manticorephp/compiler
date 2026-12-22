@@ -115,6 +115,11 @@ final class NarrowReturns implements Pass
         // retype a property, and stopping early leaves it narrower than its stores.
         $closeOnFull = !$this->concreteOnly;
         $lastRunMoved = false;
+        /** @var array<string, bool> $lastMovedNames */
+        $lastMovedNames = [];
+        // A light round that still moved something disagrees with the full run (it re-infers with stale tables): the
+        // full run undoes it and reports that as a move, so the shortcut would never end. Tried once, then full runs.
+        $shortcutOff = false;
         $max = \count($module->functions) + 2;
         /** @var array<string, bool> $narrowedNames */
         $narrowedNames = [];
@@ -140,6 +145,9 @@ final class NarrowReturns implements Pass
             \Compile\Stats::step('  narrow round ' . (string)$iters
                 . ' (narrowed ' . (string)$narrowed . ')', $roundT, -1, -1);
             \Compile\Stats::bump('narrow.rounds', 1);
+            if (\Compile\Stats::reporting() && $narrowed > 0 && \getenv('MANTICORE_NARROW_MOVED') === '1') {
+                \Compile\Stats::line('  narrowed: ' . \implode(' ', \array_slice(\array_keys($narrowedNames), 0, 12)));
+            }
             if (\Compile\Stats::$on && $narrowed > 0 && $iters > 1 && !$lastLight) {
                 // The round after a FULL inference narrowed something the light rounds never reached.
                 \Compile\Stats::line('  narrow: after a full inference ' . (string)$narrowed . ' more: '
@@ -158,6 +166,18 @@ final class NarrowReturns implements Pass
                     // can have changed facts after its walk. The last full run has to
                     // have moved nothing.
                     $mustInfer = $this->needsFullInfer && (!$this->moduleTyped || $lastRunMoved);
+                    if ($mustInfer && $lastRunMoved && $this->moduleTyped && $light !== null && !$shortcutOff
+                        && \getenv('MANTICORE_NARROW_NOSHORTCUT') !== '1') {
+                        // The last full run moved facts after its walk read them. Its neighbours re-infer from the
+                        // moved set alone; only a move there needs another full run to close the fixpoint.
+                        $stage = '  narrow light moved round ' . (string)$iters;
+                        $inferT = \Compile\Stats::begin($stage);
+                        $left = $light->reinferAfterMoved($module, $lastMovedNames);
+                        \Compile\Stats::step($stage . ' (moved ' . (string)$left . ')', $inferT, -1, -1);
+                        if ($left === 0) { break; }
+                        $shortcutOff = true;
+                        $lastMovedNames = [];
+                    }
                     if (!$mustInfer) {
                         if (!$this->targetedInfer || $this->analysis === null || $sawFull) { break; }
                         $closing = true;
@@ -214,7 +234,13 @@ final class NarrowReturns implements Pass
                 foreach ($module->functions as $pf) { $probeDumps[$pf->name] = $infer->typeDump($pf); }
             }
             $infer->run($module);
-            $lastRunMoved = $this->needsFullInfer && $infer->fingerprintAll($module) !== $typesBefore;
+            $lastMovedNames = [];
+            if ($this->needsFullInfer) {
+                foreach ($infer->fingerprintAll($module) as $mn => $mfp) {
+                    if (($typesBefore[$mn] ?? 0) !== $mfp) { $lastMovedNames[$mn] = true; }
+                }
+            }
+            $lastRunMoved = $lastMovedNames !== [];
             if ($probeMoved) {
                 $typesAfter = $infer->fingerprintAll($module);
                 $pm = 0;

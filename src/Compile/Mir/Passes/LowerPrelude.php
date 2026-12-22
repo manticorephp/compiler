@@ -403,7 +403,7 @@ trait LowerPrelude
                 $soft .= "    case " . (string)$this->classTable[$cname]->classId . ": return " . $helper . "(\$v);\n";
                 continue;
             }
-            $helper = '__mir_obj_to_str_arm_' . (string)$arm;
+            $helper = '__mir_obj_to_str_arm_' . \substr(\sha1($owner), 0, 12);
             $helperByOwner[$owner] = $helper;
             $body .= "function " . $helper . "(mixed \$v): string {\n"
                 . "  if (\$v instanceof \\" . $owner . ") { return \$v->__toString(); }\n"
@@ -490,7 +490,7 @@ trait LowerPrelude
             if (!$needsArm) { continue; }
             $props = $this->visibleProps($cd);
             $pc = (string)\count($props);
-            $helper = '__mir_dump_object_arm_' . (string)$arm;
+            $helper = '__mir_dump_object_arm_' . \substr(\sha1($cname), 0, 12);
             $body .= "function " . $helper . "(mixed \$v, int \$indent, string \$pad): void {\n"
                 . "  if (\$v instanceof \\" . $cname . ") {\n";
             // __debugInfo REPLACES the walk — both the declared slots and the
@@ -1054,7 +1054,7 @@ trait LowerPrelude
         /** @var array<int, string> $leaves index => its call */
         $leaves = [];
         foreach ($this->walkableClassesDerivedFirst() as $cname) {
-            $id = (string)$this->classTable[$cname]->classId;
+            $id = \substr(\sha1($cname), 0, 12);
             $class = $this->dqBody($cname);
             $guard = $this->classTable[$cname]->isAbstract
                 ? 'if ($rejectAbstract) { throw new \Error("Cannot instantiate abstract class ' . $class . '"); } '
@@ -1398,7 +1398,7 @@ trait LowerPrelude
             if (!$this->declaresMethod($cname, '__unserialize')) { continue; }
             $cd = $this->classTable[$cname];
             $magic .= "    case " . (string)$cd->classId . ": return true;\n";
-            $callHelper = '__mc_unser_magic_arm_' . (string)$magicArm;
+            $callHelper = '__mc_unser_magic_arm_' . \substr(\sha1($cname), 0, 12);
             $call .= "    case " . (string)$cd->classId . ": if (\$o instanceof \\" . $cname . ") { " . $callHelper . "(\$o, \$props); } return;\n";
             $callBody .= "function " . $callHelper . "(\\" . $cname . " \$o, array \$props): void {\n"
                 . "  \$o->__unserialize(\$props);\n"
