@@ -42,3 +42,17 @@ $before = memory_get_usage();
 for ($i = 0; $i < 100000; $i++) { refused($two, $known, $i); }
 echo memory_get_usage() - $before < 4000000 ? "flat\n" : "grows " . (memory_get_usage() - $before) . "\n";
 echo "done\n";
+// a ternary the front end makes itself (`$cls::$p` on a run-time class) is a variable; a source one is a value
+class B { public static $p = 'ok'; }
+class B2 { public static $p = 'two'; }
+function dynStatic(mixed $f, string $cls): void { $f($cls::$p); }
+dynStatic(function (&$v) { echo $v, "\n"; }, 'B');
+function cond(mixed $f, bool $c): void
+{
+    try { $f($c && !$c); echo "no error\n"; } catch (Error $e) { echo msg($e), "\n"; }
+}
+cond(function (&$v) {}, true);
+// a `$cls::m()` chain is a call result
+class B3 { public static function sm(): string { return 'called'; } }
+function dynCall(mixed $f, string $cls): void { $f($cls::sm()); }
+dynCall(function (&$v) { echo $v, "\n"; }, 'B3');

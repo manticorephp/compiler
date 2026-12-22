@@ -34,3 +34,12 @@ var_dump($a[0]);
 $m = mx();
 $imp($m);
 var_dump($m);
+// a null default takes null, every other wrong type is still refused
+function ms(): mixed { return 'abc'; }
+$imp2 = function (int &$p = null) {};
+$m = ms();
+try { $imp2($m); echo "no error\n"; } catch (TypeError $e) { echo "TypeError\n"; }
+var_dump($m);
+$s = [ms()];
+try { $imp2($s[0]); echo "no error\n"; } catch (TypeError $e) { echo "TypeError\n"; }
+var_dump($s[0]);

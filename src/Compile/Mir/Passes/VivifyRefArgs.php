@@ -91,7 +91,7 @@ final class VivifyRefArgs implements Pass
             || $k === Node::KIND_BITNOT || $k === Node::KIND_CONCAT || $k === Node::KIND_CMP || $k === Node::KIND_CAST
             || $k === Node::KIND_NEW_OBJ || $k === Node::KIND_NEW_DYN_OBJ || $k === Node::KIND_CLOSURE
             || $k === Node::KIND_STORE_LOCAL || $k === Node::KIND_STORE_ELEMENT || $k === Node::KIND_STORE_PROPERTY
-            || $k === Node::KIND_STORE_STATIC_PROP || $k === Node::KIND_INCDEC || $k === Node::KIND_TERNARY
+            || $k === Node::KIND_STORE_STATIC_PROP || $k === Node::KIND_INCDEC || ($a instanceof \Compile\Mir\Ternary && $a->source)
             || $k === Node::KIND_NULLCOALESCE || $k === Node::KIND_CLONE;
     }
 

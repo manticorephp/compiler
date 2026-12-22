@@ -149,7 +149,9 @@ final class NodeClone
 
         if ($k === Node::KIND_TERNARY) {
             $x = self::asTernary($n);
-            return new Ternary(self::node($x->cond), $x->then === null ? null : self::node($x->then), self::node($x->else_), $n->type);
+            $c = new Ternary(self::node($x->cond), $x->then === null ? null : self::node($x->then), self::node($x->else_), $n->type);
+            $c->source = $x->source;
+            return $c;
         }
         if ($k === Node::KIND_STATIC_LOCAL_DECL) {
             $x = self::asStaticLocalDecl($n);

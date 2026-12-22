@@ -1973,7 +1973,8 @@ trait LowerClosures
         return $root instanceof LoadLocal || $root instanceof \Compile\Mir\PropertyAccess_ || $root instanceof \Compile\Mir\StaticProp_;
     }
 
-    /** May the call `$a` hand back a reference (`function &f()`)? By name for a method, any closure for an invoke. */
+    /** May the call `$a` hand back a reference (`function &f()`)? By name for a method; an invoke's target is unknown,
+     *  so any user by-ref-returning function counts. */
     private function mayReturnRef(Node $a): bool
     {
         if ($a instanceof Call) {
@@ -1984,7 +1985,7 @@ trait LowerClosures
             return false;
         }
         foreach ($this->callees as $name => $fd) {
-            if ($fd->returnsByRef && ($want === '' ? \str_starts_with((string)$name, '__closure_') : \str_ends_with(\strtolower((string)$name), $want))) {
+            if ($fd->returnsByRef && !$fd->isPrelude && ($want === '' || \str_ends_with(\strtolower((string)$name), $want))) {
                 return true;
             }
         }

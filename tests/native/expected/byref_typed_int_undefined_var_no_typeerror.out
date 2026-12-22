@@ -13,3 +13,7 @@ TypeError
 NULL
 int(7)
 int(7)
+TypeError
+string(3) "abc"
+TypeError
+string(3) "abc"

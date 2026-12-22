@@ -25,3 +25,6 @@ val ret byval v
 {closure}(): Argument #1 ($x) could not be passed by reference
 flat
 done
+ok
+{closure}(): Argument #1 ($v) could not be passed by reference
+called

@@ -1348,6 +1348,10 @@ final class Ternary extends Node
         parent::__construct(Node::KIND_TERNARY, $type);
     }
 
+    /** Spelled so in the source (`?:`, `&&`, `||`, `??`), not a desugaring's own branch: php sends its result by
+     *  value. Declared LAST. */
+    public bool $source = false;
+
     public function accept(EmitVisitor $v): string
     {
         return $v->visitTernary($this);

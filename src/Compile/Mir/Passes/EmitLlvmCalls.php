@@ -3401,9 +3401,10 @@ trait EmitLlvmCalls
                 if ($this->isByRefAddressable($a) && $this->byRefNeedsCellUnbox($a, $calleeParams, $rpi)) {
                     // a user closure's scalar parameter refuses php's null, as a function's does
                     // (an implicitly nullable `int &$p = null` takes it)
-                    $errCtx = $this->frame->isPrelude || ($this->sigs->paramDefaults[$fn][$rpi] ?? null) instanceof \Compile\Mir\NullConst ? '' : '{closure}(): Argument #' . (string)($pi + 1)
+                    $errCtx = $this->frame->isPrelude ? '' : '{closure}(): Argument #' . (string)($pi + 1)
                         . ' ($' . (string)($this->sigs->paramNames[$fn][$rpi] ?? '') . ') ';
-                    $out .= $this->emitByRefCellUnboxArg($a, $calleeParams[$rpi] ?? null, $errCtx);
+                    $out .= $this->emitByRefCellUnboxArg($a, $calleeParams[$rpi] ?? null, $errCtx,
+                        ($this->sigs->paramDefaults[$fn][$rpi] ?? null) instanceof \Compile\Mir\NullConst);
                     $invReboxSlots[] = $this->refBoxSlot;
                     $invReboxTmps[] = $this->refBoxTmp;
                 } elseif ($this->isByRefAddressable($a) && $this->byRefNeedsCellBox($a, $calleeParams, $rpi)) {
@@ -3430,6 +3431,16 @@ trait EmitLlvmCalls
                     // callee's write lands somewhere (PHP discards it).
                     $out .= $this->emitRefValueSlot($a, $calleeParams[$capCnt + $pi] ?? null, -1, $pi);
                     $padDrops .= $this->lastRefSlotDrop;
+                    $af = $this->freshRcArgFlavor($a) ?: ($this->isFreshStringTemp($a) ? 'str' : '');
+                    if ($af !== '' && $this->lastRefSlotDrop === '') {
+                        // a later argument php refuses throws before the call: the temporary in this slot goes then
+                        $slot = $this->lastValue;
+                        $sp = $this->ssa->allocReg();
+                        $word = $this->ssa->allocReg();
+                        $out .= '  ' . $sp . ' = inttoptr i64 ' . $slot . " to ptr\n  " . $word . ' = load i64, ptr ' . $sp . "\n";
+                        $heldArgs[] = [$word, $af];
+                        $this->lastValue = $slot;
+                    }
                 }
                 $out .= $this->coerceToI64();
                 $argList .= ', i64 ' . $this->lastValue;
@@ -4453,14 +4464,14 @@ trait EmitLlvmCalls
      * Leaves the scratch address in `lastValue` and the caller-slot / scratch
      * pair in {@see $refBoxSlot} / {@see $refBoxTmp} for the post-call rebox.
      */
-    private function emitByRefCellUnboxArg(Node $a, ?Type $pt = null, string $errCtx = ''): string
+    private function emitByRefCellUnboxArg(Node $a, ?Type $pt = null, string $errCtx = '', bool $nullOk = false): string
     {
         $out = '';
         // A user function's non-nullable scalar parameter refuses php's null, and a key the
         // address-taking below would VIVIFY is one: the test runs first, on a pure element read,
         // and raises once the key exists, as php does.
         $unset = '';
-        if ($errCtx !== '' && $pt !== null && ($this->isByRefScalarParam($pt) || $pt->kind === Type::KIND_STRING)
+        if ($errCtx !== '' && !$nullOk && $pt !== null && ($this->isByRefScalarParam($pt) || $pt->kind === Type::KIND_STRING)
             && $this->isPureElementRead($a)) {
             $out .= $this->emitNode(new \Compile\Mir\Isset_([$a], Type::bool_()));
             $unset = $this->ssa->allocReg();
@@ -4491,6 +4502,17 @@ trait EmitLlvmCalls
             $dv = $this->ssa->allocReg();
             $out .= '  ' . $dv . ' = call i64 @__mir_elem_decode(ptr ' . $this->lastValue . ', i64 ' . $cv . ")\n";
             $cv = $dv;
+        }
+        if ($nullOk && $pt !== null && $pt->kind === Type::KIND_INT) {
+            // the parameter takes a null (`int &$p = null`): as int 0 for the guard, every other type still refused
+            $this->rt->needsTagged = true;
+            $isNull = $this->ssa->allocReg();
+            $out .= '  ' . $isNull . ' = icmp eq i64 ' . $cv . ', ' . (string)\Compile\MemoryAbi::CELL_NULL . "\n";
+            $zero = $this->ssa->allocReg();
+            $out .= '  ' . $zero . " = call i64 @__manticore_box_int(i64 0)\n";
+            $nz = $this->ssa->allocReg();
+            $out .= '  ' . $nz . ' = select i1 ' . $isNull . ', i64 ' . $zero . ', i64 ' . $cv . "\n";
+            $cv = $nz;
         }
         $decelled = false;
         $scalar = $pt !== null && $this->isByRefScalarParam($pt);

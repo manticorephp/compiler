@@ -42,3 +42,9 @@ $before = memory_get_usage();
 for ($i = 0; $i < 100000; $i++) { refused($two, $known, $i); }
 echo memory_get_usage() - $before < 4000000 ? "flat\n" : "grows " . (memory_get_usage() - $before) . "\n";
 echo "done\n";
+// a source ternary is a value
+function cond(mixed $f, bool $c): void
+{
+    try { $f($c && !$c); echo "no error\n"; } catch (Error $e) { echo msg($e), "\n"; }
+}
+cond(function (&$v) {}, true);
