@@ -2706,13 +2706,13 @@ trait EmitLlvmObjects
         return $out . '  call void @__mir_cell_drop(i64 ' . $cellVal . ")\n";
     }
 
-    private function emitCellSlotStoreDropping(string $obj, ClassDef $cd, string $prop, string $cellVal, bool $dropRaw, bool $dropBoxed, bool $owned): string
+    private function emitCellSlotStoreDropping(string $obj, ClassDef $cd, string $prop, string $cellVal, bool $dropRaw, bool $dropBoxed, bool $owned, bool $runHook = true): string
     {
         // A user-level store ($dropBoxed) into a property with a set hook runs the
         // hook, as the class-typed path does; the caller's retain of the value
         // goes back, since the hook borrows its argument.
         // unserialize restores the slot itself, as php does: no hook there.
-        $setHook = $dropBoxed && !\str_starts_with($this->frame->name, '__mc_unser_set')
+        $setHook = $dropBoxed && $runHook && !\str_starts_with($this->frame->name, '__mc_unser_set')
             ? ($cd->propHooks[$prop]['set'] ?? '') : '';
         if ($setHook !== '') {
             return $this->emitCellHookSet($obj, $cd, $prop, $setHook, $cellVal);
@@ -5104,8 +5104,9 @@ trait EmitLlvmObjects
      * everything that depends only on the class and the name: each holder's slot
      * store, the `__set` arms, and the bag default.
      */
-    private function cellPropertyWriteHelper(string $prop, string $within = '', bool $dropOld = false, bool $dropBoxed = false, bool $hooks = false): string
+    private function cellPropertyWriteHelper(string $prop, string $within = '', bool $dropOld = false, bool $dropBoxed = false, bool $hooks = false, bool $ownsCell = false): string
     {
+        // $ownsCell: a by-ref write-back handing a count over: a cell slot drops its old value, no hook or guard runs
         // a user-level store ($dropBoxed, or $hooks for one that keeps the old slot value) runs a set hook;
         // unserialize restores the slot itself, as php does, without the hook
         $unser = \str_starts_with($this->frame->name, '__mc_unser_set');
@@ -5114,7 +5115,7 @@ trait EmitLlvmObjects
         $roGuard = $hooks && !\str_ends_with($this->frame->name, '__clone') && !\str_starts_with($this->frame->name, '__mc_unser_set');
         $key = '__mc_prop_write_' . $this->mangle($prop) . ($roGuard ? '__ro' : '')
              . ($within === '' ? '' : '__in_' . $this->mangle($within))
-             . ($dropOld ? '__drop' : '') . ($dropBoxed ? 'b' : '') . ($hooks ? 'h' : '') . ($unser ? 'u' : '');
+             . ($dropOld ? '__drop' : '') . ($dropBoxed ? 'b' : '') . ($hooks ? 'h' : '') . ($unser ? 'u' : '') . ($ownsCell ? 'o' : '');
         $sym = '@' . $this->mirHelperSym('manticore_' . $key);
         if (isset($this->propertyReadHelpers[$key])) { return $sym; }
 
@@ -5169,7 +5170,7 @@ trait EmitLlvmObjects
             // element array is cellified into a fresh copy, so the seed never
             // aliased the slot) must give the slot's OLD buffer back: the raw
             // overwrite below would strand it, and every element it holds.
-            $bodies .= $this->emitCellSlotStoreDropping($obj, $cd, $prop, $cellVal, $dropOld, $dropBoxed, $hooks);
+            $bodies .= $this->emitCellSlotStoreDropping($obj, $cd, $prop, $cellVal, $dropOld, $dropBoxed || $ownsCell, $hooks || $ownsCell, !$ownsCell);
             $bodies .= '  br label %' . $end . "\n";
         }
         $magicLbl = '';

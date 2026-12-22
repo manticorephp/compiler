@@ -1,5 +1,5 @@
 <?php
-// A by-reference write-back into a property of an erased receiver never releases the old value.
+// A by-reference write-back into a property of an erased receiver releases the old value.
 class P { public $s; public $o; public $m; public $a; }
 class V { public array $d; function __construct() { $this->d = [str_repeat("o", 64)]; } }
 function reps(string &$s): void { $s = str_repeat("x", 64); }

@@ -386,6 +386,10 @@ trait LowerRefs
     private const PROP_SEL = "\0propsel";
     /** @var array<int, Type[]> */
     private array $postSel = [];
+    /** {@see postPush} marker: a property copy to store back ({@see copyBox}) */
+    private const DYN_BACK = "\0dynb";
+    /** @var array<int, array{string, Node}> entry → [value local, store] */
+    private array $postStore = [];
     /** {@see postPush} marker + local name: a typed local passed through a temp box ({@see refArg}) */
     private const BOX_BACK = "\0boxb:";
     public const TREF_ASSIGN = '__nat_tref_assign';
@@ -1330,59 +1334,101 @@ trait LowerRefs
         return false;
     }
 
-    /** Some class holds `$prop` in a cell slot and none in a slot of value class `$k`. */
-    private function cellOnlySlot(string $prop, string $k): bool
+    /** 0: no class holds `$prop` in a cell slot; 1: a cell slot and none of value class `$k`; 2: both. */
+    private function cellSlots(string $prop, string $k): int
     {
         $cell = false;
+        $own = false;
         foreach ($this->ct->classes as $cls => $cd) {
             if ($cd->propertyOffset($prop) < 0) {
                 continue;
             }
             $sk = self::kind($this->slotType((string)$cls, $prop));
-            if ($sk === $k) {
-                return false;
-            }
+            $own = $own || $sk === $k;
             $cell = $cell || $sk === 'c';
         }
-        return $cell;
+        return !$cell ? 0 : ($own ? 2 : 1);
     }
 
     /**
-     * `$o->$name` passed by reference: by name over the class's cell properties, each arm the static property's slot
-     * (its box when the callee keeps it), else a bag element promoted to a box. Any other name raises.
+     * A fresh box holding a copy of property read `$read` (the box's value word is the slot the callee writes); its
+     * pointer goes to frame slot `$fs`, and after the call `$store` (its value the local `$tv`) takes it back
+     * ({@see DYN_BACK}), so the property's own type and write rules apply.
+     */
+    private function copyBox(Node $read, int $fs): int
+    {
+        [$c, $raw] = $this->boxNode($read);
+        $this->cellCoOwn($read, $c, $raw);
+        $box = $this->call(RefRuntime::NEW, [$c], 'i');
+        $this->emit(new LirOp('st', -1, [$box, $fs], 0));
+        return $box;
+    }
+
+    /** A frame slot for {@see copyBox}, zeroed (no copy made), with its store back owed. */
+    private function pushCopyBack(string $tv, Node $store): int
+    {
+        $slot = $this->slotTop++;
+        $this->f->frameSlots = \max($this->f->frameSlots, $this->slotTop);
+        $this->emit(new LirOp('st', -1, [$this->kInt(0), $this->fslot($slot)], 0));
+        $this->postPush(self::DYN_BACK, $slot, false);
+        $this->postStore[\count($this->postName) - 1] = [$tv, $store];
+        return $slot;
+    }
+
+    /**
+     * `$o->$name` passed by reference. A writable cell property of the class answers its slot (its box when the
+     * callee keeps it), a bag name its element promoted to a box; readonly / hooked names raise, as php. Any other
+     * name (typed, undeclared, erased receiver) goes through {@see copyBox}.
      */
     private function dynPropRefAddr(\Compile\Mir\DynProp_ $n, string $cls, bool $keeps): int
     {
         $mark = \count($this->tmpV);
+        $tv = '__bv' . (string)$this->biTmp++;
+        $this->localKind[$tv] = 'c';
+        $value = new LoadLocal($tv, Type::cell());
+        $slot = $this->pushCopyBack($tv, new \Compile\Mir\StoreDynProp_($n->object, $n->name, $value, Type::cell()));
         [$nm, $fresh] = $this->dynName($n->name);
         $d = $this->cellJoinVreg('i');
         $join = $this->f->newBlock();
-        $cd = $this->ct->classes[$cls];
-        foreach ($cd->propertyNames as $prop) {
+        $copy = $this->f->newBlock();
+        $cd = $cls === '' ? null : $this->ct->classes[$cls];
+        foreach ($cd === null ? [] : $cd->propertyNames as $prop) {
             $meta = $cd->propertyMeta[$prop] ?? null;
-            if (self::kind($this->slotType($cls, $prop)) !== 'c' || ($cd->propertyReadonly[$prop] ?? false) || ($cd->propHooks[$prop] ?? []) !== []
-                || ($meta !== null && !$this->visibleFrom($meta->visibility, $meta->declaringClass))) {
-                continue;
-            }
+            $ro = (bool)($cd->propertyReadonly[$prop] ?? false);
+            $hooked = ($cd->propHooks[$prop] ?? []) !== [];
             $hit = $this->f->newBlock();
             $next = $this->f->newBlock();
             $this->strIsLitBytes($nm, $cd->propDisplayName($prop), $hit, $next);
             $this->start($hit);
-            $pa = new \Compile\Mir\PropertyAccess_($n->object, $prop, Type::cell());
-            $this->emit(new LirOp('mov', $d, [$keeps ? $this->propBox($pa, $n) : $this->propSlotAddr($pa, $n)]));
-            $this->br($join);
+            if ($ro) {
+                $this->raiseText('Cannot indirectly modify readonly property ' . $cls . '::$' . $prop);
+                $this->br($copy);
+            } elseif ($hooked) {
+                $this->raiseText('Indirect modification of ' . $cls . '::$' . $prop . ' is not allowed');
+                $this->br($copy);
+            } elseif (self::kind($this->slotType($cls, $prop)) !== 'c'
+                || ($meta !== null && !$this->visibleFrom($meta->visibility, $meta->declaringClass))) {
+                // (a name not visible here raises in the copy's read)
+                $this->br($copy);
+            } else {
+                $pa = new \Compile\Mir\PropertyAccess_($n->object, $prop, Type::cell());
+                $this->emit(new LirOp('mov', $d, [$keeps ? $this->propBox($pa, $n) : $this->propSlotAddr($pa, $n)]));
+                $this->br($join);
+            }
             $this->start($next);
         }
-        if ($cd->hasBag) {
+        if ($cd !== null && $cd->hasBag) {
             $this->late[self::BAGSLOT] = true;
             $s = $this->call(self::BAGSLOT, [$this->expr($n->object)], 'i');
             $box = $this->call(RefRuntime::BOX . '_s', [$s, $nm], 'i');
             $this->stamp($this->ldw($s, 0), MemoryAbi::ARRAY_ELEM_HINT_CELL);
             $this->emit(new LirOp('mov', $d, [$box]));
+            $this->br($join);
         } else {
-            $this->raiseParts('Error', [[$this->lit('Cannot pass property ' . $cls . '::$'), 's'], [$nm, 's'], [$this->lit(' by reference'), 's']]);
-            $this->emit(new LirOp('mov', $d, [$this->kInt(0)]));
+            $this->br($copy);
         }
+        $this->start($copy);
+        $this->emit(new LirOp('mov', $d, [$this->copyBox(new \Compile\Mir\DynProp_($n->object, $n->name, Type::cell()), $this->fslot($slot))]));
         $this->br($join);
         $this->start($join);
         $this->truncTmp($mark);
@@ -1983,8 +2029,10 @@ trait LowerRefs
             $root = new LoadLocal($tmp, $p->type);
         }
         if ($root instanceof \Compile\Mir\DynProp_ && $levels === [] && $root->object instanceof LoadLocal
-            && self::kind($root->object->type) === 'o' && $this->ct->has($dc = $this->objClass($root->object))) {
-            $addr = $this->dynPropRefAddr($root, $dc, $ctx !== null && RefPlan::keeps($ctx, $p));
+            && (($dk = self::kind($root->object->type)) === 'o' || $dk === 'c')
+            && ($root->name instanceof LoadLocal || $root->name instanceof \Compile\Mir\StringConst)) {
+            $dc = $dk === 'o' ? $this->objClass($root->object) : '';
+            $addr = $this->dynPropRefAddr($root, $this->ct->has($dc) ? $dc : '', $ctx !== null && RefPlan::keeps($ctx, $p));
             return $pk === 'c' || $pk === '' ? $addr : $this->refConvert($addr, $p, $ctx, $pi, $line);
         }
         if ($root instanceof \Compile\Mir\PropertyAccess_ && $levels === []) {
@@ -1995,7 +2043,16 @@ trait LowerRefs
                 }
                 return $this->propBox($root, $a);
             }
-            if ($pk !== 'c' && $pk !== '' && self::kind($root->object->type) === 'c' && $this->cellOnlySlot($root->property, $pk)) {
+            $cs = $pk !== 'c' && $pk !== '' && $root->object instanceof LoadLocal && self::kind($root->object->type) === 'c' ? $this->cellSlots($root->property, $pk) : 0;
+            if ($cs === 2) {
+                // classes of an erased receiver disagree on the slot (cell / the param's class): a copy, converted
+                // through the box and stored back by the receiver's class
+                $tv = '__bv' . (string)$this->biTmp++;
+                $this->localKind[$tv] = 'c';
+                $slot = $this->pushCopyBack($tv, new \Compile\Mir\StoreProperty($root->object, $root->property, new LoadLocal($tv, Type::cell()), Type::cell()));
+                return $this->refConvert($this->copyBox($root, $this->fslot($slot)), $p, $ctx, $pi, $line);
+            }
+            if ($cs === 1) {
                 // an erased receiver: the cell slot of whichever class it holds, converted as a typed receiver's is
                 return $this->refConvert($this->propSlotAddr($root, $a, 'c'), $p, $ctx, $pi, $line);
             }
@@ -2729,6 +2786,20 @@ trait LowerRefs
                 $ll = new LoadLocal(\substr($name, \strlen(self::BOX_BACK)), $this->postPt[$i]);
                 $this->dynWriteBack([[$ll, $this->postSrc[$i], -1]], !$normal);
                 $this->call((string)RefRuntime::relFor('cell'), [$this->postSrc[$i]], '');
+                continue;
+            }
+            if ($name === self::DYN_BACK) {
+                [$tv, $store] = $this->postStore[$i];
+                $box = $this->ldw($this->fslot($this->postSlot[$i]), 0);
+                $do = $this->f->newBlock();
+                $done = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$box], 0, true, '', 'eq', $done->id, $do->id));
+                $this->start($do);
+                $this->emit(new LirOp('mov', $this->local($tv), [$this->cellElemRead($this->ldw($box, 0))]));
+                $this->expr($store);
+                $this->call((string)RefRuntime::relFor('cell'), [$box], '');
+                $this->br($done);
+                $this->start($done);
                 continue;
             }
             if ($name === self::PROP_BACK) {

@@ -3252,6 +3252,13 @@ final class EmitLlvm implements EmitVisitor
      * @var Node[]
      */
     private array $preEvalNodes = [];
+
+    /** @var \Compile\Mir\DynProp_[] `$o->$name` copies owed a store back after the enclosing call */
+    private array $dynBack = [];
+    /** @var string[] their scratch slots */
+    private array $dynBackSlots = [];
+    /** @var string[] their "store back" flag slots */
+    private array $dynBackFlags = [];
     /** @var string[] */
     private array $preEvalRegs = [];
     /** @var string[] */
@@ -3288,6 +3295,7 @@ final class EmitLlvm implements EmitVisitor
                 return '';
             }
         }
+        $dynMark = \count($this->dynBack);
         if ($this->ehOn) {
             $out = $this->emitNodeEh($n);
         } elseif ($this->irCensus) {
@@ -3295,6 +3303,13 @@ final class EmitLlvm implements EmitVisitor
         } else {
             $out = $n->accept($this);
             if ($this->cellGuard) { $this->markCellCalleeResult($n); }
+        }
+        if (\count($this->dynBack) > $dynMark) {
+            $k = $n->kind;
+            if ($k === Node::KIND_CALL || $k === Node::KIND_METHOD_CALL || $k === Node::KIND_STATIC_CALL
+                || $k === Node::KIND_NEW_OBJ || $k === Node::KIND_INVOKE) {
+                $out .= $this->drainDynBack($dynMark);
+            }
         }
         foreach ($this->consumedOperands($n) as $op) {
             if ($op instanceof StoreLocal && \str_starts_with($op->name, '__fb_')) {
@@ -5117,10 +5132,11 @@ final class EmitLlvm implements EmitVisitor
             // An element a callee keeps a reference to is handed over as its box, whatever the base's static type.
             return $a->refStored && $this->elemRefBoxable($a);
         }
-        // `$o->$name` of a known class: {@see EmitLlvmLocals::emitDynPropByRefAddr}.
+        // `$o->$name`: {@see EmitLlvmLocals::emitDynPropByRefAddr}.
         if ($a->kind === Node::KIND_DYN_PROP) {
-            $cls = $a->object->type->class ?? '';
-            return $a->object->kind === Node::KIND_LOAD_LOCAL && isset($this->classes[$cls]) && !$this->isRebindableThis($a->object);
+            // the receiver and the name are read again by the store back
+            return $a->object->kind === Node::KIND_LOAD_LOCAL && !$this->isRebindableThis($a->object)
+                && ($a->name->kind === Node::KIND_LOAD_LOCAL || $a->name->kind === Node::KIND_STRING_CONST);
         }
         // A static property is an external-linkage global, and
         // {@see EmitLlvmLocals::byRefAddrOf} hands its address over. Not listed
