@@ -293,22 +293,65 @@ trait InferScans
             if (\substr($fn->name, -13) === '____construct') { $this->ctorFnIdx[$fn->name] = $ci; }
             $ci = $ci + 1;
         }
+        /** @var array<string, array<string, bool|Type>> $factsByFn */
+        $factsByFn = [];
         foreach ($module->functions as $fn) {
-            if (!$this->bodyHas($fn, Node::KIND_NEW_OBJ)) { continue; }
-            $this->scanCtorPropNode($fn->body, $module);
+            $factsByFn[$fn->name] = $this->extractCtorPropFacts($fn);
         }
+        $this->reduceCtorPropContainers($module, $factsByFn);
         return $this->ctorPropChanged;
     }
 
-    private function scanCtorPropNode(Node $n, Module $module): void
+    /**
+     * Ordered `new` sites of one function, pre-order: `N|S|class` per site, then `N|A|argIndex|class` → the arg's
+     * type for each array argument.
+     * @return array<string, bool|Type>
+     */
+    private function extractCtorPropFacts(FunctionDef $fn): array
+    {
+        $facts = [];
+        if (!$this->bodyHas($fn, Node::KIND_NEW_OBJ)) { return $facts; }
+        $this->collectCtorPropSites($fn->body, $facts);
+        return $facts;
+    }
+
+    /** @param array<string, bool|Type> $out */
+    private function collectCtorPropSites(Node $n, array &$out): void
     {
         if ($n->kind === Node::KIND_NEW_OBJ) {
-            $cd = $module->classes[$n->class] ?? null;
-            // FunctionDef names join class + method with `__`; the ctor
-            // method itself is `__construct`, so the mangled name carries
-            // four underscores (`Class____construct`).
-            $ctorName = $n->class . '____construct';
-            if ($cd !== null) {
+            $out[\count($out) . '|S|' . $n->class] = true;
+            $i = 0;
+            foreach ($n->args as $arg) {
+                if ($arg->type->kind === Type::KIND_ARRAY) { $out[\count($out) . '|A|' . (string)$i . '|' . $n->class] = $arg->type; }
+                $i = $i + 1;
+            }
+        }
+        foreach (Walk::children($n) as $c) { $this->collectCtorPropSites($c, $out); }
+    }
+
+    /**
+     * Reads the constructor bodies ({@see ctorStoredParams}) and owns the property writes.
+     * @param array<string, array<string, bool|Type>> $factsByFn in module order
+     */
+    private function reduceCtorPropContainers(Module $module, array $factsByFn): void
+    {
+        foreach ($factsByFn as $facts) {
+            foreach ($facts as $ek => $at) {
+                $p1 = \strpos($ek, '|');
+                $code = \substr($ek, $p1 + 1, 1);
+                $rest = \substr($ek, $p1 + 3);
+                $argIdx = 0;
+                if ($code === 'A') {
+                    $p2 = \strpos($rest, '|');
+                    $argIdx = (int)\substr($rest, 0, $p2);
+                    $rest = \substr($rest, $p2 + 1);
+                }
+                $cd = $module->classes[$rest] ?? null;
+                if ($cd === null) { continue; }
+                // FunctionDef names join class + method with `__`; the ctor
+                // method itself is `__construct`, so the mangled name carries
+                // four underscores (`Class____construct`).
+                $ctorName = $rest . '____construct';
                 // Collect ctor parameter names once per constructor. Symfony
                 // has many NewObj sites; rescanning the whole function list
                 // at every site made this scan O(new-sites × functions).
@@ -339,50 +382,43 @@ trait InferScans
                     }
                     $this->ctorParamNamesCache[$ctorName] = $pnames;
                 }
-                if (\Compile\Stats::$on) {
-                    \Compile\Stats::bump('scanCtorProp.new_sites', 1);
-                }
-                $np = \count($pnames);
-                $i = 0;
-                foreach ($n->args as $arg) {
-                    $ak = $arg->type->kind;
-                    $isCont = $ak === Type::KIND_ARRAY;
-                    if ($i < $np && $isCont) {
-                        // Index-match the param name via a counted walk.
-                        $pname = '';
-                        $j = 0;
-                        foreach ($pnames as $cand) {
-                            if ($j === $i) { $pname = $cand; }
-                            $j = $j + 1;
-                        }
-                        if ($pname !== '' && isset($cd->propertyTypes[$pname])) {
-                            $cur = $cd->propertyTypes[$pname];
-                            // Adopt the arg's container type when the property
-                            // is still unknown, OR upgrade an erased element
-                            // (vec[unknown]) to the arg's concrete element so
-                            // the more specific `new Foo($vecOfObj)` call wins
-                            // over a `new Foo($vecOfUnknown)` regardless of
-                            // which is visited first.
-                            $take = $cur->kind === Type::KIND_UNKNOWN;
-                            if (!$take && $cur->kind === $ak) {
-                                $curElem = $cur->element;
-                                $argElem = $arg->type->element;
-                                $curUnk = $curElem === null
-                                    || $curElem->kind === Type::KIND_UNKNOWN;
-                                $argKnown = $argElem !== null
-                                    && $argElem->kind !== Type::KIND_UNKNOWN;
-                                $take = $curUnk && $argKnown;
-                            }
-                            if ($take) {
-                                if ($this->setPropType($cd, $pname, $arg->type)) { $this->ctorPropChanged = true; }
-                            }
-                        }
+                if ($code === 'S') {
+                    if (\Compile\Stats::$on) {
+                        \Compile\Stats::bump('scanCtorProp.new_sites', 1);
                     }
-                    $i = $i + 1;
+                    continue;
+                }
+                if ($argIdx >= \count($pnames)) { continue; }
+                // Index-match the param name via a counted walk.
+                $pname = '';
+                $j = 0;
+                foreach ($pnames as $cand) {
+                    if ($j === $argIdx) { $pname = $cand; }
+                    $j = $j + 1;
+                }
+                if ($pname === '' || !isset($cd->propertyTypes[$pname])) { continue; }
+                $cur = $cd->propertyTypes[$pname];
+                // Adopt the arg's container type when the property
+                // is still unknown, OR upgrade an erased element
+                // (vec[unknown]) to the arg's concrete element so
+                // the more specific `new Foo($vecOfObj)` call wins
+                // over a `new Foo($vecOfUnknown)` regardless of
+                // which is visited first.
+                $take = $cur->kind === Type::KIND_UNKNOWN;
+                if (!$take && $cur->kind === $at->kind) {
+                    $curElem = $cur->element;
+                    $argElem = $at->element;
+                    $curUnk = $curElem === null
+                        || $curElem->kind === Type::KIND_UNKNOWN;
+                    $argKnown = $argElem !== null
+                        && $argElem->kind !== Type::KIND_UNKNOWN;
+                    $take = $curUnk && $argKnown;
+                }
+                if ($take) {
+                    if ($this->setPropType($cd, $pname, $at)) { $this->ctorPropChanged = true; }
                 }
             }
         }
-        foreach (Walk::children($n) as $c) { $this->scanCtorPropNode($c, $module); }
     }
 
     /**
@@ -898,23 +934,69 @@ trait InferScans
      */
     private function scanPropElemFromStores(Module $module): bool
     {
+        /** @var array<string, array<string, bool|Type>> $factsByFn */
+        $factsByFn = [];
+        foreach ($module->functions as $fn) {
+            $factsByFn[$fn->name] = $this->extractPropElemFacts($fn);
+        }
+        return $this->reducePropElemFromStores($factsByFn);
+    }
+
+    /**
+     * Ordered store events of one function, see {@see collectPropElemStores}.
+     * @return array<string, bool|Type>
+     */
+    private function extractPropElemFacts(FunctionDef $fn): array
+    {
+        $facts = [];
+        $cls = '';
+        if (\count($fn->params) > 0 && $fn->params[0]->name === 'this'
+            && $fn->params[0]->type->kind === Type::KIND_OBJ
+            && $fn->params[0]->type->class !== null) {
+            $cls = $fn->params[0]->type->class;
+        }
+        // A FREE function / top-level main has no `$this`, but it can still
+        // fill another object's property (`$b->xs[] = "a"`) — the collector
+        // resolves those from the receiver's type, so scan it too. `$cls`
+        // stays '' and only gates the `$this->` arm.
+        if (!$this->bodyHas($fn, 'se:' . Node::KIND_PROPERTY_ACCESS)
+            && !$this->bodyHas($fn, 'se:' . Node::KIND_ARRAY_ACCESS)) { return $facts; }
+        $this->collectPropElemStores($fn->body, $cls, $facts);
+        return $facts;
+    }
+
+    /**
+     * @param array<string, array<string, bool|Type>> $factsByFn in module order
+     */
+    private function reducePropElemFromStores(array $factsByFn): bool
+    {
         /** @var array<string, Type> */
         $observed = [];   // "Class::prop" → element Type (cell when mixed-but-boxable)
         $unusable = [];   // "Class::prop" → true
-        foreach ($module->functions as $fn) {
-            $cls = '';
-            if (\count($fn->params) > 0 && $fn->params[0]->name === 'this'
-                && $fn->params[0]->type->kind === Type::KIND_OBJ
-                && $fn->params[0]->type->class !== null) {
-                $cls = $fn->params[0]->type->class;
+        foreach ($factsByFn as $facts) {
+            foreach ($facts as $ek => $vt) {
+                $p1 = \strpos($ek, '|');
+                $code = \substr($ek, $p1 + 1, 1);
+                $key = \substr($ek, $p1 + 3);
+                if ($code === 'U') {
+                    $unusable[$key] = true;
+                } elseif ($code === 'D') {
+                    $this->propElemDynKey[$key] = true;
+                } elseif ($code === 'C') {
+                    $observed[$key] = Type::cell();
+                } elseif ($code === 'R') {
+                    foreach ($this->classes as $cn => $cd) {
+                        if (\in_array($key, $cd->propertyNames, true)) {
+                            $observed[$cn . '::' . $key] = Type::cell();
+                        }
+                    }
+                } elseif (!isset($observed[$key])) {
+                    $observed[$key] = $vt;
+                } elseif ($observed[$key]->kind !== Type::KIND_CELL
+                    && !$this->sameElemShape($observed[$key], $vt)) {
+                    $observed[$key] = Type::cell();
+                }
             }
-            // A FREE function / top-level main has no `$this`, but it can still
-            // fill another object's property (`$b->xs[] = "a"`) — the collector
-            // resolves those from the receiver's type, so scan it too. `$cls`
-            // stays '' and only gates the `$this->` arm.
-            if (!$this->bodyHas($fn, 'se:' . Node::KIND_PROPERTY_ACCESS)
-                && !$this->bodyHas($fn, 'se:' . Node::KIND_ARRAY_ACCESS)) { continue; }
-            $this->collectPropElemStores($fn->body, $cls, $observed, $unusable);
         }
         $changed = false;
         foreach ($observed as $key => $elem) {
@@ -966,16 +1048,62 @@ trait InferScans
      */
     private function scanStaticPropElemFromStores(Module $module): bool
     {
+        /** @var array<string, array<string, bool|Type>> $factsByFn */
+        $factsByFn = [];
+        foreach ($module->functions as $fn) {
+            $factsByFn[$fn->name] = $this->extractStaticPropElemFacts($fn);
+        }
+        return $this->reduceStaticPropElemFromStores($module, $factsByFn);
+    }
+
+    /**
+     * Ordered store / reference events of one function, see {@see collectStaticPropElemStores}.
+     * @return array<string, bool|Type>
+     */
+    private function extractStaticPropElemFacts(FunctionDef $fn): array
+    {
+        $facts = [];
+        if (!$this->bodyHas($fn, 'se:' . Node::KIND_STATIC_PROP)
+            && !$this->bodyHas($fn, 'se:' . Node::KIND_ARRAY_ACCESS)
+            && !$this->bodyHas($fn, Node::KIND_REF_ADDR) && !$this->bodyHas($fn, Node::KIND_REF_CELL)) { return $facts; }
+        $this->collectStaticPropElemStores($fn->body, $facts);
+        return $facts;
+    }
+
+    /**
+     * Folds the events, then owns the default widening and the node-type rewrite walk.
+     * @param array<string, array<string, bool|Type>> $factsByFn in module order
+     */
+    private function reduceStaticPropElemFromStores(Module $module, array $factsByFn): bool
+    {
         /** @var array<string, Type> */
         $observed = [];   // global cell symbol → element Type (cell when mixed)
         $unusable = [];   // global cell symbol → true
         /** @var array<string, bool> $refStored global cell symbol → a REF element is stored */
         $refStored = [];
-        foreach ($module->functions as $fn) {
-            if (!$this->bodyHas($fn, 'se:' . Node::KIND_STATIC_PROP)
-                && !$this->bodyHas($fn, 'se:' . Node::KIND_ARRAY_ACCESS)
-                && !$this->bodyHas($fn, Node::KIND_REF_ADDR) && !$this->bodyHas($fn, Node::KIND_REF_CELL)) { continue; }
-            $this->collectStaticPropElemStores($fn->body, $observed, $unusable, $refStored);
+        foreach ($factsByFn as $facts) {
+            foreach ($facts as $ek => $vt) {
+                $p1 = \strpos($ek, '|');
+                $code = \substr($ek, $p1 + 1, 1);
+                $key = \substr($ek, $p1 + 3);
+                if ($code === 'U') {
+                    $unusable[$key] = true;
+                } elseif ($code === 'C') {
+                    $observed[$key] = Type::cell();
+                } elseif ($code === 'R') {
+                    $refStored[$key] = true;
+                    $observed[$key] = Type::cell();
+                } elseif ($code === 'X') {
+                    $this->staticElemContra[$key] = true;
+                    $refStored[$key] = true;
+                    $observed[$key] = Type::cell();
+                } elseif (!isset($observed[$key])) {
+                    $observed[$key] = $vt;
+                } elseif ($observed[$key]->kind !== Type::KIND_CELL
+                    && !$this->sameElemShape($observed[$key], $vt)) {
+                    $observed[$key] = Type::cell();
+                }
+            }
         }
         /** @var array<string, Type> $targets */
         $targets = [];
@@ -1595,16 +1723,6 @@ trait InferScans
     }
 
     /**
-     * The candidate sets of the doc-list key scan in flight: read by every call node, so fields and not arguments
-     * (an array argument is copied into the callee's representation once per call).
-     * @var array<string,bool>
-     */
-    private array $docListCand = [];
-
-    /** @var array<string,bool> */
-    private array $docListPropCand = [];
-
-    /**
      * Move a doc-declared `T[]` / `array<V>` param to the TAGGED KEY CHANNEL
      * when a call site hands it a string-keyed (or already cell-keyed) array.
      * Returns true when any param changed (callers re-run inference).
@@ -1680,26 +1798,59 @@ trait InferScans
             }
         }
         if (\count($cand) === 0 && \count($propCand) === 0) { return false; }
-        $promote = [];                   // "fn#idx" / "Class::prop" → true
-        $this->docListCand = $cand;
-        $this->docListPropCand = $propCand;
+        /** @var array<string, array<string, bool>> $factsByFn */
+        $factsByFn = [];
         foreach ($module->functions as $fn) {
-            foreach ($this->bodyNodesOf($fn, 'callsite') as $cn) {
-                $this->docListKeyArgsAt($cn, $promote);
-            }
+            $factsByFn[$fn->name] = $this->extractDocListKeyFacts($fn);
         }
         if ($this->scanVerifyOn()) {
-            $vPromote = [];
+            $walked = [];
             foreach ($module->functions as $fn) {
-                $this->collectDocListKeyArgs($fn->body, $vPromote);
+                $this->collectDocListKeyArgs($fn->body, $walked);
             }
-            $bad = self::scanSetDiff('promote', $vPromote, $promote);
+            $replayed = [];
+            foreach ($factsByFn as $facts) {
+                foreach ($facts as $ek => $unused) { $replayed[$ek] = true; }
+            }
+            $bad = self::scanSetDiff('promote', $walked, $replayed);
             if ($bad !== '') {
                 throw new \RuntimeException('MIR.infer: MANTICORE_SCAN_VERIFY: scanDocListKeyPromote replay differs from the walk:' . $bad);
             }
         }
-        $this->docListCand = [];
-        $this->docListPropCand = [];
+        return $this->reduceDocListKeyPromote($module, $factsByFn, $cand, $propCand);
+    }
+
+    /**
+     * `a|fn#idx` / `p|Class::prop` → a site in this function hands that slot a non-packed array.
+     * @return array<string, bool>
+     */
+    private function extractDocListKeyFacts(FunctionDef $fn): array
+    {
+        $facts = [];
+        foreach ($this->bodyNodesOf($fn, 'callsite') as $cn) {
+            $this->docListKeyArgsAt($cn, $facts);
+        }
+        return $facts;
+    }
+
+    /**
+     * @param array<string, array<string, bool>> $factsByFn in module order
+     * @param array<string, bool> $cand "fn#idx"
+     * @param array<string, bool> $propCand "Class::prop"
+     */
+    private function reduceDocListKeyPromote(Module $module, array $factsByFn, array $cand, array $propCand): bool
+    {
+        $promote = [];                   // "fn#idx" / "Class::prop" → true
+        foreach ($factsByFn as $facts) {
+            foreach ($facts as $ek => $unused) {
+                $key = \substr($ek, 2);
+                if (\substr($ek, 0, 1) === 'a') {
+                    if (isset($cand[$key])) { $promote[$key] = true; }
+                } elseif (isset($propCand[$key])) {
+                    $promote[$key] = true;
+                }
+            }
+        }
         if (\count($promote) === 0) { return false; }
         $changed = false;
         foreach ($module->functions as $fn) {
@@ -1741,35 +1892,30 @@ trait InferScans
      * out is how a ctor parameter stayed erased long enough to lose its
      * ownership (see ctor-array-param-store-borrows).
      *
-     * @param array<string,bool> $cand
-     * @param array<string,bool> $propCand
-     * @param array<string,bool> $promote
+     * @param array<string,bool> $out
      */
-    private function collectDocListKeyArgs(Node $n, array &$promote): void
+    private function collectDocListKeyArgs(Node $n, array &$out): void
     {
-        $this->docListKeyArgsAt($n, $promote);
+        $this->docListKeyArgsAt($n, $out);
         foreach (Walk::children($n) as $c) {
-            $this->collectDocListKeyArgs($c, $promote);
+            $this->collectDocListKeyArgs($c, $out);
         }
     }
 
     /**
      * The per-node step of {@see collectDocListKeyArgs}; replayed over
      * {@see bodyNodesOf} like {@see callArgElemsAt}.
-     * @param array<string,bool> $cand
-     * @param array<string,bool> $propCand
-     * @param array<string,bool> $promote
+     * @param array<string,bool> $out
      */
-    private function docListKeyArgsAt(Node $n, array &$promote): void
+    private function docListKeyArgsAt(Node $n, array &$out): void
     {
         // `$this->prop = <string-keyed array>` — the property analogue of an
         // argument, and the step that carries the promotion past the parameter.
         if ($n->kind === Node::KIND_STORE_PROPERTY) {
             $sp = $n;
             $cls = $sp->object->type->class ?? '';
-            if ($cls !== '' && isset($this->docListPropCand[$cls . '::' . $sp->property])
-                && $this->keyIsNonPacked($sp->value->type)) {
-                $promote[$cls . '::' . $sp->property] = true;
+            if ($cls !== '' && $this->keyIsNonPacked($sp->value->type)) {
+                $out['p|' . $cls . '::' . $sp->property] = true;
             }
         }
         $fnName = '';
@@ -1796,8 +1942,7 @@ trait InferScans
             foreach ($argl as $a) {
                 $key = $fnName . '#' . (string)($base + $i);
                 $i = $i + 1;
-                if (!isset($this->docListCand[$key])) { continue; }
-                if ($this->keyIsNonPacked($a->type)) { $promote[$key] = true; }
+                if ($this->keyIsNonPacked($a->type)) { $out['a|' . $key] = true; }
             }
         }
     }
@@ -1843,57 +1988,118 @@ trait InferScans
     {
         $cand = [];                      // "fn#idx" → true
         foreach ($module->functions as $fn) {
-            if ($fn->isExtern) { continue; }
-            // A prelude function is emitted linkonce_odr into EVERY module that
-            // uses it, and the linker keeps one copy — so this module's call
-            // sites are not all of them, and the body it compiles may be the one
-            // another object ends up running. Narrowing on the sites visible here
-            // makes two objects define the same symbol with different bodies
-            // (e.g. sort() over vec[int] takes the arena path while sort() over
-            // vec[string] takes __mir_array_alloc + rc release), and whichever
-            // the linker keeps is wrong for the other caller. The scan's whole
-            // premise — that an unobserved site leaves the param a cell — only
-            // holds for a symbol this module owns outright.
-            if ($fn->isPrelude) { continue; }
-            // A body that ASSIGNS the by-ref param whole (`$v = (int)$v`,
-            // `$v = [$v]`) owns its representation: the caller's word may come
-            // back as any kind, so the call sites' type is no contract to
-            // narrow to — the param stays a cell and the callers' slots follow
-            // it ({@see scanRefCellArgWiden}). An element or property store
-            // through the param leaves the word itself alone and narrows fine.
-            $anyRef = false;
-            foreach ($fn->params as $p) {
-                if ($p->byRef && !$p->variadic
-                    && ($p->type->kind === Type::KIND_CELL
-                        || $p->type->kind === Type::KIND_UNKNOWN)) { $anyRef = true; }
-            }
-            if (!$anyRef) { continue; }
-            $whole = [];
-            $this->collectWholeStores($fn->body, $whole);
-            $idx = 0;
-            foreach ($fn->params as $p) {
-                if ($p->byRef && !$p->variadic
-                    && ($p->type->kind === Type::KIND_CELL
-                        || $p->type->kind === Type::KIND_UNKNOWN)
-                    && !isset($whole[$p->name])) {
-                    $cand[$fn->name . '#' . (string)$idx] = true;
-                }
-                $idx = $idx + 1;
-            }
+            foreach ($this->extractRefParamCands($fn) as $ck => $unusedC) { $cand[$ck] = true; }
         }
         if (\count($cand) === 0) { return false; }
-        /** @var array<string, Type> */
-        $observed = [];                  // "fn#idx" → Type
-        $conflict = [];                  // "fn#idx" → true
         /** @var array<string, bool> $candCallees */
         $candCallees = [];
         foreach ($cand as $ck => $unused) {
             $cut = \strrpos($ck, '#');
             if ($cut !== false) { $candCallees['callf:' . \substr($ck, 0, $cut)] = true; }
         }
+        /** @var array<string, array<string, bool|Type>> $factsByFn */
+        $factsByFn = [];
         foreach ($module->functions as $fn) {
+            // only a skip: a body calling no candidate has no fact the reduce would keep
             if (!$this->bodyHasAnyOf($fn, $candCallees)) { continue; }
-            $this->collectRefArgTypes($fn->body, $cand, $observed, $conflict);
+            $factsByFn[$fn->name] = $this->extractRefArgFacts($fn);
+        }
+        return $this->reduceCallSiteRefParams($module, $cand, $factsByFn);
+    }
+
+    /**
+     * The `fn#idx` by-ref params of one function that call sites may refine.
+     * @return array<string, bool>
+     */
+    private function extractRefParamCands(FunctionDef $fn): array
+    {
+        $cand = [];
+        if ($fn->isExtern) { return $cand; }
+        // A prelude function is emitted linkonce_odr into EVERY module that
+        // uses it, and the linker keeps one copy — so this module's call
+        // sites are not all of them, and the body it compiles may be the one
+        // another object ends up running. Narrowing on the sites visible here
+        // makes two objects define the same symbol with different bodies
+        // (e.g. sort() over vec[int] takes the arena path while sort() over
+        // vec[string] takes __mir_array_alloc + rc release), and whichever
+        // the linker keeps is wrong for the other caller. The scan's whole
+        // premise — that an unobserved site leaves the param a cell — only
+        // holds for a symbol this module owns outright.
+        if ($fn->isPrelude) { return $cand; }
+        // A body that ASSIGNS the by-ref param whole (`$v = (int)$v`,
+        // `$v = [$v]`) owns its representation: the caller's word may come
+        // back as any kind, so the call sites' type is no contract to
+        // narrow to — the param stays a cell and the callers' slots follow
+        // it ({@see scanRefCellArgWiden}). An element or property store
+        // through the param leaves the word itself alone and narrows fine.
+        $anyRef = false;
+        foreach ($fn->params as $p) {
+            if ($p->byRef && !$p->variadic
+                && ($p->type->kind === Type::KIND_CELL
+                    || $p->type->kind === Type::KIND_UNKNOWN)) { $anyRef = true; }
+        }
+        if (!$anyRef) { return $cand; }
+        $whole = [];
+        $this->collectWholeStores($fn->body, $whole);
+        $idx = 0;
+        foreach ($fn->params as $p) {
+            if ($p->byRef && !$p->variadic
+                && ($p->type->kind === Type::KIND_CELL
+                    || $p->type->kind === Type::KIND_UNKNOWN)
+                && !isset($whole[$p->name])) {
+                $cand[$fn->name . '#' . (string)$idx] = true;
+            }
+            $idx = $idx + 1;
+        }
+        return $cand;
+    }
+
+    /**
+     * Ordered call arguments of one function, see {@see collectRefArgTypes}.
+     * @return array<string, bool|Type>
+     */
+    private function extractRefArgFacts(FunctionDef $fn): array
+    {
+        $facts = [];
+        $this->collectRefArgTypes($fn->body, $facts);
+        return $facts;
+    }
+
+    /**
+     * @param array<string, bool> $cand
+     * @param array<string, array<string, bool|Type>> $factsByFn in module order
+     */
+    private function reduceCallSiteRefParams(Module $module, array $cand, array $factsByFn): bool
+    {
+        /** @var array<string, Type> */
+        $observed = [];                  // "fn#idx" → Type
+        $conflict = [];                  // "fn#idx" → true
+        foreach ($factsByFn as $facts) {
+            foreach ($facts as $ek => $at) {
+                $p1 = \strpos($ek, '|');
+                $code = \substr($ek, $p1 + 1, 1);
+                $rest = \substr($ek, $p1 + 3);
+                $p2 = \strpos($rest, '|');
+                $i = (int)\substr($rest, 0, $p2);
+                $callee = \substr($rest, $p2 + 1);
+                if ($code === 'S') {
+                    $pre = $callee . '#';
+                    foreach ($cand as $ck => $_) {
+                        if (\str_starts_with($ck, $pre) && (int)\substr($ck, \strlen($pre)) >= $i) {
+                            unset($observed[$ck]);
+                            $conflict[$ck] = true;
+                        }
+                    }
+                    continue;
+                }
+                $key = $callee . '#' . (string)$i;
+                if (!isset($cand[$key]) || isset($conflict[$key])) { continue; }
+                if (!isset($observed[$key])) { $observed[$key] = $at; }
+                elseif (!$this->sameElemShape($observed[$key], $at)) {
+                    unset($observed[$key]);
+                    $conflict[$key] = true;
+                }
+            }
         }
         $changed = false;
         foreach ($module->functions as $fn) {
@@ -1951,170 +2157,184 @@ trait InferScans
      */
     private function scanStaticLocalTypes(Module $module): bool
     {
-        $changed = false;
+        /** @var array<string, array<string, bool|Type>> $factsByFn */
+        $factsByFn = [];
         foreach ($module->functions as $fn) {
-            /** @var array<string,bool> $active */
-            $active = [];
-            /** @var array<string,string> $cells */
-            $cells = [];
-            if (!$this->bodyHas($fn, Node::KIND_STATIC_LOCAL_DECL)) { continue; }
-            /** @var array<string,Type> $initTypes */
-            $initTypes = [];
-            $this->collectPlainStaticLocals($fn->body, $active, $cells, $initTypes);
-            if (\count($active) === 0) { continue; }
-            /** @var array<string,Type> $observed */
-            $observed = [];
-            /** @var array<string,Type> $elems */
-            $elems = [];
-            $elemBad = [];
-            $strKey = [];
-            /** @var array<string,Type> $elemAll */
-            $elemAll = [];
-            /** @var array<string,string> $aliasOf */
-            $aliasOf = [];
-            $this->collectGlobalStoreTypes($fn->body, $active, $observed, $elems, $elemBad, $strKey, $elemAll, $aliasOf);
-            /** @var array<string,array<string,bool>> $kinds */
-            $kinds = [];
-            $this->collectStaticStoreKinds($fn->body, $active, $kinds);
-            // A static a stored reference points at (`$l10n[$d] = &$noop`) is a
-            // ref-cell target: its readers see through the reference and expect
-            // a cell there, so the module slot — initialiser included — is one.
-            if ($this->bodyHas($fn, Node::KIND_REF_CELL)) {
-                /** @var array<string, bool> $refSrc */
-                $refSrc = [];
-                $this->collectRefCellLocals($fn->body, $refSrc);
-                foreach ($refSrc as $rname => $unusedR) {
-                    $rcell = $cells[$rname] ?? '';
-                    if ($rcell === '') { continue; }
-                    // A null start rides the 0 word only in a pointer slot; a cell's null is boxed.
-                    $rit = $initTypes[$rname] ?? null;
-                    if ($rit === null || $rit->kind === Type::KIND_NULL) {
-                        $this->setGlobalCellDefault($module, $rcell, new IntConst(\Compile\MemoryAbi::CELL_NULL, Type::int_()));
-                    }
-                    $prev = $this->staticLocalTypes[$rcell] ?? null;
-                    if ($prev !== null && $prev->kind === Type::KIND_CELL) { continue; }
-                    $this->staticLocalTypes[$rcell] = Type::cell();
-                    $this->rescanTargets[$fn->name] = true;
-                    $changed = true;
-                }
+            $factsByFn[$fn->name] = $this->extractStaticLocalFacts($fn);
+        }
+        return $this->reduceStaticLocalTypes($module, $factsByFn);
+    }
+
+    /**
+     * Ordered slot requests of one function, keyed `N|code|cell`: `D` null link-time default, `C` the slot is a
+     * cell, `X` the slot takes this array type (compared whole), `K` the slot takes this type (compared by kind).
+     * @return array<string, bool|Type>
+     */
+    private function extractStaticLocalFacts(FunctionDef $fn): array
+    {
+        $facts = [];
+        /** @var array<string,bool> $active */
+        $active = [];
+        /** @var array<string,string> $cells */
+        $cells = [];
+        if (!$this->bodyHas($fn, Node::KIND_STATIC_LOCAL_DECL)) { return $facts; }
+        /** @var array<string,Type> $initTypes */
+        $initTypes = [];
+        $this->collectPlainStaticLocals($fn->body, $active, $cells, $initTypes);
+        if (\count($active) === 0) { return $facts; }
+        /** @var array<string,Type> $observed */
+        $observed = [];
+        /** @var array<string,Type> $elems */
+        $elems = [];
+        $elemBad = [];
+        $strKey = [];
+        /** @var array<string,Type> $elemAll */
+        $elemAll = [];
+        /** @var array<string,string> $aliasOf */
+        $aliasOf = [];
+        $this->collectGlobalStoreTypes($fn->body, $active, $observed, $elems, $elemBad, $strKey, $elemAll, $aliasOf);
+        /** @var array<string,array<string,bool>> $kinds */
+        $kinds = [];
+        $this->collectStaticStoreKinds($fn->body, $active, $kinds);
+        // A static a stored reference points at (`$l10n[$d] = &$noop`) is a
+        // ref-cell target: its readers see through the reference and expect
+        // a cell there, so the module slot — initialiser included — is one.
+        if ($this->bodyHas($fn, Node::KIND_REF_CELL)) {
+            /** @var array<string, bool> $refSrc */
+            $refSrc = [];
+            $this->collectRefCellLocals($fn->body, $refSrc);
+            foreach ($refSrc as $rname => $unusedR) {
+                $rcell = $cells[$rname] ?? '';
+                if ($rcell === '') { continue; }
+                // A null start rides the 0 word only in a pointer slot; a cell's null is boxed.
+                $rit = $initTypes[$rname] ?? null;
+                if ($rit === null || $rit->kind === Type::KIND_NULL) { $facts[\count($facts) . '|D|' . $rcell] = true; }
+                $facts[\count($facts) . '|C|' . $rcell] = true;
             }
-            // A static a closure captures by reference is one word shared with
-            // the closure's capture param, which the capture-site type does not pin
-            // (`use (&$s)` over `static $s = 5` while the body stores a string):
-            // the slot is a cell, the initialiser boxed into it.
-            if ($this->bodyHas($fn, Node::KIND_CLOSURE)) {
-                /** @var array<string, bool> $capSrc */
-                $capSrc = [];
-                $this->collectRefCapturedNames($fn->body, $active, $capSrc);
-                foreach ($capSrc as $cname => $unusedC) {
-                    $ccell = $cells[$cname] ?? '';
-                    if ($ccell === '') { continue; }
-                    $cit = $initTypes[$cname] ?? null;
-                    if ($cit === null || $cit->kind === Type::KIND_NULL) {
-                        $this->setGlobalCellDefault($module, $ccell, new IntConst(\Compile\MemoryAbi::CELL_NULL, Type::int_()));
-                    }
-                    $cprev = $this->staticLocalTypes[$ccell] ?? null;
-                    if ($cprev !== null && $cprev->kind === Type::KIND_CELL) { continue; }
-                    $this->staticLocalTypes[$ccell] = Type::cell();
-                    $this->rescanTargets[$fn->name] = true;
-                    $changed = true;
-                }
+        }
+        // A static a closure captures by reference is one word shared with
+        // the closure's capture param, which the capture-site type does not pin
+        // (`use (&$s)` over `static $s = 5` while the body stores a string):
+        // the slot is a cell, the initialiser boxed into it.
+        if ($this->bodyHas($fn, Node::KIND_CLOSURE)) {
+            /** @var array<string, bool> $capSrc */
+            $capSrc = [];
+            $this->collectRefCapturedNames($fn->body, $active, $capSrc);
+            foreach ($capSrc as $cname => $unusedC) {
+                $ccell = $cells[$cname] ?? '';
+                if ($ccell === '') { continue; }
+                $cit = $initTypes[$cname] ?? null;
+                if ($cit === null || $cit->kind === Type::KIND_NULL) { $facts[\count($facts) . '|D|' . $ccell] = true; }
+                $facts[\count($facts) . '|C|' . $ccell] = true;
             }
-            // An array static whose element stores disagree with the element
-            // its initialiser gave it (`static $seen = ['k' => 'v']; $seen['n']
-            // = 1;`) holds both kinds: its element is a cell, as for a global.
-            foreach ($cells as $name => $cell) {
-                $ot = $observed[$name] ?? ($initTypes[$name] ?? null);
-                if ($ot === null) { continue; }
-                $oe = $ot->isArray() ? $ot->element : null;
-                if ($cell === '' || $oe === null
-                    || $oe->kind === Type::KIND_CELL || $oe->kind === Type::KIND_UNKNOWN) { continue; }
-                $mixed = false;
-                foreach ($elemAll as $ek => $et) {
-                    if (!\str_starts_with($ek, $name . '#')) { continue; }
-                    if (!$this->sameElemShape($oe, $et)) { $mixed = true; break; }
-                }
-                if (!$mixed) { continue; }
-                $wt = $ot->isAssoc()
-                    ? Type::assoc($ot->key ?? Type::string_(), Type::cell())
-                    : Type::vec(Type::cell());
-                $prev = $this->staticLocalTypes[$cell] ?? null;
-                if ($prev !== null && $prev->exactString() === $wt->exactString()) { continue; }
-                $this->staticLocalTypes[$cell] = $wt;
-                $this->rescanTargets[$fn->name] = true;
-                $changed = true;
+        }
+        // An array static whose element stores disagree with the element
+        // its initialiser gave it (`static $seen = ['k' => 'v']; $seen['n']
+        // = 1;`) holds both kinds: its element is a cell, as for a global.
+        foreach ($cells as $name => $cell) {
+            $ot = $observed[$name] ?? ($initTypes[$name] ?? null);
+            if ($ot === null) { continue; }
+            $oe = $ot->isArray() ? $ot->element : null;
+            if ($cell === '' || $oe === null
+                || $oe->kind === Type::KIND_CELL || $oe->kind === Type::KIND_UNKNOWN) { continue; }
+            $mixed = false;
+            foreach ($elemAll as $ek => $et) {
+                if (!\str_starts_with($ek, $name . '#')) { continue; }
+                if (!$this->sameElemShape($oe, $et)) { $mixed = true; break; }
             }
-            // An array static initialised erased (`static $data = [];`) and filled by element stores takes the
-            // element those stores join to (an array element included): the `[]` alone says nothing, and an erased
-            // element held no REF cell for `array_pop($data[$h])`.
-            foreach ($cells as $name => $cell) {
-                $it = $initTypes[$name] ?? null;
-                // (so does `static $cache;` with no initialiser that only element stores fill: `$cache[$k] ??= new C()`)
-                $bare = $it === null && !isset($kinds[$name]);
-                if ($cell === '' || (!$bare && ($it === null || !$it->isArray() || !$this->isErasedArrayType($it))) || isset($observed[$name])) { continue; }
-                /** @var array{0: ?Type, 1: bool, 2: bool, 3: bool} $acc element join, string key seen, unusable store seen, `[]` stored */
-                $acc = [null, false, false, false];
-                $this->collectStaticElemStores($fn->body, $name, $acc);
-                $ej = $acc[0];
-                if ($ej === null && !$acc[2] && !$acc[3]) { continue; }
-                if ($acc[3] && ($ej === null || $ej->isArray())) {
-                    // an empty literal is an array of whatever the elements stores put in it: the other arrays' shape, or cells
-                    $ej = $ej ?? Type::vec(Type::cell());
-                } elseif ($acc[3]) {
-                    $ej = Type::cell();
-                }
-                $ej = $acc[2] || $ej === null ? Type::cell() : $ej;
-                $wt = $acc[1] ? Type::assoc(Type::string_(), $ej) : Type::vec($ej);
-                $prev = $this->staticLocalTypes[$cell] ?? null;
-                if ($prev !== null && $prev->exactString() === $wt->exactString()) { continue; }
-                $this->staticLocalTypes[$cell] = $wt;
-                $this->rescanTargets[$fn->name] = true;
-                $changed = true;
+            if (!$mixed) { continue; }
+            $wt = $ot->isAssoc()
+                ? Type::assoc($ot->key ?? Type::string_(), Type::cell())
+                : Type::vec(Type::cell());
+            $facts[\count($facts) . '|X|' . $cell] = $wt;
+        }
+        // An array static initialised erased (`static $data = [];`) and filled by element stores takes the
+        // element those stores join to (an array element included): the `[]` alone says nothing, and an erased
+        // element held no REF cell for `array_pop($data[$h])`.
+        foreach ($cells as $name => $cell) {
+            $it = $initTypes[$name] ?? null;
+            // (so does `static $cache;` with no initialiser that only element stores fill: `$cache[$k] ??= new C()`)
+            $bare = $it === null && !isset($kinds[$name]);
+            if ($cell === '' || (!$bare && ($it === null || !$it->isArray() || !$this->isErasedArrayType($it))) || isset($observed[$name])) { continue; }
+            /** @var array{0: ?Type, 1: bool, 2: bool, 3: bool} $acc element join, string key seen, unusable store seen, `[]` stored */
+            $acc = [null, false, false, false];
+            $this->collectStaticElemStores($fn->body, $name, $acc);
+            $ej = $acc[0];
+            if ($ej === null && !$acc[2] && !$acc[3]) { continue; }
+            if ($acc[3] && ($ej === null || $ej->isArray())) {
+                // an empty literal is an array of whatever the elements stores put in it: the other arrays' shape, or cells
+                $ej = $ej ?? Type::vec(Type::cell());
+            } elseif ($acc[3]) {
+                $ej = Type::cell();
             }
-            foreach ($kinds as $name => $ks) {
-                if (isset($ks[Type::KIND_UNKNOWN])) { continue; }
-                // An INITIALISED static (`static $s = '';`) is typed by its
-                // initialiser, and that is the whole answer only while every
-                // store agrees with it. A store of another kind (`$s = $c ===
-                // false ? '' : $c`, a cell) needs the slot to be ONE
-                // representation for both: a cell, the initialiser boxed into
-                // it ({@see EmitLlvmObjects::emitStaticLocalDecl}). Left alone
-                // the slot was read as a raw string and held a NaN-boxed one.
-                if (isset($initTypes[$name])) {
-                    $ks[$initTypes[$name]->kind] = true;
-                    if (\count($ks) < 2) { continue; }
-                    $cell = $cells[$name] ?? '';
-                    if ($cell === '') { continue; }
-                    $prev = $this->staticLocalTypes[$cell] ?? null;
-                    if ($prev !== null && $prev->kind === Type::KIND_CELL) { continue; }
-                    $this->staticLocalTypes[$cell] = Type::cell();
-                    $this->rescanTargets[$fn->name] = true;
-                    $changed = true;
-                    continue;
-                }
+            $ej = $acc[2] || $ej === null ? Type::cell() : $ej;
+            $wt = $acc[1] ? Type::assoc(Type::string_(), $ej) : Type::vec($ej);
+            $facts[\count($facts) . '|X|' . $cell] = $wt;
+        }
+        foreach ($kinds as $name => $ks) {
+            if (isset($ks[Type::KIND_UNKNOWN])) { continue; }
+            // An INITIALISED static (`static $s = '';`) is typed by its
+            // initialiser, and that is the whole answer only while every
+            // store agrees with it. A store of another kind (`$s = $c ===
+            // false ? '' : $c`, a cell) needs the slot to be ONE
+            // representation for both: a cell, the initialiser boxed into
+            // it ({@see EmitLlvmObjects::emitStaticLocalDecl}). Left alone
+            // the slot was read as a raw string and held a NaN-boxed one.
+            if (isset($initTypes[$name])) {
+                $ks[$initTypes[$name]->kind] = true;
+                if (\count($ks) < 2) { continue; }
                 $cell = $cells[$name] ?? '';
                 if ($cell === '') { continue; }
-                $t = $observed[$name] ?? Type::unknown();
-                // The slot starts NULL and that null is observable (`static $f;
-                // if ($f === null) { $f = 1.5; }`). ONE pointer kind carries it
-                // as the 0 word; a SCALAR kind cannot (int 0 IS 0, so `=== null`
-                // folded to false and the init branch never ran), and neither
-                // can a slot two kinds share. Such a slot is a CELL: NaN-boxed
-                // null at link time, every store boxes
-                // ({@see inferFunctionOnce} pins it via refCellLocalsCur).
-                $ptrOnly = \count($ks) === 1 && !isset($ks[Type::KIND_INT])
-                    && !isset($ks[Type::KIND_FLOAT]) && !isset($ks[Type::KIND_BOOL])
-                    && !isset($ks[Type::KIND_CELL]) && !isset($ks[Type::KIND_NULL]);
-                if (!$ptrOnly) {
-                    $t = Type::cell();
-                    $this->setGlobalCellDefault($module, $cell,
-                        new IntConst(\Compile\MemoryAbi::CELL_NULL, Type::int_()));
+                $facts[\count($facts) . '|C|' . $cell] = true;
+                continue;
+            }
+            $cell = $cells[$name] ?? '';
+            if ($cell === '') { continue; }
+            $t = $observed[$name] ?? Type::unknown();
+            // The slot starts NULL and that null is observable (`static $f;
+            // if ($f === null) { $f = 1.5; }`). ONE pointer kind carries it
+            // as the 0 word; a SCALAR kind cannot (int 0 IS 0, so `=== null`
+            // folded to false and the init branch never ran), and neither
+            // can a slot two kinds share. Such a slot is a CELL: NaN-boxed
+            // null at link time, every store boxes
+            // ({@see inferFunctionOnce} pins it via refCellLocalsCur).
+            $ptrOnly = \count($ks) === 1 && !isset($ks[Type::KIND_INT])
+                && !isset($ks[Type::KIND_FLOAT]) && !isset($ks[Type::KIND_BOOL])
+                && !isset($ks[Type::KIND_CELL]) && !isset($ks[Type::KIND_NULL]);
+            if (!$ptrOnly) {
+                $t = Type::cell();
+                $facts[\count($facts) . '|D|' . $cell] = true;
+            }
+            if ($t->kind === Type::KIND_UNKNOWN) { continue; }
+            $facts[\count($facts) . '|K|' . $cell] = $t;
+        }
+        return $facts;
+    }
+
+    /**
+     * @param array<string, array<string, bool|Type>> $factsByFn in module order
+     */
+    private function reduceStaticLocalTypes(Module $module, array $factsByFn): bool
+    {
+        $changed = false;
+        foreach ($factsByFn as $fnName => $facts) {
+            foreach ($facts as $ek => $t) {
+                $p1 = \strpos($ek, '|');
+                $code = \substr($ek, $p1 + 1, 1);
+                $cell = \substr($ek, $p1 + 3);
+                if ($code === 'D') {
+                    $this->setGlobalCellDefault($module, $cell, new IntConst(\Compile\MemoryAbi::CELL_NULL, Type::int_()));
+                    continue;
                 }
-                if ($t->kind === Type::KIND_UNKNOWN) { continue; }
                 $prev = $this->staticLocalTypes[$cell] ?? null;
-                if ($prev !== null && $prev->kind === $t->kind) { continue; }
-                $this->staticLocalTypes[$cell] = $t;
-                $this->rescanTargets[$fn->name] = true;
+                if ($code === 'C') {
+                    if ($prev !== null && $prev->kind === Type::KIND_CELL) { continue; }
+                    $this->staticLocalTypes[$cell] = Type::cell();
+                } else {
+                    if ($prev !== null && ($code === 'X' ? $prev->exactString() === $t->exactString() : $prev->kind === $t->kind)) { continue; }
+                    $this->staticLocalTypes[$cell] = $t;
+                }
+                $this->rescanTargets[$fnName] = true;
                 $changed = true;
             }
         }
@@ -2537,17 +2757,42 @@ trait InferScans
      */
     private function scanByRefCaptureWiden(Module $module): bool
     {
+        /** @var array<string, array<string, bool>> $factsByFn */
+        $factsByFn = [];
+        foreach ($module->functions as $fn) {
+            $factsByFn[$fn->name] = $this->extractByRefCaptureFacts($fn);
+        }
+        return $this->reduceByRefCaptureWiden($module, $factsByFn);
+    }
+
+    /**
+     * The by-ref capture sites of one function, see {@see scanByRefCaptureNode}.
+     * @return array<string, bool>
+     */
+    private function extractByRefCaptureFacts(FunctionDef $fn): array
+    {
+        $sites = [];
+        // A prelude body is linkonce_odr and shared across modules — never
+        // specialize one from this module's capture sites.
+        if ($fn->isPrelude) { return $sites; }
+        if (!$this->bodyHas($fn, Node::KIND_CLOSURE)) { return $sites; }
+        $this->scanByRefCaptureNode($fn->body, $sites);
+        return $sites;
+    }
+
+    /**
+     * Reads the closure and enclosing bodies per site, so the boxing it does ({@see boxParamAtEntry}) is seen by the
+     * sites after it.
+     * @param array<string, array<string, bool>> $factsByFn
+     */
+    private function reduceByRefCaptureWiden(Module $module, array $factsByFn): bool
+    {
         $byName = [];
         foreach ($module->functions as $f) { $byName[$f->name] = $f; }
         $changed = false;
         $this->rescanTouched = [];
         foreach ($module->functions as $fn) {
-            // A prelude body is linkonce_odr and shared across modules — never
-            // specialize one from this module's capture sites.
-            if ($fn->isPrelude) { continue; }
-            if (!$this->bodyHas($fn, Node::KIND_CLOSURE)) { continue; }
-            $sites = [];
-            $this->scanByRefCaptureNode($fn->body, $sites);
+            $sites = $factsByFn[$fn->name] ?? [];
             foreach ($sites as $site => $unused) {
                 // Flat "closureFn#idx#local#kind" — a nested array here is the
                 // known self-host miscompile hazard the other scans avoid too.

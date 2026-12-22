@@ -1985,10 +1985,12 @@ final class InferTypes implements Pass
     private array $propElemDynKey = [];
 
     /**
-     * @param array<string, Type> $observed
-     * @param array<string, bool> $unusable
+     * Ordered events `N|code|key` for {@see InferScans::reducePropElemFromStores}: `O` an observed element type, `U`
+     * unusable, `C` a nested write (cell), `D` a key not provably an int, `R` a reference through an unknown receiver
+     * (key is the bare property name).
+     * @param array<string, bool|Type> $out
      */
-    private function collectPropElemStores(Node $n, string $cls, array &$observed, array &$unusable): void
+    private function collectPropElemStores(Node $n, string $cls, array &$out): void
     {
         // A WHOLE-property store of an array is evidence about the elements
         // too: `$this->d = [$id, 'x']; $this->d[] = $int;` holds strings AND an
@@ -2004,12 +2006,9 @@ final class InferTypes implements Pass
                 if ($emptyLit) {
                     // holds nothing
                 } elseif ($et === null || !$this->isBoxablePropElem($et)) {
-                    $unusable[$key] = true;
-                } elseif (!isset($observed[$key])) {
-                    $observed[$key] = $et;
-                } elseif ($observed[$key]->kind !== Type::KIND_CELL
-                    && !$this->sameElemShape($observed[$key], $et)) {
-                    $observed[$key] = Type::cell();
+                    $out[\count($out) . '|U|' . $key] = true;
+                } else {
+                    $out[\count($out) . '|O|' . $key] = $et;
                 }
             }
         }
@@ -2020,26 +2019,19 @@ final class InferTypes implements Pass
                 if ($owner === '' && $se->value->kind === Node::KIND_REF_CELL) {
                     // a reference appended through a receiver of no known class (`$GLOBALS['h']->r[] = &$x`): every
                     // class declaring the property may be it, and a reference lives in a cell element only
-                    foreach ($this->classes as $cn => $cd) {
-                        if (\in_array($se->array->property, $cd->propertyNames, true)) {
-                            $observed[$cn . '::' . $se->array->property] = Type::cell();
-                        }
-                    }
+                    $out[\count($out) . '|R|' . $se->array->property] = true;
                 }
                 if ($owner !== '') {
                     $key = $owner . '::' . $se->array->property;
                     $vt = $se->value->type;
                     // A key that is not provably an int: the slot is no list, whatever its values say.
                     if ($se->index->kind !== Node::KIND_NULL_CONST && $se->index->type->kind !== Type::KIND_INT) {
-                        $this->propElemDynKey[$key] = true;
+                        $out[\count($out) . '|D|' . $key] = true;
                     }
                     if (!$this->isBoxablePropElem($vt)) {
-                        $unusable[$key] = true;
-                    } elseif (!isset($observed[$key])) {
-                        $observed[$key] = $vt;
-                    } elseif ($observed[$key]->kind !== Type::KIND_CELL
-                        && !$this->sameElemShape($observed[$key], $vt)) {
-                        $observed[$key] = Type::cell();
+                        $out[\count($out) . '|U|' . $key] = true;
+                    } else {
+                        $out[\count($out) . '|O|' . $key] = $vt;
                     }
                 }
             } elseif ($se->array->kind === Node::KIND_ARRAY_ACCESS) {
@@ -2059,12 +2051,12 @@ final class InferTypes implements Pass
                 if ($root->kind === Node::KIND_PROPERTY_ACCESS) {
                     $owner = $this->propElemStoreOwner($root->object, $cls);
                     if ($owner !== '') {
-                        $observed[$owner . '::' . $root->property] = Type::cell();
+                        $out[\count($out) . '|C|' . $owner . '::' . $root->property] = true;
                     }
                 }
             }
         }
-        foreach (Walk::children($n) as $c) { $this->collectPropElemStores($c, $cls, $observed, $unusable); }
+        foreach (Walk::children($n) as $c) { $this->collectPropElemStores($c, $cls, $out); }
     }
 
     /**
@@ -2072,11 +2064,11 @@ final class InferTypes implements Pass
      * symbol. The counterpart of {@see collectPropElemStores} for statics —
      * see {@see scanStaticPropElemFromStores}.
      *
-     * @param array<string, Type> $observed
-     * @param array<string, bool> $unusable
-     * @param array<string, bool> $refStored
+     * Ordered events `N|code|symbol`: `O` an observed element type, `U` unusable, `C` a nested write (cell), `R` a
+     * reference element, `X` the declared element is contradicted.
+     * @param array<string, bool|Type> $out
      */
-    private function collectStaticPropElemStores(Node $n, array &$observed, array &$unusable, array &$refStored): void
+    private function collectStaticPropElemStores(Node $n, array &$out): void
     {
         if ($n->kind === Node::KIND_STORE_ELEMENT) {
             $se = $n;
@@ -2085,21 +2077,15 @@ final class InferTypes implements Pass
                 $vt = $se->value->type;
                 if ($se->value->kind === Node::KIND_REF_CELL) {
                     // `self::$c[$a] = &self::$c[$b]`: a REF lives only in a cell element, whatever the other stores hold
-                    $refStored[$key] = true;
-                    $observed[$key] = Type::cell();
+                    $out[\count($out) . '|R|' . $key] = true;
                 } elseif ($this->staticElemContradicted($se->array->type, $vt)) {
                     // the docblock's element (`array<string, array<string, mixed>>`) is not what the program stores (null, an
                     // object): the claim is dropped, the element is a cell
-                    $this->staticElemContra[$key] = true;
-                    $refStored[$key] = true;
-                    $observed[$key] = Type::cell();
+                    $out[\count($out) . '|X|' . $key] = true;
                 } elseif (!$this->isBoxablePropElem($vt)) {
-                    $unusable[$key] = true;
-                } elseif (!isset($observed[$key])) {
-                    $observed[$key] = $vt;
-                } elseif ($observed[$key]->kind !== Type::KIND_CELL
-                    && !$this->sameElemShape($observed[$key], $vt)) {
-                    $observed[$key] = Type::cell();
+                    $out[\count($out) . '|U|' . $key] = true;
+                } else {
+                    $out[\count($out) . '|O|' . $key] = $vt;
                 }
             } elseif ($se->array->kind === Node::KIND_ARRAY_ACCESS) {
                 // A NESTED write `static::$cache[$k][$j] = v` proves the static's
@@ -2110,7 +2096,7 @@ final class InferTypes implements Pass
                 // (Illuminate\Support\Str::$snakeCache).
                 $root = $se->array;
                 while ($root->kind === Node::KIND_ARRAY_ACCESS) { $root = $root->array; }
-                if ($root->kind === Node::KIND_STATIC_PROP) { $observed[$root->global] = Type::cell(); }
+                if ($root->kind === Node::KIND_STATIC_PROP) { $out[\count($out) . '|C|' . $root->global] = true; }
             }
         }
         // `$e = &self::$cache[$k]` / a by-ref argument `f(self::$cache[$k])`: a REF taken of an element lives only in a
@@ -2120,11 +2106,10 @@ final class InferTypes implements Pass
             $root = $refLv;
             while ($root->kind === Node::KIND_ARRAY_ACCESS) { $root = $root->array; }
             if ($root->kind === Node::KIND_STATIC_PROP) {
-                $refStored[$root->global] = true;
-                $observed[$root->global] = Type::cell();
+                $out[\count($out) . '|R|' . $root->global] = true;
             }
         }
-        foreach (Walk::children($n) as $c) { $this->collectStaticPropElemStores($c, $observed, $unusable, $refStored); }
+        foreach (Walk::children($n) as $c) { $this->collectStaticPropElemStores($c, $out); }
     }
 
     /**
@@ -2706,16 +2691,12 @@ final class InferTypes implements Pass
     }
 
     /**
-     * Observe the type each call site passes to a candidate by-ref param.
-     * Only a plain lvalue (LoadLocal) is a valid by-ref arg; a cell/unknown
-     * arg carries no info (skip, don't conflict). Differing concrete types
-     * conflict → the param stays a cell.
+     * The type each call site passes, in order: `N|A|argIndex|callee` → type. A cell/unknown arg carries no info
+     * and is left out; `N|S|argIndex|callee` is a spread from that position on.
      *
-     * @param array<string,bool> $cand
-     * @param array<string,Type> $observed
-     * @param array<string,bool> $conflict
+     * @param array<string, bool|Type> $out
      */
-    private function collectRefArgTypes(Node $n, array $cand, array &$observed, array &$conflict): void
+    private function collectRefArgTypes(Node $n, array &$out): void
     {
         if ($n->kind === Node::KIND_CALL) {
             $c = $n;
@@ -2725,29 +2706,18 @@ final class InferTypes implements Pass
                 // reach this param and every later one, each a cell. The pack's
                 // ARRAY type typed `&$x` an array, and `$x++` then wrote nothing.
                 if ($a->kind === Node::KIND_SPREAD) {
-                    $pre = $c->function . '#';
-                    foreach ($cand as $ck => $_) {
-                        if (\str_starts_with($ck, $pre) && (int)\substr($ck, \strlen($pre)) >= $i) {
-                            unset($observed[$ck]);
-                            $conflict[$ck] = true;
-                        }
-                    }
+                    $out[\count($out) . '|S|' . (string)$i . '|' . $c->function] = true;
                     break;
                 }
-                $key = $c->function . '#' . (string)$i;
-                $i = $i + 1;
-                if (!isset($cand[$key]) || isset($conflict[$key])) { continue; }
                 $tk = $a->type->kind;
-                if ($tk === Type::KIND_CELL || $tk === Type::KIND_UNKNOWN) { continue; }
-                if (!isset($observed[$key])) { $observed[$key] = $a->type; }
-                elseif (!$this->sameElemShape($observed[$key], $a->type)) {
-                    unset($observed[$key]);
-                    $conflict[$key] = true;
+                if ($tk !== Type::KIND_CELL && $tk !== Type::KIND_UNKNOWN) {
+                    $out[\count($out) . '|A|' . (string)$i . '|' . $c->function] = $a->type;
                 }
+                $i = $i + 1;
             }
         }
         foreach (Walk::children($n) as $ch) {
-            $this->collectRefArgTypes($ch, $cand, $observed, $conflict);
+            $this->collectRefArgTypes($ch, $out);
         }
     }
 
