@@ -4573,6 +4573,8 @@ trait EmitLlvmCalls
         if ($dynIdx >= 0) {
             $this->dynBackTmps[$dynIdx] = $tmp;
             $out .= '  store i64 1, ptr ' . $this->dynBackConv[$dynIdx] . "\n";
+        } else {
+            $out .= $this->noteThrowBack($slotAddr, $tmp, null);
         }
         $taddr = $this->ssa->allocReg();
         $out .= '  ' . $taddr . ' = ptrtoint ptr ' . $tmp . " to i64\n";
@@ -5483,6 +5485,7 @@ trait EmitLlvmCalls
         $out .= '  store i64 ' . $this->lastValue . ', ptr ' . $tmp . "\n";
         $taddr = $this->ssa->allocReg();
         $out .= '  ' . $taddr . ' = ptrtoint ptr ' . $tmp . " to i64\n";
+        $out .= $this->noteThrowBack($slotAddr, $tmp, $a->type);
         $this->refBoxSlot = $slotAddr;
         $this->refBoxTmp = $tmp;
         $this->lastValue = $taddr;

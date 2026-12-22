@@ -3264,6 +3264,18 @@ final class EmitLlvm implements EmitVisitor
     /** @var string[] the converted scratch ('' = none) */
     private array $dynBackTmps = [];
     private int $dynCallDepth = 0;
+    /* By-reference scratch copies of the call being emitted, converted back on its throw edge too
+     * ({@see EmitLlvmLocals::noteThrowBack}). Parallel lists. */
+    /** @var string[] "the scratch is filled" slots */
+    private array $throwBackFlags = [];
+    /** @var string[] slots holding the caller's slot address */
+    private array $throwBackAddrs = [];
+    /** @var string[] the scratch */
+    private array $throwBackTmps = [];
+    /** @var array<int, ?Type> the caller's type: write a cell scratch back into it; null: rebox a raw one */
+    private array $throwBackTypes = [];
+    /** @var string[] slots holding an erased array base ('' = none) */
+    private array $throwBackBases = [];
     /** @var string[] */
     private array $preEvalRegs = [];
     /** @var string[] */
@@ -3301,6 +3313,7 @@ final class EmitLlvm implements EmitVisitor
             }
         }
         $dynMark = \count($this->dynBack);
+        $throwMark = \count($this->throwBackTmps);
         $k = $n->kind;
         $dynCall = $k === Node::KIND_CALL || $k === Node::KIND_METHOD_CALL || $k === Node::KIND_STATIC_CALL
             || $k === Node::KIND_NEW_OBJ || $k === Node::KIND_INVOKE;
@@ -3315,7 +3328,9 @@ final class EmitLlvm implements EmitVisitor
         }
         if ($dynCall) {
             $this->dynCallDepth = $this->dynCallDepth - 1;
-            if (\count($this->dynBack) > $dynMark) { $out = $this->wrapDynBack($out, $dynMark, $n); }
+            if (\count($this->dynBack) > $dynMark || \count($this->throwBackTmps) > $throwMark) {
+                $out = $this->wrapDynBack($out, $dynMark, $throwMark, $n);
+            }
         }
         foreach ($this->consumedOperands($n) as $op) {
             if ($op instanceof StoreLocal && \str_starts_with($op->name, '__fb_')) {

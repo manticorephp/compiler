@@ -1854,15 +1854,19 @@ trait EmitLlvmLocals
 
     /**
      * `$ir` (the call of `$n`) followed by what its `$o->$name` arguments owe ({@see emitDynPropByRefAddr}), on the
-     * return edge and on the throw edge: php keeps the callee's write when it throws.
+     * return edge and on the throw edge: php keeps the callee's write when it throws. On the throw edge also the
+     * write-backs the call makes itself after returning ({@see noteThrowBack}).
      */
-    private function wrapDynBack(string $ir, int $mark, Node $n): string
+    private function wrapDynBack(string $ir, int $mark, int $throwMark, Node $n): string
     {
         $keep = $this->lastValue;
         $keepT = $this->lastValueType;
         $init = '';
         for ($i = $mark; $i < \count($this->dynBack); $i = $i + 1) {
             $init .= '  store i64 0, ptr ' . $this->dynBackFlags[$i] . "\n  store i64 0, ptr " . $this->dynBackConv[$i] . "\n";
+        }
+        for ($i = $throwMark; $i < \count($this->throwBackTmps); $i = $i + 1) {
+            $init .= '  store i64 0, ptr ' . $this->throwBackFlags[$i] . "\n";
         }
         if ($this->nothrow === null) {
             $out = $init . $ir . $this->dynBackIr($mark, false);
@@ -1875,7 +1879,7 @@ trait EmitLlvmLocals
             $region = $this->ehInvokeRegion($region, $pad, -1);
             $padIr = $this->ehPad($pad);
             $thrown = $this->ehPadObj;
-            $padIr .= $this->dynBackIr($mark, true)
+            $padIr .= $this->throwBackIr($throwMark) . $this->dynBackIr($mark, true)
                 . $this->ehMarkRaise($this->emitRethrowAt($thrown), \Compile\Mir\NothrowSummary::ownLive($n));
             $out = $init . $region . $padIr . $done . ":\n" . $this->dynBackIr($mark, false);
         }
@@ -1884,8 +1888,69 @@ trait EmitLlvmLocals
         \array_splice($this->dynBackFlags, $mark);
         \array_splice($this->dynBackConv, $mark);
         \array_splice($this->dynBackTmps, $mark);
+        \array_splice($this->throwBackFlags, $throwMark);
+        \array_splice($this->throwBackAddrs, $throwMark);
+        \array_splice($this->throwBackTmps, $throwMark);
+        \array_splice($this->throwBackTypes, $throwMark);
+        \array_splice($this->throwBackBases, $throwMark);
         $this->lastValue = $keep;
         $this->lastValueType = $keepT;
+        return $out;
+    }
+
+    /**
+     * The scratch `$tmp` now stands for the caller's slot: should the call throw, the callee has already released
+     * what that slot holds, so it takes the scratch back there too. `$type` null: {@see EmitLlvmCalls::
+     * emitByRefCellRebox}, else {@see EmitLlvmCalls::emitByRefCellWriteBack}.
+     */
+    private function noteThrowBack(string $slotAddr, string $tmp, ?Type $type): string
+    {
+        if ($this->dynCallDepth === 0 || $this->nothrow === null) { return ''; }
+        $flag = $this->ssa->allocReg();
+        $addr = $this->ssa->allocReg();
+        $out = '  ' . $flag . " = alloca i64\n  " . $addr . " = alloca i64\n"
+            . '  store i64 ' . $slotAddr . ', ptr ' . $addr . "\n";
+        $base = '';
+        $eb = $type === null ? ($this->byRefElemBase[$tmp] ?? '') : '';
+        if ($eb !== '') {
+            $base = $this->ssa->allocReg();
+            $out .= '  ' . $base . " = alloca ptr\n  store ptr " . $eb . ', ptr ' . $base . "\n";
+        }
+        $this->throwBackFlags[] = $flag;
+        $this->throwBackAddrs[] = $addr;
+        $this->throwBackTmps[] = $tmp;
+        $this->throwBackTypes[] = $type;
+        $this->throwBackBases[] = $base;
+        return $out . '  store i64 1, ptr ' . $flag . "\n";
+    }
+
+    private function throwBackIr(int $mark): string
+    {
+        $out = '';
+        for ($i = $mark; $i < \count($this->throwBackTmps); $i = $i + 1) {
+            $f = $this->ssa->allocReg();
+            $some = $this->ssa->allocReg();
+            $go = $this->ssa->allocLabel('throwback');
+            $done = $this->ssa->allocLabel('throwback.done');
+            $sa = $this->ssa->allocReg();
+            $out .= '  ' . $f . ' = load i64, ptr ' . $this->throwBackFlags[$i] . "\n"
+                . '  ' . $some . ' = icmp ne i64 ' . $f . ", 0\n"
+                . '  br i1 ' . $some . ', label %' . $go . ', label %' . $done . "\n" . $go . ":\n"
+                . '  ' . $sa . ' = load i64, ptr ' . $this->throwBackAddrs[$i] . "\n";
+            $tmp = $this->throwBackTmps[$i];
+            $type = $this->throwBackTypes[$i];
+            if ($type !== null) {
+                $out .= $this->emitByRefCellWriteBack($tmp, $sa, $type);
+            } else {
+                if ($this->throwBackBases[$i] !== '') {
+                    $eb = $this->ssa->allocReg();
+                    $out .= '  ' . $eb . ' = load ptr, ptr ' . $this->throwBackBases[$i] . "\n";
+                    $this->byRefElemBase[$tmp] = $eb;
+                }
+                $out .= $this->emitByRefCellRebox([$sa], [$tmp]);
+            }
+            $out .= '  br label %' . $done . "\n" . $done . ":\n";
+        }
         return $out;
     }
 
