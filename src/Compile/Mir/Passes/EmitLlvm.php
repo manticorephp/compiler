@@ -5173,7 +5173,8 @@ final class EmitLlvm implements EmitVisitor
     private function erasedPropByRef(PropertyAccess_ $pa): bool
     {
         $k = $pa->object->type->kind;
-        return $this->dynCallDepth > 0 && $pa->type->kind === Type::KIND_CELL
+        // a plain local receiver has its own write-back ({@see EmitLlvmCalls::emitRefValueSlot})
+        return $this->dynCallDepth > 0 && $pa->type->kind === Type::KIND_CELL && $pa->object->kind !== Node::KIND_LOAD_LOCAL
             && ($k === Type::KIND_CELL || $k === Type::KIND_UNKNOWN);
     }
 
