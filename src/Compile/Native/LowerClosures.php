@@ -1973,6 +1973,24 @@ trait LowerClosures
         return $root instanceof LoadLocal || $root instanceof \Compile\Mir\PropertyAccess_ || $root instanceof \Compile\Mir\StaticProp_;
     }
 
+    /** May the call `$a` hand back a reference (`function &f()`)? By name for a method, any closure for an invoke. */
+    private function mayReturnRef(Node $a): bool
+    {
+        if ($a instanceof Call) {
+            return ($this->callees[$a->function] ?? null)?->returnsByRef ?? false;
+        }
+        $want = $a instanceof \Compile\Mir\MethodCall_ || $a instanceof \Compile\Mir\StaticCall_ ? '__' . \strtolower($a->method) : '';
+        if ($want === '' && !($a instanceof Invoke_)) {
+            return false;
+        }
+        foreach ($this->callees as $name => $fd) {
+            if ($fd->returnsByRef && ($want === '' ? \str_starts_with((string)$name, '__closure_') : \str_ends_with(\strtolower((string)$name), $want))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * Argument `$a` (#`$i`) of a dynamic call where some target takes that parameter by reference ({@see dynRefPos}): a
      * fresh REF cell of the variable's box (a by-value target's thunk reads the value through it, a by-ref one binds the
@@ -1985,7 +2003,8 @@ trait LowerClosures
             // ("must be passed by reference" where php says "Cannot modify readonly property")
             return -1;
         }
-        if (!$this->fd->isPrelude && ($a instanceof Call || $a instanceof Invoke_ || $a instanceof \Compile\Mir\MethodCall_ || $a instanceof \Compile\Mir\StaticCall_
+        // a by-reference-returning callee's result binds in php: keep the refusal until it writes through here
+        if (!$this->fd->isPrelude && !$this->mayReturnRef($a instanceof \Compile\Mir\StoreLocal ? $a->value : $a) && ($a instanceof Call || $a instanceof Invoke_ || $a instanceof \Compile\Mir\MethodCall_ || $a instanceof \Compile\Mir\StaticCall_
             || ($a instanceof LoadLocal && \str_starts_with($a->name, '__fb_'))
             || ($a instanceof \Compile\Mir\StoreLocal && \str_starts_with($a->name, '__fb_') && !VivifyRefArgs::isSendValue($a)))) {
             // a call result at a by-ref position: php passes a copy (a Notice), the target's writes are lost

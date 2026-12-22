@@ -25,3 +25,12 @@ function t(): void
 t();
 try { f($top); echo "no error\n"; } catch (TypeError $e) { echo "TypeError\n"; }
 var_dump($top);
+// an implicitly nullable typed parameter takes the null
+function mx(): mixed { return 2; }
+$imp = function (int &$p = null) { $p = 7; };
+$a = [null];
+$imp($a[0]);
+var_dump($a[0]);
+$m = mx();
+$imp($m);
+var_dump($m);

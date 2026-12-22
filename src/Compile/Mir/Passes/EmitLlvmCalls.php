@@ -3213,6 +3213,9 @@ trait EmitLlvmCalls
         $pi = 0;
         $padDrops = '';
         $erasedArgDrops = '';
+        /** @var array<int, array{0: string, 1: string}> $heldArgs [word, release flavor] of the temporaries a refused
+         *  later argument must give back before it throws */
+        $heldArgs = [];
         /** @var string[] $intArgBoxes */
         $intArgBoxes = [];
         /** @var string[] $argRegs the argument words, in call order */
@@ -3397,7 +3400,8 @@ trait EmitLlvmCalls
                 $rpi = $capCnt + $pi;
                 if ($this->isByRefAddressable($a) && $this->byRefNeedsCellUnbox($a, $calleeParams, $rpi)) {
                     // a user closure's scalar parameter refuses php's null, as a function's does
-                    $errCtx = $this->frame->isPrelude ? '' : '{closure}(): Argument #' . (string)($pi + 1)
+                    // (an implicitly nullable `int &$p = null` takes it)
+                    $errCtx = $this->frame->isPrelude || ($this->sigs->paramDefaults[$fn][$rpi] ?? null) instanceof \Compile\Mir\NullConst ? '' : '{closure}(): Argument #' . (string)($pi + 1)
                         . ' ($' . (string)($this->sigs->paramNames[$fn][$rpi] ?? '') . ') ';
                     $out .= $this->emitByRefCellUnboxArg($a, $calleeParams[$rpi] ?? null, $errCtx);
                     $invReboxSlots[] = $this->refBoxSlot;
@@ -3409,15 +3413,23 @@ trait EmitLlvmCalls
                     $invBoxTypes[] = $a->type;
                 } elseif ($this->isByRefAddressable($a)) {
                     $out .= $this->byRefAddrOf($a);
+                } elseif (!$this->frame->isPrelude && !$iv->byValue && VivifyRefArgs::isSendValue($a)) {
+                    $out .= $this->emitNode($a);
+                    $af = $this->freshRcArgFlavor($a) ?: ($this->isFreshStringTemp($a) ? 'str' : '');
+                    if ($af !== '') {
+                        $out .= $this->coerceToI64();
+                        $out .= $this->rcReleaseReg($this->lastValue, $af);
+                    }
+                    $out .= $this->releaseHeldArgs($heldArgs);
+                    $out .= $this->emitThrowIf('true', 'Error', '{closure}(): Argument #' . (string)($pi + 1)
+                        . ' ($' . (string)($this->sigs->paramNames[$fn][$rpi] ?? '') . ') could not be passed by reference');
+                    $this->lastValue = '0';
+                    $this->lastValueType = 'i64';
                 } else {
                     // Not an lvalue — back it with a throwaway slot so the
                     // callee's write lands somewhere (PHP discards it).
                     $out .= $this->emitRefValueSlot($a, $calleeParams[$capCnt + $pi] ?? null, -1, $pi);
                     $padDrops .= $this->lastRefSlotDrop;
-                    if (!$this->frame->isPrelude && !$iv->byValue && VivifyRefArgs::isSendValue($a)) {
-                        $out .= $this->emitThrowIf('true', 'Error', '{closure}(): Argument #' . (string)($pi + 1)
-                            . ' ($' . (string)($this->sigs->paramNames[$fn][$rpi] ?? '') . ') could not be passed by reference');
-                    }
                 }
                 $out .= $this->coerceToI64();
                 $argList .= ', i64 ' . $this->lastValue;
@@ -3431,8 +3443,9 @@ trait EmitLlvmCalls
             // nothing, since the value operand must be computed regardless (an
             // argument is evaluated exactly once, `$f($i++)` included).
             if ($dynMask !== '' && ($refGate & (1 << $pi)) !== 0) {
-                $out .= $this->emitDynByRefArg($a, $dynMask, $pi, $dynRawMask, $dynFp, !$iv->byValue && VivifyRefArgs::isSendValue($a));
+                $out .= $this->emitDynByRefArg($a, $dynMask, $pi, $dynRawMask, $dynFp, !$iv->byValue && VivifyRefArgs::isSendValue($a), $heldArgs);
                 $erasedArgDrops .= $this->dynRefDrop;
+                if ($this->dynRefHeld !== '') { $heldArgs[] = [$this->dynRefHeld, 'cell']; }
                 $argList .= ', i64 ' . $this->lastValue;
                 $argRegs[] = $this->lastValue;
                 $argTypes .= ', i64';
@@ -3475,13 +3488,17 @@ trait EmitLlvmCalls
                 $st = $this->lastValueType;
                 $out .= $this->coerceToI64();
                 $erasedArgDrops .= $this->rcReleaseReg($this->lastValue, $af);
+                $heldArgs[] = [$this->lastValue, $af];
                 $this->lastValue = $sv;
                 $this->lastValueType = $st;
             }
             // One representation for a known and a dynamic callee
             // ({@see closureArgRepr}); only a KNOWN cell param refines it.
             $out .= $this->closureArgRepr($a->type, $known ? $pt : null, $a);
-            if ($ownsBox) { $erasedArgDrops .= $this->cellBoxTempDrop($a->type, $this->lastValue, $a); }
+            if ($ownsBox) {
+                $erasedArgDrops .= $this->cellBoxTempDrop($a->type, $this->lastValue, $a);
+                $heldArgs[] = [$this->lastValue, 'cell'];
+            }
             // The box an INT arg became is this call site's own ({@see
             // EmitLlvmBuiltins::cellBoxTempDrop}): given back once the callee ran.
             if ($a->type->kind === Type::KIND_INT && $this->isCellBoxableArg($a->type)) {
@@ -4731,9 +4748,10 @@ trait EmitLlvmCalls
      * creates whenever the mask bit turns out to be 0. A named compile error is
      * the honest answer; a silently mutated array is not.
      */
-    private function emitDynByRefArg(Node $a, string $maskReg, int $pi, string $rawMask = '', string $fpReg = '', bool $sendValue = false): string
+    private function emitDynByRefArg(Node $a, string $maskReg, int $pi, string $rawMask = '', string $fpReg = '', bool $sendValue = false, array $heldArgs = []): string
     {
         $this->dynRefDrop = '';
+        $this->dynRefHeld = '';
         $this->dynRefSlot = '';
         $this->dynRefTmp = '';
         $this->dynRefBit = '';
@@ -4791,9 +4809,9 @@ trait EmitLlvmCalls
             // Not an lvalue. The scratch owns a count of the value: the callee's write releases the old one, so
             // whatever is in it after the call is given back. A call result passes as that copy (php: a Notice);
             // anything else is php's Error when the callee takes it by reference.
-            $owned = $this->closureArgOwnsBox($a->type, null) || $this->freshRcArgFlavor($a) !== '';
+            $owned = $this->closureArgOwnsBox($a->type, null) || $this->freshRcArgFlavor($a) !== '' || $this->isFreshStringTemp($a);
             if ($sendValue) {
-                $out .= $this->emitDynSendValueError($maskReg, $fpReg, $pi, $owned ? $val : '');
+                $out .= $this->emitDynSendValueError($maskReg, $fpReg, $pi, $owned ? \array_merge($heldArgs, [[$val, 'cell']]) : $heldArgs);
             }
             if (!$owned) {
                 $this->rt->needsTagged = true;
@@ -4805,6 +4823,7 @@ trait EmitLlvmCalls
             $left = $this->ssa->allocReg();
             $this->dynRefDrop = '  ' . $left . ' = load i64, ptr ' . $tmp . "\n"
                 . '  call void @__mir_cell_drop(i64 ' . $left . ")\n";
+            $this->dynRefHeld = $val;
             $addrT = $this->ssa->allocReg();
             $out .= '  ' . $addrT . ' = ptrtoint ptr ' . $tmp . " to i64\n";
             $out .= $this->dynByRefSelect($maskReg, $pi, $addrT, $val);
@@ -4909,8 +4928,10 @@ trait EmitLlvmCalls
     /**
      * php's `Error` for a by-value expression reaching a by-reference parameter of the closure run-time `$fpReg` names,
      * raised when the mask says so. The parameter's name comes from the closure the pointer matches.
+     *
+     * @param array<int, array{0: string, 1: string}> $held
      */
-    private function emitDynSendValueError(string $maskReg, string $fpReg, int $pi, string $drop): string
+    private function emitDynSendValueError(string $maskReg, string $fpReg, int $pi, array $held): string
     {
         $out = $this->dynByRefBit($maskReg, $pi);
         $bit = $this->lastIsRef;
@@ -4923,10 +4944,9 @@ trait EmitLlvmCalls
         }
         $msg = static fn (string $p): string => '{closure}(): Argument #' . (string)($pi + 1)
             . ($p === '' ? '' : ' ($' . $p . ')') . ' could not be passed by reference';
-        $release = $drop === '' ? '' : '  call void @__mir_cell_drop(i64 ' . $drop . ")\n";
         $fail = $this->ssa->allocLabel('sendval.throw');
         $ok = $this->ssa->allocLabel('sendval.ok');
-        $out .= '  br i1 ' . $bit . ', label %' . $fail . ', label %' . $ok . "\n" . $fail . ":\n" . $release;
+        $out .= '  br i1 ' . $bit . ', label %' . $fail . ', label %' . $ok . "\n" . $fail . ":\n" . $this->releaseHeldArgs($held);
         $first = (string)(\reset($names) ?: '');
         if ($fpReg !== '' && \count(\array_unique($names)) > 1) {
             foreach ($names as $cname => $p) {
@@ -4938,6 +4958,14 @@ trait EmitLlvmCalls
         }
         $out .= $this->emitThrowIf('true', 'Error', $msg($first));
         return $out . '  br label %' . $ok . "\n" . $ok . ":\n";
+    }
+
+    /** @param array<int, array{0: string, 1: string}> $held [word, release flavor] */
+    private function releaseHeldArgs(array $held): string
+    {
+        $out = '';
+        foreach ($held as [$word, $flavor]) { $out .= $this->rcReleaseReg($word, $flavor); }
+        return $out;
     }
 
     /** Named fatal when the runtime mask binds `$pi` by reference but the
@@ -4998,6 +5026,8 @@ trait EmitLlvmCalls
     private bool $dynRefUnbox = false;
     /** IR that releases what a by-value argument's scratch holds after the call ('' = none). */
     private string $dynRefDrop = '';
+    /** The scratch's word, owned until the call returns ('' = none). */
+    private string $dynRefHeld = '';
     /** The `%isref` predicate {@see dynByRefSelect} just produced. */
     private string $lastIsRef = '';
 
