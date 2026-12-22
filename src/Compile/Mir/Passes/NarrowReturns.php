@@ -117,6 +117,9 @@ final class NarrowReturns implements Pass
         $lastRunMoved = false;
         /** @var array<string, bool> $lastMovedNames */
         $lastMovedNames = [];
+        // A light round that still moved something disagrees with the full run (it re-infers with stale tables): the
+        // full run undoes it and reports that as a move, so the shortcut would never end. Tried once, then full runs.
+        $shortcutOff = false;
         $max = \count($module->functions) + 2;
         /** @var array<string, bool> $narrowedNames */
         $narrowedNames = [];
@@ -163,7 +166,7 @@ final class NarrowReturns implements Pass
                     // can have changed facts after its walk. The last full run has to
                     // have moved nothing.
                     $mustInfer = $this->needsFullInfer && (!$this->moduleTyped || $lastRunMoved);
-                    if ($mustInfer && $lastRunMoved && $this->moduleTyped && $light !== null
+                    if ($mustInfer && $lastRunMoved && $this->moduleTyped && $light !== null && !$shortcutOff
                         && \getenv('MANTICORE_NARROW_NOSHORTCUT') !== '1') {
                         // The last full run moved facts after its walk read them. Its neighbours re-infer from the
                         // moved set alone; only a move there needs another full run to close the fixpoint.
@@ -172,6 +175,7 @@ final class NarrowReturns implements Pass
                         $left = $light->reinferAfterMoved($module, $lastMovedNames);
                         \Compile\Stats::step($stage . ' (moved ' . (string)$left . ')', $inferT, -1, -1);
                         if ($left === 0) { break; }
+                        $shortcutOff = true;
                         $lastMovedNames = [];
                     }
                     if (!$mustInfer) {
