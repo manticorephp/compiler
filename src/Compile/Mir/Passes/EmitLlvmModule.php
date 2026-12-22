@@ -1453,7 +1453,19 @@ trait EmitLlvmModule
                 $bodySink->write($this->boxByRefCapturedParamIr($fn, $bname));
                 continue;
             }
-            $bodySink->write($this->newOwnedBoxIr($bname, '0'));
+            $bodySink->write($this->newOwnedBoxIr($bname, $this->emptyBoxWord($bname)));
+        }
+        // a `static` / `global` name a by-ref foreach rebinds: its slot points at the cell until then
+        /** @var array<string, Type> $bound */
+        $bound = [];
+        if ($fn->name !== '__main') { LocalSlots::boundForeachTypes($fn->body, $bound); }
+        foreach ($bound as $bname => $_) {
+            if (!isset($this->locals->globalBacked[$bname]) || isset($this->locals->slots[$bname])) { continue; }
+            $slot = $this->ssa->allocReg();
+            $ga = $this->ssa->allocReg();
+            $bodySink->write('  ' . $slot . " = alloca i64\n  " . $ga . ' = ptrtoint ptr '
+                . $this->locals->globalBacked[$bname] . " to i64\n  store i64 " . $ga . ', ptr ' . $slot . "\n");
+            $this->locals->slots[$bname] = $slot;
         }
         // One i1 per global-backed name this function unsets: `unset($static)`
         // breaks the BINDING for the rest of this call and leaves the storage
@@ -1989,6 +2001,14 @@ trait EmitLlvmModule
      * on) and a second alloca keeps it, so the exit release still finds the
      * box after `$name = &$other` rebinds the slot.
      */
+    /** What a box holds before any store: null for a cell, which would read the word 0 as float 0.0. */
+    private function emptyBoxWord(string $name): string
+    {
+        $k = ($this->locals->byRefCaptured[$name] ?? null)?->kind;
+        return isset($this->locals->refCellTargets[$name]) || $k === Type::KIND_CELL || $k === Type::KIND_UNKNOWN
+            ? (string)\Compile\MemoryAbi::CELL_NULL : '0';
+    }
+
     private function newOwnedBoxIr(string $name, string $init): string
     {
         $box = $this->ssa->allocReg();
@@ -2792,7 +2812,7 @@ trait EmitLlvmModule
             if (!isset($this->locals->slots[$bname])) { continue; }
             if (isset($this->locals->refLocals[$bname])) { continue; }
             if (isset($this->locals->globalBacked[$bname])) { continue; }
-            $body .= $this->newOwnedBoxIr($bname, '0');
+            $body .= $this->newOwnedBoxIr($bname, $this->emptyBoxWord($bname));
         }
         // A global cell whose default is not a link-time constant (an array
         // literal on a static property) is built HERE, before any top-level

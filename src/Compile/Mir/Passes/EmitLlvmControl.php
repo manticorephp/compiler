@@ -1534,9 +1534,26 @@ trait EmitLlvmControl
         return $out;
     }
 
+    /**
+     * A by-ref foreach rebinds its `$v`: from the loop on a `static` / `global` name of a function is a reference
+     * local (its slot holds the cell's address until an element is bound). Top level keeps the cell: functions read it.
+     */
+    private function leaveGlobalForBoundRef(Foreach_ $fe): void
+    {
+        if (!$fe->bindRef || !$fe->body instanceof \Compile\Mir\Block || $this->frame->name === '__main') { return; }
+        $first = $fe->body->stmts[0] ?? null;
+        if (!$first instanceof \Compile\Mir\RefAddr_) { return; }
+        $v = $first->target;
+        if (!isset($this->locals->globalBacked[$v]) || !isset($this->locals->slots[$v])) { return; }
+        unset($this->locals->globalBacked[$v]);
+        $this->locals->refLocals[$v] = true;
+        $this->locals->refParamTypes[$v] = $first->lvalue->type;
+    }
+
     private function emitForeach(Foreach_ $n): string
     {
         $fe = $n;
+        $this->leaveGlobalForBoundRef($fe);
         if ($fe->byRef && ($this->isGeneratorType($fe->array->type)
             || ($this->isTraversableType($fe->array->type)
                 && !\str_starts_with($fe->array->type->class ?? '', 'Manticore\\Ds\\')

@@ -124,7 +124,10 @@ trait EmitLlvmGenerator
         $bound = [];
         \Compile\Mir\LocalSlots::boundForeachTypes($fn->body, $bound);
         foreach ($fn->params as $p) { if ($p->byRef) { unset($bound[$p->name]); } }
-        foreach ($bound as $bn => $_) { $locals['@unb.' . $bn] = \count($locals); }
+        foreach ($bound as $bn => $_) {
+            // a `static` / `global` name points at its own cell until bound ({@see leaveGlobalForBoundRef})
+            $locals[isset($this->locals->globalBacked[$bn]) ? $bn : '@unb.' . $bn] ??= \count($locals);
+        }
         $frameSize = self::GEN_HEADER + 8 * \count($locals);
 
         // THIS function's ownership facts. The emit frame is shared across
@@ -302,6 +305,13 @@ trait EmitLlvmGenerator
             if (isset($genBoxed[$bn])) { continue; }
             $at = $this->ssa->allocReg();
             $out .= '  ' . $at . ' = getelementptr inbounds i8, ptr ' . $fr . ', i64 ' . (string)(self::GEN_HEADER + 8 * $locals[$bn]) . "\n";
+            if (isset($this->locals->globalBacked[$bn])) {
+                // a `static` / `global` name: unbound, a store through the reference lands in its cell
+                $ga = $this->ssa->allocReg();
+                $out .= '  ' . $ga . ' = ptrtoint ptr ' . $this->locals->globalBacked[$bn] . " to i64\n";
+                $out .= '  store i64 ' . $ga . ', ptr ' . $at . "\n";
+                continue;
+            }
             $cur = $this->ssa->allocReg();
             $out .= '  ' . $cur . ' = load i64, ptr ' . $at . "\n";
             if (!isset($paramNames[$bn]) && ($bt->kind === Type::KIND_CELL || $bt->kind === Type::KIND_UNKNOWN)) {
@@ -337,7 +347,7 @@ trait EmitLlvmGenerator
             $this->locals->refParamTypes[$gbn] = Type::cell();
         }
         foreach ($bound as $bn => $bt) {
-            if (isset($genBoxed[$bn])) { continue; }
+            if (isset($genBoxed[$bn]) || isset($this->locals->globalBacked[$bn])) { continue; }
             $this->locals->refLocals[$bn] = true;
             $this->locals->refParamTypes[$bn] = $bt;
         }

@@ -38,3 +38,11 @@ $some = [1, 2];
 foreach ($some as &$last) { $last *= 5; }
 $last = 8;
 echo json_encode($some), "\n";
+function un(array $r) { foreach ($r as &$v) {} var_dump($v, $v === null); }
+function gst(array $r) { static $v = 1; yield $v; foreach ($r as &$v) { $v *= 2; yield $v; } $v = 7; yield $v; }
+function ggl(array $r) { global $gv; yield $gv; foreach ($r as &$gv) { $gv *= 2; yield $gv; } $gv = 7; yield $gv; }
+un([]);
+$z = []; foreach ($z as &$top) {} var_dump($top);
+foreach ([[], [1], []] as $a) { foreach (gst($a) as $x) { echo $x, ","; } echo "\n"; }
+$gv = 1;
+foreach ([[], [1], []] as $a) { foreach (ggl($a) as $x) { echo $x, ","; } echo $gv, "\n"; }
