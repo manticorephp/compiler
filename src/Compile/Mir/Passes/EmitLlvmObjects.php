@@ -4291,6 +4291,7 @@ trait EmitLlvmObjects
     /** `$r = &fn(...)` — store the by-ref return address into $r's slot. */
     private function emitRefBind(RefBind_ $n): string
     {
+        $this->leaveGlobalForRef($n->target, $n->call->type);
         if (!isset($this->locals->slots[$n->target])) {
             $slot = $this->ssa->allocReg();
             $this->locals->slots[$n->target] = $slot;
@@ -4316,6 +4317,7 @@ trait EmitLlvmObjects
      *  when the lvalue is not addressable (unknown class / non-vec element). */
     private function emitRefAddr(RefAddr_ $n): string
     {
+        $this->leaveGlobalForRef($n->target, $n->lvalue->type);
         if (!isset($this->locals->slots[$n->target])) {
             $slot = $this->ssa->allocReg();
             $this->locals->slots[$n->target] = $slot;

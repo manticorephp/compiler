@@ -122,7 +122,7 @@ trait EmitLlvmGenerator
         // points at a frame word of its own. ponytail: a value left in that word is not released with the frame.
         /** @var array<string, \Compile\Mir\Type> $bound */
         $bound = [];
-        \Compile\Mir\LocalSlots::boundForeachTypes($fn->body, $bound);
+        \Compile\Mir\LocalSlots::boundRefTypes($fn->body, $bound);
         foreach ($fn->params as $p) { if ($p->byRef) { unset($bound[$p->name]); } }
         foreach ($bound as $bn => $_) {
             // a `static` / `global` name points at its own cell until bound ({@see leaveGlobalForBoundRef})

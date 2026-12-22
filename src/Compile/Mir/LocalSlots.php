@@ -290,19 +290,30 @@ final class LocalSlots
         return $first instanceof RefAddr_ ? $first : null;
     }
 
-    /** @param array<string, Type> $out each `$v` bound per element under `$n` (a closure's body is its own frame) */
-    public static function boundForeachTypes(Node $n, array &$out): void
+    /**
+     * Each local under `$n` that a reference binding rebinds on some paths only (a closure's body is its own
+     * frame): a by-ref foreach bound per element, or a `=&` that is not a direct statement of the body. The
+     * emitter's ref-local model is textual, so such a name must be a reference on every path.
+     *
+     * @param array<string, Type> $out
+     */
+    public static function boundRefTypes(Node $n, array &$out, bool $direct = true): void
     {
         $bound = self::boundForeachRef($n);
         if ($bound !== null) {
             $out[$bound->target] = $bound->lvalue->type;
+        } elseif (!$direct && $n instanceof RefAddr_) {
+            $out[$n->target] = $n->erased ? Type::unknown() : $n->lvalue->type;
+        } elseif (!$direct && $n instanceof RefBind_) {
+            $out[$n->target] = $n->call->type;
         }
+        $direct = $direct && $n instanceof Block;
         foreach (Walk::children($n) as $c) {
-            self::boundForeachTypes($c, $out);
+            self::boundRefTypes($c, $out, $direct);
         }
     }
 
-    private function noteByRefCaptured(string $name, Type $type): void
+    public function noteByRefCaptured(string $name, Type $type): void
     {
         $prev = $this->byRefCaptured[$name] ?? null;
         $this->byRefCaptured[$name] = ($prev === null || $prev->kind === $type->kind) ? $type : Type::cell();

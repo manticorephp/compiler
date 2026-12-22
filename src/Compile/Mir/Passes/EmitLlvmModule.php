@@ -1435,6 +1435,7 @@ trait EmitLlvmModule
         $this->locals->collectUnsetNames($fn->body);
         $this->locals->byRefCaptured = [];
         $this->locals->collectByRefCaptured($fn->body);
+        $this->noteBoundRefLocals($fn->body);
         $refCellNames = [];
         if ($this->locals->byRefCaptured !== [] && !$this->frame->returnsByRef) {
             $this->locals->collectRefCellSet($fn->body);
@@ -1458,7 +1459,7 @@ trait EmitLlvmModule
         // a `static` / `global` name a by-ref foreach rebinds: its slot points at the cell until then
         /** @var array<string, Type> $bound */
         $bound = [];
-        if ($fn->name !== '__main') { LocalSlots::boundForeachTypes($fn->body, $bound); }
+        if ($fn->name !== '__main') { LocalSlots::boundRefTypes($fn->body, $bound); }
         foreach ($bound as $bname => $_) {
             if (!isset($this->locals->globalBacked[$bname]) || isset($this->locals->slots[$bname])) { continue; }
             $slot = $this->ssa->allocReg();
@@ -2199,6 +2200,19 @@ trait EmitLlvmModule
         return $out;
     }
 
+    /** A conditionally rebound local lives in a box from entry, as a by-ref captured one does; a by-ref
+     *  param (already a refLocal) holds the caller's address and stays as it is. */
+    private function noteBoundRefLocals(Node $body): void
+    {
+        /** @var array<string, Type> $bound */
+        $bound = [];
+        LocalSlots::boundRefTypes($body, $bound);
+        foreach ($bound as $name => $type) {
+            if (isset($this->locals->refLocals[$name])) { continue; }
+            $this->locals->noteByRefCaptured($name, $type);
+        }
+    }
+
     /** The flavor the value inside `$name`'s box is released with: a CELL for a
      *  ref-cell target (its slot is retyped), the local's own otherwise. */
     private function ownedBoxFlavor(string $name): string
@@ -2808,6 +2822,7 @@ trait EmitLlvmModule
         // prologue plants, so a store here releases what it overwrites.
         $this->locals->byRefCaptured = [];
         $this->locals->collectByRefCaptured($fn->body);
+        $this->noteBoundRefLocals($fn->body);
         foreach ($this->locals->byRefCaptured as $bname => $_) {
             if (!isset($this->locals->slots[$bname])) { continue; }
             if (isset($this->locals->refLocals[$bname])) { continue; }

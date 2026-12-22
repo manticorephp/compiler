@@ -1790,7 +1790,7 @@ trait InferScans
             // being flow-insensitive, before the loop too. The slot agrees.
             /** @var array<string, Type> $boundTypes */
             $boundTypes = [];
-            \Compile\Mir\LocalSlots::boundForeachTypes($fn->body, $boundTypes);
+            \Compile\Mir\LocalSlots::boundRefTypes($fn->body, $boundTypes);
             foreach ($boundTypes as $bname => $bt) {
                 $bcell = $cells[$bname] ?? '';
                 if ($bcell === '') { continue; }
@@ -2099,7 +2099,7 @@ trait InferScans
             // A by-ref foreach binding a global reads it in the element's representation: that joins in as a store.
             /** @var array<string, Type> $boundTypes */
             $boundTypes = [];
-            \Compile\Mir\LocalSlots::boundForeachTypes($fn->body, $boundTypes);
+            \Compile\Mir\LocalSlots::boundRefTypes($fn->body, $boundTypes);
             foreach ($boundTypes as $bname => $bt) {
                 if (!isset($active[$bname]) || $bt->kind === Type::KIND_UNKNOWN) { continue; }
                 $observed[$bname] = isset($observed[$bname]) ? $this->unionTypes($observed[$bname], $bt) : $bt;
