@@ -3055,7 +3055,7 @@ trait LowerArrays
         }
         // a cell the frame does not own (a `mixed` param) is walked as a copy the loop owns, when nothing else names it
         // (the writes are then unobservable); an owned one is separated in place and stored back
-        $copy = !isset($this->ownLocals[$s->name]) || !$this->ownsBuffer($s->name, false);
+        $copy = !isset($this->ownLocals[$s->name]);
         if ($copy && self::namedCount($this->fd->body, $s->name, $s) !== 0) {
             $this->reject('by-ref foreach over borrowed cell $' . $s->name, $s->type->toString());
         }
