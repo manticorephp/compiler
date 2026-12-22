@@ -314,6 +314,9 @@ trait EmitLlvmGenerator
             $this->locals->refParamTypes[$gbn] = Type::cell();
         }
         $this->locals->ownedBoxes = [];
+        // a generator frame owns no element boxes; the previous function's slots are not its own
+        $this->locals->elemRefBoxes = [];
+        $this->locals->elemRefTargets = [];
         $this->locals->aliasLocals = [];
         $this->frame->returnType = $fn->returnType;
         $this->frame->erasedArrayReturn = false;
@@ -554,6 +557,11 @@ trait EmitLlvmGenerator
                 $locals["@try.pv." . (string)$tc->genPendSlot] = \count($locals);
             }
         } elseif ($n->kind === Node::KIND_FOREACH) {
+            $first = $n->bindRef && $n->body instanceof \Compile\Mir\Block ? ($n->body->stmts[0] ?? null) : null;
+            if ($first instanceof \Compile\Mir\RefAddr_ && !isset($locals['@unb.' . $first->target])) {
+                $locals['@unb.' . $first->target] = \count($locals);
+                $locals['@unbf.' . $first->target] = \count($locals);
+            }
             if (!isset($locals[$n->valueVar])) { $locals[$n->valueVar] = \count($locals); }
             if ($n->keyVar !== null && !isset($locals[$n->keyVar])) {
                 $locals[$n->keyVar] = \count($locals);
