@@ -443,20 +443,58 @@ trait InferScans
      */
     private function scanRefCellProps(Module $module): void
     {
-        $found = [];
+        /** @var array<string, array<string, bool>> $factsByFn */
+        $factsByFn = [];
         foreach ($module->functions as $fn) {
             if ($fn->isExtern) { continue; }
-            $this->findRefCellProps($fn->body, $found);
+            $factsByFn[$fn->name] = $this->extractRefCellFacts($fn);
+        }
+        $this->reduceRefCellProps($module, $factsByFn);
+    }
+
+    /**
+     * What one function says about reference-bound properties: `h:Class::prop` (a `&` of the property, receiver class
+     * known), `s:Class::prop` (`$o->p = &$v` with a known receiver), `u:prop` (the same with an untyped receiver: any
+     * class declaring the name). Syntactic plus receiver types; no class table is read.
+     * @return array<string, bool>
+     */
+    private function extractRefCellFacts(FunctionDef $fn): array
+    {
+        $facts = [];
+        $this->findRefCellProps($fn->body, $facts);
+        $thisCls = ($fn->params !== [] && $fn->params[0]->name === 'this') ? ($fn->params[0]->type->class ?? '') : '';
+        $this->findRefBoundProps($fn->body, $thisCls, $facts);
+        return $facts;
+    }
+
+    /**
+     * @param array<string, array<string, bool>> $factsByFn in module order
+     */
+    private function reduceRefCellProps(Module $module, array $factsByFn): void
+    {
+        $found = [];
+        foreach ($factsByFn as $facts) {
+            foreach ($facts as $key => $unused) {
+                if (\str_starts_with($key, 'h:')) { $found[\substr($key, 2)] = true; }
+            }
         }
         // A property handed by ref to a callee that keeps the reference is the same
         // shape; a narrowed slot there keeps the copy the callee makes (no refusal:
         // the program never wrote a `&` of its own).
         $soft = $module->refStoredProps;
         // `$o->p = &$v` binds the slot itself: it needs the same cell, whatever its declared type.
-        foreach ($module->functions as $fn) {
-            if ($fn->isExtern) { continue; }
-            $thisCls = ($fn->params !== [] && $fn->params[0]->name === 'this') ? ($fn->params[0]->type->class ?? '') : '';
-            $this->findRefBoundProps($fn->body, $thisCls, $soft);
+        foreach ($factsByFn as $facts) {
+            foreach ($facts as $key => $unused) {
+                if (\str_starts_with($key, 's:')) {
+                    $soft[\substr($key, 2)] = true;
+                } elseif (\str_starts_with($key, 'u:')) {
+                    // This runs before inference: an untyped receiver may be any class declaring the name.
+                    $prop = \substr($key, 2);
+                    foreach ($module->classes as $cn => $cd) {
+                        if (isset($cd->propertyTypes[$prop])) { $soft[$cn . '::' . $prop] = true; }
+                    }
+                }
+            }
         }
         foreach ($soft as $key => $unused) {
             if (isset($found[$key])) { continue; }
@@ -505,7 +543,7 @@ trait InferScans
             $lv = $kids[0];
             if ($lv->kind === Node::KIND_PROPERTY_ACCESS) {
                 $cls = $lv->object->type->class ?? null;
-                if ($cls !== null && $cls !== '') { $out[$cls . '::' . $lv->property] = true; }
+                if ($cls !== null && $cls !== '') { $out['h:' . $cls . '::' . $lv->property] = true; }
             }
             return;
         }
@@ -523,12 +561,9 @@ trait InferScans
             $cls = $kids[0]->kind === Node::KIND_LOAD_LOCAL && $kids[0]->name === 'this' && $thisCls !== ''
                 ? $thisCls : ($kids[0]->type->class ?? null);
             if ($cls !== null && $cls !== '') {
-                $out[$cls . '::' . $n->property] = true;
+                $out['s:' . $cls . '::' . $n->property] = true;
             } else {
-                // This runs before inference: an untyped receiver may be any class declaring the name.
-                foreach ($this->classes as $cn => $cd) {
-                    if (isset($cd->propertyTypes[$n->property])) { $out[$cn . '::' . $n->property] = true; }
-                }
+                $out['u:' . $n->property] = true;
             }
         }
         foreach ($kids as $c) { $this->findRefBoundProps($c, $thisCls, $out); }
