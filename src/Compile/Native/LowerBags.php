@@ -1496,14 +1496,15 @@ trait LowerBags
      * The value of a property store on a receiver that is checked at run time, evaluated before the check and the class
      * arms (php evaluates the right-hand side first): read in each arm as a synthetic local, a fresh one held as a temp
      * until the store took its own count. A local or a constant has no effect to order and stays as it is. Returns the
-     * value node to store, the vreg to release after (-1 none) and its kind.
+     * value node to store, the vreg to release after (-1 none) and its kind. A reference (`&$x`) stays as it is: the
+     * arm must see it to rebind the slot, not write through the reference the slot holds.
      * @return array{Node, int, string}
      */
     private function hoistStoreValue(Node $value): array
     {
         $u = self::under($value);
         $k = self::kind($u->type);
-        if ($k === '' || ($u instanceof \Compile\Mir\RefCell_ && $u->refSource instanceof \Compile\Mir\LoadLocal) || $u instanceof \Compile\Mir\LoadLocal || $u instanceof \Compile\Mir\IntConst || $u instanceof \Compile\Mir\StringConst
+        if ($k === '' || $u instanceof \Compile\Mir\RefCell_ || $u instanceof \Compile\Mir\LoadLocal || $u instanceof \Compile\Mir\IntConst || $u instanceof \Compile\Mir\StringConst
             || $u instanceof \Compile\Mir\FloatConst || $u instanceof \Compile\Mir\BoolConst || $u instanceof \Compile\Mir\NullConst) {
             return [$value, -1, ''];
         }

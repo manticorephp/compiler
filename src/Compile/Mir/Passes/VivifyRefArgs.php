@@ -274,11 +274,13 @@ final class VivifyRefArgs implements Pass
             }
         }
         $this->closureProps = [];
+        $this->mixedProps = [];
         $this->classParent = [];
         $this->propDeclarers = [];
         foreach ($module->classes as $cname => $cd) {
             foreach ($cd->propertyMeta as $pn => $pm) {
                 $this->propDeclarers[(string)$pn][] = (string)$cname;
+                if ($pm->typeHint === '' || $pm->typeHint === 'mixed') { $this->mixedProps[$cname . '::' . $pn] = true; }
                 if (\strtolower(\ltrim($pm->typeHint, '?\\')) === 'closure') { $this->closureProps[(string)$pn][(string)$cname] = true; }
             }
             $this->classParent[$cname] = $cd->parent;
@@ -481,6 +483,24 @@ final class VivifyRefArgs implements Pass
     }
 
     /**
+     * `$o->$name = &$v` may rebind any property the receiver's run-time class has, so each untyped / `mixed` one is a
+     * ref-cell slot as under a static `$o->p = &$v`; an unknown receiver may be any class. A typed one keeps its
+     * repr: retyping every typed slot, prelude classes' included, breaks the code that writes them raw.
+     */
+    private function storeDynProp(string $cls): void
+    {
+        foreach ($this->propDeclarers as $prop => $declarers) {
+            foreach ($declarers as $c) {
+                $up = $c;
+                while ($cls !== '' && $up !== $cls && $up !== '') { $up = $this->classParent[$up] ?? ''; }
+                if ($up === '' || !isset($this->mixedProps[$c . '::' . $prop])) { continue; }
+                $this->storedProps[$prop] = true;
+                $this->storedPropKeys[$c . '::' . $prop] = true;
+            }
+        }
+    }
+
+    /**
      * Element arguments of a dynamic call rooted at an array property: a run-time target may take them by reference
      * ({@see elemProp}). Records only; answers false.
      * @param Node[] $args
@@ -511,6 +531,9 @@ final class VivifyRefArgs implements Pass
         // an erased receiver: whichever class it holds, that class's slot takes the element reference
         foreach ($this->propDeclarers[$pa->property] ?? [] as $c) { $this->elemPropKeys[$c . '::' . $pa->property] = true; }
     }
+
+    /** @var array<string, bool> `Class::prop` declared untyped or `mixed` */
+    private array $mixedProps = [];
 
     /** @var array<string, string[]> property name → the classes declaring it */
     private array $propDeclarers = [];
@@ -726,6 +749,10 @@ final class VivifyRefArgs implements Pass
     {
         $k = $n->kind;
         if ($k === Node::KIND_LOAD_LOCAL) { $this->reads[$this->asLoadLocal($n)->name] = true; }
+        if ($k === Node::KIND_STORE_DYN_PROP && !$this->internalFn) {
+            $dp = $this->asStoreDynProp($n);
+            if ($dp->value->kind === Node::KIND_REF_CELL) { $this->storeDynProp($dp->object->type->class ?? ''); }
+        }
         if ($k === Node::KIND_CALL) {
             $c = $this->asCall($n);
             $this->scanArgs($c->function, $c->args, 0);
@@ -1116,6 +1143,7 @@ final class VivifyRefArgs implements Pass
     private function asStaticCall(Node $n): \Compile\Mir\StaticCall_ { return $n; }
     private function asNewObj(Node $n): \Compile\Mir\NewObj { return $n; }
     private function asMethodCall(Node $n): \Compile\Mir\MethodCall_ { return $n; }
+    private function asStoreDynProp(Node $n): \Compile\Mir\StoreDynProp_ { return $n; }
     private function asInvoke(Node $n): \Compile\Mir\Invoke_ { return $n; }
     private function asLoadLocal(Node $n): \Compile\Mir\LoadLocal { return $n; }
     private function asPropAccess(Node $n): \Compile\Mir\PropertyAccess_ { return $n; }

@@ -2212,6 +2212,13 @@ trait EmitLlvmObjects
             return $out;
         }
         $out .= $this->boxRawValue($ld, $pt);
+        if ($pt !== null && $pt->kind === Type::KIND_CELL && $this->propMayHoldRef(null, $cd, $prop)) {
+            $this->rt->needsTagged = true;
+            $d = $this->ssa->allocReg();
+            $out .= '  ' . $d . ' = call i64 @__manticore_deref(i64 ' . $this->lastValue . ")\n";
+            $this->propagateCellProvenance($this->lastValue, $d);
+            $this->lastValue = $d;
+        }
         return $out;
     }
 
@@ -2727,8 +2734,21 @@ trait EmitLlvmObjects
             $out .= '  ' . $og . ' = getelementptr inbounds i8, ptr ' . $obj . ', i64 ' . (string)$cd->propertyOffset($prop) . "\n";
             $out .= '  ' . $oldSlot . ' = load i64, ptr ' . $og . "\n";
         }
+        // a slot holding a REF cell stores through its box, as the class-typed store does
+        $thruDone = '';
+        if ($spt !== null && $spt->kind === Type::KIND_CELL && $this->propMayHoldRef(null, $cd, $prop)) {
+            $tg = $this->ssa->allocReg();
+            $wt = $this->ssa->allocReg();
+            $plain = $this->ssa->allocLabel('pw.plain');
+            $thruDone = $this->ssa->allocLabel('pw.thru');
+            $out .= '  ' . $tg . ' = getelementptr inbounds i8, ptr ' . $obj . ', i64 ' . (string)$cd->propertyOffset($prop) . "\n"
+                . '  ' . $wt . ' = call i1 @__mir_ref_slot_store(ptr ' . $tg . ', i64 ' . $cellVal . ")\n"
+                . '  br i1 ' . $wt . ', label %' . $thruDone . ', label %' . $plain . "\n" . $plain . ":\n";
+            $this->rt->needsRefCells = true;
+        }
         $out .= $this->emitCellSlotStore($obj, $cd, $prop, $cellVal);
         if ($oldSlot !== '') { $out .= $this->rcReleaseReg($oldSlot, $oldFlavor); }
+        if ($thruDone !== '') { $out .= '  br label %' . $thruDone . "\n" . $thruDone . ":\n"; }
         return $out;
     }
 
@@ -3889,37 +3909,78 @@ trait EmitLlvmObjects
     private function emitRebindProperty(\Compile\Mir\StoreProperty $n): string
     {
         $cls = $n->object->type->class ?? '';
-        $ok = $cls !== '' && isset($this->classes[$cls])
-            && $n->object->type->kind !== Type::KIND_UNION
-            && $this->classes[$cls]->propertyOffset($n->property) >= 0
-            && $this->classes[$cls]->propertyWidth($n->property) === 8
-            && !isset($this->classes[$cls]->propHooks[$n->property]);
-        $propType = $ok ? ($this->classes[$cls]->propertyTypes[$n->property] ?? null) : null;
-        if (!$ok || !$this->cellPropBoxed($propType, $cls, $n->property)) {
-            // No slot representation for a reference (typed / hooked / dynamic
-            // property): keep the value-copy binding. Symfony's `private array
-            // $sections` bound to a by-ref ctor param relies on it compiling.
-            $src = \Compile\Mir\Walk::children($n->value)[0];
-            return $this->emitStoreProperty(new \Compile\Mir\StoreProperty(
-                $n->object, $n->property, $src, $n->type, $n->bypassHook,
-            ));
+        $known = $cls !== '' && isset($this->classes[$cls]) && $n->object->type->kind !== Type::KIND_UNION;
+        if ($known && $this->canRebindSlot($this->classes[$cls], $n->property)) {
+            $out = $this->emitNode($n->object);
+            $out .= $this->coerceToPtr();
+            return $out . $this->emitRebindSlot($n, $this->classes[$cls], $this->lastValue);
         }
-        $out = $this->emitNode($n->object);
-        $out .= $this->coerceToPtr();
+        // No slot representation for a reference (typed / hooked / dynamic
+        // property): keep the value-copy binding. Symfony's `private array
+        // $sections` bound to a by-ref ctor param relies on it compiling.
+        $copy = new \Compile\Mir\StoreProperty(
+            $n->object, $n->property, \Compile\Mir\Walk::children($n->value)[0], $n->type, $n->bypassHook,
+        );
+        $holders = [];
+        // an erased receiver in a plain local (re-read by the fallback): rebind per runtime class
+        if (!$known && $n->object->kind === Node::KIND_LOAD_LOCAL) {
+            foreach ($this->fixedPropertyHolders($n->property) as $cd) {
+                if ($this->canRebindSlot($cd, $n->property)) { $holders[] = $cd; }
+            }
+        }
+        if ($holders === []) { return $this->emitStoreProperty($copy); }
+        $out = $this->emitObjPtrOf($n->object);
         $objPtr = $this->lastValue;
-        $out .= $this->emitNode($n->value);
+        $out .= $this->emitLoadClassId($objPtr);
+        $cid = $this->classIdReg;
+        $res = $this->ssa->allocReg();
+        $out .= '  ' . $res . " = alloca i64\n";
+        $end = $this->ssa->allocLabel('rb.end');
+        $def = $this->ssa->allocLabel('rb.default');
+        $switch = '  switch i64 ' . $cid . ', label %' . $def . " [\n";
+        $bodies = '';
+        foreach ($holders as $cd) {
+            $lbl = $this->ssa->allocLabel('rb.case');
+            $switch .= '    i64 ' . (string)$cd->classId . ', label %' . $lbl . "\n";
+            $bodies .= $lbl . ":\n" . $this->emitRebindSlot($n, $cd, $objPtr);
+            $bodies .= '  store i64 ' . $this->lastValue . ', ptr ' . $res . "\n";
+            $bodies .= '  br label %' . $end . "\n";
+        }
+        $out .= $switch . "  ]\n" . $bodies . $def . ":\n";
+        $out .= $this->emitStoreProperty($copy);
+        $out .= $this->coerceToI64();
+        $out .= '  store i64 ' . $this->lastValue . ', ptr ' . $res . "\n";
+        $out .= '  br label %' . $end . "\n" . $end . ":\n";
+        $r = $this->ssa->allocReg();
+        $out .= '  ' . $r . ' = load i64, ptr ' . $res . "\n";
+        $this->lastValue = $r;
+        $this->lastValueType = 'i64';
+        return $out;
+    }
+
+    private function canRebindSlot(\Compile\Mir\ClassDef $cd, string $prop): bool
+    {
+        return $cd->propertyOffset($prop) >= 0 && $cd->propertyWidth($prop) === 8
+            && !isset($cd->propHooks[$prop])
+            && $this->cellPropBoxed($cd->propertyTypes[$prop] ?? null, $cd->name, $prop);
+    }
+
+    /** The slot of `$cd` at `$objPtr` takes the REF cell; what it held is given back. Answers the referenced value. */
+    private function emitRebindSlot(\Compile\Mir\StoreProperty $n, \Compile\Mir\ClassDef $cd, string $objPtr): string
+    {
+        $out = $this->emitNode($n->value);
         $out .= $this->coerceToI64();
         $ref = $this->lastValue;
         $this->rt->needsRc = true;
         $this->rt->needsRefCells = true;
         $out .= '  call void @__mir_cell_retain(i64 ' . $ref . ")\n";
-        $out .= $this->propSlotGep($n->object, $objPtr, $n->property);
-        $gep = $this->lastValue;
+        $off = $cd->propertyOffset($n->property);
+        $gep = $this->ssa->allocReg();
+        $out .= '  ' . $gep . ' = getelementptr inbounds i8, ptr ' . $objPtr . ', i64 ' . (string)$off . "\n";
         $old = $this->ssa->allocReg();
         $out .= '  ' . $old . ' = load i64, ptr ' . $gep . "\n";
         $out .= '  store i64 ' . $ref . ', ptr ' . $gep . "\n";
-        $out .= $this->emitInitMark($objPtr, $this->classes[$cls], $n->property,
-            $this->propertyOffsetOrNull($n->object, $n->property) ?? -1, $gep);
+        $out .= $this->emitInitMark($objPtr, $cd, $n->property, $off, $gep);
         $out .= $this->rcReleaseReg($old, 'cell');
         $this->rt->needsTagged = true;
         $d = $this->ssa->allocReg();
@@ -3928,6 +3989,7 @@ trait EmitLlvmObjects
         $this->lastValueType = 'i64';
         return $out;
     }
+
     /**
      * IR for `$o->s = $o->s . rhs` as an in-place amortized append, or null when
      * the store is not that shape.
@@ -7271,6 +7333,9 @@ trait EmitLlvmObjects
         // fallback for an undeclared name. WITHOUT this the removed bag path below
         // wrote slot 16 as a bag pointer on a fixed-slot object → a wild write.
         $bagCd = $this->classes['stdClass'] ?? null;
+        if ($n->value->kind === Node::KIND_REF_CELL) {
+            return $this->emitStoreDynPropDispatch($n, $this->allDeclaredPropTypes(), $bagCd);
+        }
         return $this->emitErasedStoreDynPropDispatch($n, $this->allDeclaredPropTypes(), $bagCd);
     }
 
