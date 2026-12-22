@@ -3390,7 +3390,10 @@ trait EmitLlvmCalls
                 // `$f($cellLocal)` on `array &$a` dereference the tag bits.
                 $rpi = $capCnt + $pi;
                 if ($this->isByRefAddressable($a) && $this->byRefNeedsCellUnbox($a, $calleeParams, $rpi)) {
-                    $out .= $this->emitByRefCellUnboxArg($a, $calleeParams[$rpi] ?? null);
+                    // a user closure's scalar parameter refuses php's null, as a function's does
+                    $errCtx = $this->frame->isPrelude ? '' : '{closure}(): Argument #' . (string)($pi + 1)
+                        . ' ($' . (string)($this->sigs->paramNames[$fn][$rpi] ?? '') . ') ';
+                    $out .= $this->emitByRefCellUnboxArg($a, $calleeParams[$rpi] ?? null, $errCtx);
                     $invReboxSlots[] = $this->refBoxSlot;
                     $invReboxTmps[] = $this->refBoxTmp;
                 } elseif ($this->isByRefAddressable($a) && $this->byRefNeedsCellBox($a, $calleeParams, $rpi)) {

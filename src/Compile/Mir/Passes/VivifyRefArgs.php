@@ -81,6 +81,9 @@ final class VivifyRefArgs implements Pass
     /** @var array<string, bool[]> mangled fn name → per-param by-ref mask */
     private array $refMasks = [];
 
+    /** @var array<string, array<int, bool>> fn → user by-ref params that refuse php's null (non-nullable scalar) */
+    private array $nullRefused = [];
+
     /** @var array<string, Type[]> mangled fn name → per-param declared type */
     private array $paramTypes = [];
 
@@ -180,6 +183,7 @@ final class VivifyRefArgs implements Pass
     {
         $this->refMasks = [];
         $this->paramTypes = [];
+        $this->nullRefused = [];
         $this->anyByRef = false;
         /** @var array<string, bool[]> $methodMasks */
         $methodMasks = [];
@@ -187,6 +191,11 @@ final class VivifyRefArgs implements Pass
             $mask = [];
             $ptypes = [];
             foreach ($fn->params as $p) {
+                $k = $p->type->kind;
+                if ($p->byRef && !$fn->isPrelude && !$fn->isExtern && !$p->refOut && !$p->nullHinted && !($p->default instanceof NullConst)
+                    && ($k === Type::KIND_INT || $k === Type::KIND_FLOAT || $k === Type::KIND_BOOL || $k === Type::KIND_STRING)) {
+                    $this->nullRefused[$fn->name][\count($mask)] = true;
+                }
                 $mask[] = $p->byRef;
                 // A declared `array` / `?array` lowers to KIND_UNKNOWN, which
                 // rides RAW — a fresh slot typed that way cannot describe what
@@ -1006,7 +1015,9 @@ final class VivifyRefArgs implements Pass
             $ll = $this->asLoadLocal($a);
             if ($ll->name !== 'this' && $this->storesAt($fnName, $pi, $method)) { $this->holds[$ll->name] = true; }
             if (isset($this->candidates[$ll->name])) { continue; }
-            $this->candidates[$ll->name] = $ptypes[$pi] ?? Type::unknown();
+            // an undefined variable is null, which such a parameter refuses (TypeError): a cell slot, so the
+            // call site's own check sees the null instead of a zero of the parameter's type
+            $this->candidates[$ll->name] = isset($this->nullRefused[$fnName][$pi]) ? Type::cell() : ($ptypes[$pi] ?? Type::unknown());
         }
     }
 
