@@ -110,3 +110,45 @@ aggregates (`class_uses`, `__mc_uninit_ci`, `__mc_uninit_by_name`, `__mc_unser_s
 `__mc_incl_resolve`): keyed by the whole class set, they are re-inferred, as they should be.
 
 `tests/aot/mir` goldens were already stale before this work (pass list and types differ); not regenerated.
+
+## Stage 3 plan: scan extraction (2026-12-22)
+
+Survey of `InferScans.php` + `InferTypes::run` (20 module scans, 25 call sites in `run`). What it found:
+
+- A facts layer is half built: `bodyHas`, `bodyNodesOf(fn, 'callsite'|'stores'|'byref')` (keyed by `bodyGen`), and
+  `MANTICORE_SCAN_VERIFY=1`, which runs the old walk beside the replay and throws on a difference. Five scans already
+  replay these lists, but none separates extract from reduce: they fold into shared `$observed` / `$conflict`
+  maps and mutate params in the same method.
+- Nearly every extractor reads node `->type`, so a fact is valid only relative to the inference state, not
+  syntactically. Under the frozen-group rule that state is fixed by the group's source and the contributions into it.
+- Scan accumulators live on `$this` (`assocFound`, `propReturnsFound`, `cellElemPropsFound`, `callArgCand*`,
+  `docListCand`, `byRefAdoptFound`, …); output channels (`rescanTouched`, `rescanProps`, `retypedProps`,
+  `rescanTargets`, `lastInferenceChangedFunctions`) are reset by callers between scans.
+
+**Target shape**, one pair per scan:
+
+```php
+/** @return array<string, int|string> flat facts of one function; pure: no $this accumulators, no module writes */
+private function extractX(FunctionDef $fn): array
+/** folds the facts in MODULE ORDER into slots; owns every write and every output channel */
+private function reduceX(Module $module, array $factsByFn): bool
+```
+
+`scanX` becomes `foreach functions → extractX; reduceX`. Facts are flat string-keyed maps (no `Node`, no nested arrays:
+self-host constraint), so they can be stored and replayed later. A later step swaps the extract loop for a lookup in
+the group cache; the reduce does not change.
+
+**Gate for every step:** emitted types byte-identical (`MANTICORE_FN_FP` dump of symfony-app against the dump taken
+before the series), `MANTICORE_SCAN_VERIFY=1` clean on the five replaying scans, filtered aot/native subsets. One
+commit per scan.
+
+**Order (easiest first):** scanRefCellProps · scanPropTypeFromArrayAssign · scanPropElementReturns · scanCellElemProps
+· scanGlobalTypes · scanUnshiftElemWiden · scanNestedElemStoreWiden · scanLocalElemFromStores · scanAssocProps ·
+scanDocListKeyPromote · scanStaticLocalTypes · scanPropElemFromStores · scanStaticPropElemFromStores ·
+scanCallSiteRefParams · scanCtorPropContainers · scanByRefCaptureWiden · then the hard ones: scanCallSiteArrayElems
+(335 lines, order-dependent fold, 6 call sites), scanRefCellArgWiden + scanByRefParamRetype (read callee bodies,
+mutate bodies), scanByRefElemWiden (module-wide `foreign` map, ~400 lines of helpers).
+
+Blockers named by the survey, handled when their scan comes up: in-place body and node-type mutation inside scans
+(`boxParamAtEntry`, `retypeByRefParamCell`, `retypeStaticPropNodes`, `widenStaticPropElem`: fixpoint phase 4),
+`dynNameLiterals` (a module-wide input every call-site fact depends on), `foreign` map, name-keyed method families.
