@@ -289,7 +289,8 @@ they split into four causes, not one:
 `f($o->$n)` by reference (#353): a writable cell property (and a bag name) is bound as `$o->p` is (`byRefDynProp`
 promotes the class's cell properties); readonly and hooked names raise php's Error. A typed, undeclared or
 erased-receiver name is copied into a scratch and stored back after the call, so a reference the callee keeps does
-not stay bound to it.
+not stay bound to it. Receiver and name are evaluated once, any receiver; the copy is stored back on the throw edge
+too. Only a call argument does this: `=&`, `[&…]` and a by-reference return keep their by-value handling.
 
 ## `$o->p = &$v` on a typed property
 
