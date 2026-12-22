@@ -524,19 +524,12 @@ final class InferTypes implements Pass
     private array $rescanProps = [];
     /** @var array<string, bool> properties {@see setPropType} retyped since the last {@see inferAfterPropScan} */
     private array $retypedProps = [];
-    /** @var array<string, string[]> "fn#idx" → caller candidate params its erased sites forward */
-    private array $callArgForward = [];
     /** @var array<string, bool> "fn#idx" → a by-ref param some site omits (its default null) */
     private array $omittedRefSites = [];
-    private string $callArgScanFn = '';
-    /** @var array<string, int> */
-    private array $callArgScanParams = [];
-    /** @var array<string, string[]> "fn#" → its candidate keys in `$cand` order, or null to scan `$cand` */
-    private ?array $callArgCandByFn = null;
 
     /**
-     * The candidate set of the call-site scan in flight: read by every call node, so it is a field and not an argument
-     * (an array argument is copied into the callee's representation once per call).
+     * The candidate set of the call-site scan in flight: what {@see callArgElemsAt} skips arguments by. Read by every call
+     * node, so it is a field and not an argument (an array argument is copied into the callee's representation per call).
      * @var array<string,bool>
      */
     private array $callArgCand = [];
@@ -560,22 +553,6 @@ final class InferTypes implements Pass
             }
         }
         return $idx;
-    }
-
-    /**
-     * The candidate keys that start with `$pre` (which ends in `#`), in `$cand` order.
-     * @param array<string, bool> $cand
-     * @return string[]
-     */
-    private function candKeysWithPrefix(array $cand, string $pre): array
-    {
-        if ($this->callArgCandByFn !== null) { return $this->callArgCandByFn[$pre] ?? []; }
-        $out = [];
-        foreach ($cand as $ck => $unused) {
-            $ck = (string)$ck;
-            if (\str_starts_with($ck, $pre)) { $out[] = $ck; }
-        }
-        return $out;
     }
 
     private ?\Compile\Mir\DependencyIndex $callGraph = null;
@@ -2376,35 +2353,28 @@ final class InferTypes implements Pass
     }
 
     /**
-     * @param array<string,bool> $cand
-     * @param array<string,Type> $observed
-     * @param array<string,bool> $conflict
-     * @param array<string,Type> $assocKey
-     * @param array<string,string> $shape
-     * @param array<string,bool> $sawCell
-     * @param array<string,bool> $erasedArg
+     * @param array<string, int> $params
+     * @param array<string, Type> $out
      */
-    private function collectCallArgElems(Node $n, array &$observed, array &$conflict, array &$assocKey, array &$shape, array &$sawCell, array &$erasedArg): void
+    private function collectCallArgElems(Node $n, array $params, array &$out): void
     {
-        $this->callArgElemsAt($n, $observed, $conflict, $assocKey, $shape, $sawCell, $erasedArg);
+        $this->callArgElemsAt($n, $params, $out);
         foreach (Walk::children($n) as $ch) {
-            $this->collectCallArgElems($ch, $observed, $conflict, $assocKey, $shape, $sawCell, $erasedArg);
+            $this->collectCallArgElems($ch, $params, $out);
         }
     }
 
     /**
-     * The per-node step of {@see collectCallArgElems}: one call site. Reads the
-     * node, its arguments and live tables only, so it replays exactly over a
-     * cached pre-order list of call nodes ({@see bodyNodesOf}).
-     * @param array<string,bool> $cand
-     * @param array<string,Type> $observed
-     * @param array<string,bool> $conflict
-     * @param array<string,Type> $assocKey
-     * @param array<string,string> $shape
-     * @param array<string,bool> $sawCell
-     * @param array<string,bool> $erasedArg
+     * The per-node step of {@see collectCallArgElems}: the arguments of one call site, in order, as
+     * `N|code|own|callee#idx|lsb#idx` → the argument's type. `lsb` is the late-static-binding clone the site may land in
+     * ('' = none). Codes: `S` a spread (it covers every param from that index on), `N` a null literal, `E` an empty array
+     * literal, `L` a load of this function's own param `own`, `V` anything else. Reads the node, its arguments and the class
+     * hierarchy only, so it replays exactly over a cached pre-order list of call nodes ({@see bodyNodesOf}).
+     * {@see $callArgCand} only skips: an argument of no candidate has no fact the reduce would keep.
+     * @param array<string, int> $params this function's param name → index
+     * @param array<string, Type> $out
      */
-    private function callArgElemsAt(Node $n, array &$observed, array &$conflict, array &$assocKey, array &$shape, array &$sawCell, array &$erasedArg): void
+    private function callArgElemsAt(Node $n, array $params, array &$out): void
     {
         // Resolve the target function name + a param-index base for each call
         // flavor. A free/static call's arg `i` maps to param `i`; an INSTANCE
@@ -2435,174 +2405,30 @@ final class InferTypes implements Pass
             $no = $n;
             if ($no->class !== '') { $fnName = $this->declaringFn($no->class, '__construct'); $lsbFn = $this->lsbFn($fnName, $no->class, '__construct'); $args = $no->args; $base = 1; }
         }
-        if ($args !== null) {
-            /** @var \Compile\Mir\Node[] $argl */
-            $argl = $args;
-            $i = 0;
-            foreach ($argl as $a) {
-                // `f(...$xs)`: the pack is no argument of its own — which params its
-                // elements reach is a run-time split (keys, length), so the site
-                // observes none of them. Read as the argument at this index, the
-                // pack's ARRAY type refined the first param to an array of arrays.
-                if ($a->kind === Node::KIND_SPREAD) {
-                    foreach ([$fnName, $lsbFn] as $sf) {
-                        if ($sf === '') { continue; }
-                        $pre = $sf . '#';
-                        foreach ($this->candKeysWithPrefix($this->callArgCand, $pre) as $ck) {
-                            if ((int)\substr($ck, \strlen($pre)) >= $base + $i) {
-                                $conflict[$ck] = true;
-                                $erasedArg[$ck] = true;
-                                unset($observed[$ck]);
-                            }
-                        }
-                    }
-                    break;
-                }
-                $key = $fnName . '#' . (string)($base + $i);
-                if ($lsbFn !== '' && isset($this->callArgCand[$lsbFn . '#' . (string)($base + $i)])) { $key = $lsbFn . '#' . (string)($base + $i); }
-                $i = $i + 1;
-                if (!isset($this->callArgCand[$key]) || isset($conflict[$key])) { continue; }
-                // A NULL at a by-ref param is its omitted default (php passes no
-                // literal by reference): no argument, nothing to observe. Read as
-                // one, it conflicted and masked every later site — a cell-floor
-                // `$m` included, so `?array &$m = null` stayed `unknown`.
-                if ($a->kind === Node::KIND_NULL_CONST && $this->byRefParamKey($key)) { $this->omittedRefSites[$key] = true; continue; }
-                // A synthesized dispatcher (an invoke trampoline, a callable arm) hands on an element of its
-                // `mixed[]` argument pack: a cell by construction, says nothing about the callee's callers, and is
-                // conformed to the parameter at the call ({@see EmitLlvmCalls::trampCellArrayArg}). As a site it
-                // floored every array parameter of every method once a module had one dynamic method call, and
-                // each direct caller then rebuilt its array as cells per call. A BY-REF parameter still counts:
-                // the callee writes the caller's buffer, which a conformed copy would not carry back.
-                if (!$this->byRefParamKey($key) && \Compile\Mir\Passes\TrampolineSynth::isSynthReturn($this->callArgScanFn)) { continue; }
-                // A self-recursive / forwarded arg whose OWN element type is
-                // still unknown (a recursive `f($a,...)` passing its own bare
-                // `array` param, or a vec[unknown]) carries NO element info — it
-                // IS the type being inferred. Skip it instead of conflicting:
-                // counting the param's own unresolved state as a conflict would
-                // poison a concrete observation from another call site. (Recursive
-                // quicksort's `&$a` erased to int → `<` compiled as an integer
-                // compare on string pointers; see preserve_known_type_principle.)
-                // Only a forwarded CANDIDATE param is deferred — resolved after
-                // collection by what that param resolves to. Any other erased
-                // arg (a bare-`array` property, a call result) is a site whose
-                // elements nobody can see: skipping it let a sibling site's
-                // concrete element stand for it.
-                if ($this->isUnknownArrayElem($a->type)) {
-                    // An empty `[]` has no element to disagree with.
-                    if ($a->kind === Node::KIND_ARRAY_LIT && $a instanceof \Compile\Mir\ArrayLit
-                        && \count($a->elements) === 0) { continue; }
-                    $srcIdx = $a->kind === Node::KIND_LOAD_LOCAL ? ($this->callArgScanParams[$a->name] ?? -1) : -1;
-                    $srcKey = $srcIdx >= 0 ? $this->callArgScanFn . '#' . (string)$srcIdx : '';
-                    if ($srcKey !== '' && isset($this->callArgCand[$srcKey])) {
-                        $this->callArgForward[$key][] = $srcKey;
-                        continue;
-                    }
-                    $conflict[$key] = true;
-                    $erasedArg[$key] = true;
-                    unset($observed[$key]);
-                    continue;
-                }
-                $isAssoc = $a->type->isAssoc();
-                // A CELL-KEYED array (a mixed int+string key literal, or a
-                // buffer rebuilt through a cell-keyed `$o[$k]=…`) reports
-                // isAssoc() FALSE — that predicate is string-key-only — AND
-                // isVec() true, so it used to be collected as a plain vec and
-                // the refinement rebuilt `Type::vec(elem)`, DROPPING the key.
-                // The callee's foreach then read a tagged key off the raw i64
-                // channel. Carry the key like an assoc does, under its own
-                // shape letter so a cell-keyed and a string-keyed site still
-                // conflict instead of silently agreeing.
-                $isCellKey = !$isAssoc && $a->type->isArray()
-                    && $a->type->key !== null
-                    && $a->type->key->kind === Type::KIND_CELL;
-                // An ASSOC arg refines the param to assoc[K,V] — but ONLY for a
-                // NUMERIC value (int/float/bool). A string/cell value stays out:
-                // a bare-`array` param that also holds a callable name / mixed is
-                // widely used in the compiler's own call machinery, and retyping
-                // it assoc there mis-reads the name (a self-host FCC regression).
-                if ($isAssoc) {
-                    $ve = $a->type->element;
-                    $vk = $ve === null ? '' : $ve->kind;
-                    if ($vk !== Type::KIND_INT && $vk !== Type::KIND_FLOAT
-                        && $vk !== Type::KIND_BOOL) { $conflict[$key] = true; continue; }
-                } elseif (!$a->type->isVec()) {
-                    // A bare CELL argument is an array whose element repr this
-                    // site cannot show — and it is NOT evidence for the concrete
-                    // refinement another site gave. Record the CELL FLOOR (the
-                    // same ground truth a vec[cell] arg records below): the param
-                    // resolves to a cell element, this site's body reads tags,
-                    // and Monomorphize clones each CONCRETE site off it. Without
-                    // the floor the param kept a sibling's `assoc[string,int]`
-                    // and this site's boxed values were read as raw ints — the
-                    // shape a specialized caller produces when it forwards its
-                    // own erased element (`wrap$mono$…(assoc[string,cell])`
-                    // calling `build($v)`).
-                    //
-                    // Natively a docblock element claim is not floored by a bare cell: the call converts the cell's
-                    // array to the claimed class at the site ({@see \Compile\Native\LowerCells::cellArg}, a TypeError
-                    // when it breaks the claim), so the claim stands for every typed site. Floored, one nullable
-                    // array (`array_pop` of a list of arrays is a cell natively) re-typed a whole recursive group of
-                    // `array<string, int>` signatures to cell elements, and each typed caller then converted its
-                    // buffer at every call (Flow\Forward: 1.4 GB of per-node copies in the native-built compiler).
-                    if ($a->type->kind === Type::KIND_CELL && !$this->nativeClaimStands($key)) { $sawCell[$key] = true; }
-                    $conflict[$key] = true; continue;
-                }
-                // All call sites must agree on the shape (all vec, or all assoc
-                // with the same key type).
-                $sh = $isAssoc ? 'a' : ($isCellKey ? 'c' : 'v');
-                if (isset($shape[$key]) && $shape[$key] !== $sh) {
-                    unset($observed[$key]); $conflict[$key] = true; continue;
-                }
-                if ($isAssoc || $isCellKey) {
-                    $kt = $a->type->key ?? Type::string_();
-                    if (isset($assocKey[$key]) && $assocKey[$key]->kind !== $kt->kind) {
-                        unset($observed[$key]); $conflict[$key] = true; continue;
-                    }
-                    $assocKey[$key] = $kt;
-                }
-                $shape[$key] = $sh;
-                $elem = $a->type->element;
-                $ek = $elem === null ? '' : $elem->kind;
-                // Scalar elements refine to vec[T]; a CELL element (a
-                // heterogeneous literal `[42,"x",3]` → vec[cell], every element
-                // box_*'d) refines to vec[cell] so `$a[$i]` reads a tagged cell
-                // and the return stays a cell (a consumer dispatches by tag
-                // instead of box_int'ing a boxed string back to int(ptr)). The
-                // P3 $cell fallback for genuinely-heterogeneous args.
-                // A NESTED array element (vec[vec[T]] / vec[assoc]) refines too,
-                // so `$b[$i][$j]` carries the inner type instead of erasing to
-                // unknown — without this a nested float read is compiled as an
-                // integer op on the raw double bits (see nbody).
-                // An OBJ element refines too. Without it a bare-`array` param fed
-                // an object array kept its element UNKNOWN, so a `mixed` return
-                // of a local holding one boxed the raw handle by GUESSING int —
-                // `gettype()` said "integer" for both an object and null. The
-                // scalar elements already worked precisely BECAUSE they refine
-                // here (int → cell via nullBoxesWith, string → `?string`); this
-                // puts objects on the same, already-correct path instead of
-                // trying to recover the repr at the return boundary.
-                $nested = $elem !== null && $elem->isArray();
-                $refinable = $ek === Type::KIND_STRING || $ek === Type::KIND_INT
-                    || $ek === Type::KIND_FLOAT || $ek === Type::KIND_BOOL
-                    || $ek === Type::KIND_CELL || $ek === Type::KIND_OBJ || $nested;
-                // NOT a disagreement — an argument whose element cannot be
-                // OBSERVED at all (an erased array out of another erased
-                // channel). Recorded apart from $conflict because the two
-                // want opposite treatment: a caller passing an already-erased
-                // array cannot re-encode its elements, so a param one of these
-                // reaches must keep whatever repr its callers already speak.
-                if (!$refinable) { $conflict[$key] = true; $erasedArg[$key] = true; continue; }
-                // A heterogeneous vec[cell] arg (element boxed by nature) records
-                // that this param has a CELL floor — even if a differing concrete
-                // observation later marks $conflict and unsets $observed. cell is
-                // the join of every element repr, so the refiner resolves such a
-                // param to vec[cell] (the cell site reads cells; Monomorphize
-                // clones each concrete site off it) rather than keeping a body
-                // guess that misreads the boxed slots as raw pointers (m8).
-                if ($ek === Type::KIND_CELL) { $sawCell[$key] = true; }
-                if (!isset($observed[$key])) { $observed[$key] = $elem; }
-                elseif (!$this->sameElemShape($observed[$key], $elem)) { unset($observed[$key]); $conflict[$key] = true; }
+        if ($args === null) { return; }
+        /** @var \Compile\Mir\Node[] $argl */
+        $argl = $args;
+        $i = $base;
+        foreach ($argl as $a) {
+            $key = $fnName . '#' . (string)$i;
+            $lsbKey = $lsbFn === '' ? '' : $lsbFn . '#' . (string)$i;
+            $i = $i + 1;
+            if ($a->kind === Node::KIND_SPREAD) {
+                $out[\count($out) . '|S||' . $key . '|' . $lsbKey] = $a->type;
+                break;
             }
+            if (!isset($this->callArgCand[$key]) && ($lsbKey === '' || !isset($this->callArgCand[$lsbKey]))) { continue; }
+            $code = 'V';
+            $own = '';
+            if ($a->kind === Node::KIND_NULL_CONST) {
+                $code = 'N';
+            } elseif ($a->kind === Node::KIND_ARRAY_LIT) {
+                if ($a instanceof \Compile\Mir\ArrayLit && \count($a->elements) === 0) { $code = 'E'; }
+            } elseif ($a->kind === Node::KIND_LOAD_LOCAL && isset($params[$a->name])) {
+                $code = 'L';
+                $own = (string)$params[$a->name];
+            }
+            $out[\count($out) . '|' . $code . '|' . $own . '|' . $key . '|' . $lsbKey] = $a->type;
         }
     }
 

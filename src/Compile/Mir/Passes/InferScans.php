@@ -1484,6 +1484,53 @@ trait InferScans
             }
         }
         if (\count($cand) === 0) { return false; }
+        $this->callArgCand = $cand;
+        /** @var array<string, array<string, Type>> $factsByFn */
+        $factsByFn = [];
+        foreach ($module->functions as $fn) {
+            if ($fn->isExtern) { continue; }
+            $factsByFn[$fn->name] = $this->extractCallArgFacts($fn);
+        }
+        $this->callArgCand = [];
+        return $this->reduceCallSiteArrayElems($module, $factsByFn, $cand, $dynCand, $refined);
+    }
+
+    /**
+     * Ordered call arguments of one function, see {@see callArgElemsAt}.
+     * @return array<string, Type>
+     */
+    private function extractCallArgFacts(FunctionDef $fn): array
+    {
+        /** @var array<string, Type> $facts */
+        $facts = [];
+        /** @var array<string, int> $params */
+        $params = [];
+        $pi = 0;
+        foreach ($fn->params as $p) { $params[$p->name] = $pi; $pi = $pi + 1; }
+        foreach ($this->bodyNodesOf($fn, 'callsite') as $cn) { $this->callArgElemsAt($cn, $params, $facts); }
+        if ($this->scanVerifyOn()) {
+            /** @var array<string, Type> $walked */
+            $walked = [];
+            $this->collectCallArgElems($fn->body, $params, $walked);
+            $bad = self::scanTypeMapDiff('facts', $walked, $facts);
+            if ($bad !== '') {
+                throw new \RuntimeException('MIR.infer: MANTICORE_SCAN_VERIFY: scanCallSiteArrayElems replay differs from the walk in '
+                    . $fn->name . ':' . $bad);
+            }
+        }
+        return $facts;
+    }
+
+    /**
+     * Folds the sites into one observation per candidate (a conflict is sticky and masks every later site, so the order
+     * counts), then owns every param write. Reads the callee params live.
+     * @param array<string, array<string, Type>> $factsByFn in module order
+     * @param array<string, bool> $cand "fn#idx"
+     * @param array<string, bool> $dynCand candidates a string callable can name
+     * @param array<string, bool> $refined candidates that carry a guess already
+     */
+    private function reduceCallSiteArrayElems(Module $module, array $factsByFn, array $cand, array $dynCand, array $refined): bool
+    {
         /** @var array<string, Type> */
         $observed = [];                  // "fn#idx" → value/element Type
         $conflict = [];                  // "fn#idx" → true
@@ -1492,58 +1539,176 @@ trait InferScans
         $shape = [];                     // "fn#idx" → 'v' (vec) | 'a' (assoc)
         $sawCell = [];                   // "fn#idx" → true (a vec[cell] arg seen)
         $erasedArg = [];                 // "fn#idx" → true (an UNOBSERVABLE arg seen)
-        $verify = $this->scanVerifyOn();
-        $this->callArgCand = $cand;
-        /** @var array<string, Type> */
-        $vObserved = [];
-        $vConflict = [];
-        /** @var array<string, Type> */
-        $vAssocKey = [];
-        $vShape = [];
-        $vSawCell = [];
-        $vErasedArg = [];
-        /** @var array<string, string[]> */
-        $vForward = [];
-        if ($verify) {
-            $this->callArgForward = [];
-            foreach ($module->functions as $fn) {
-                $this->callArgScanFn = $fn->name;
-                $this->callArgScanParams = [];
-                $pi = 0;
-                foreach ($fn->params as $fp) { $this->callArgScanParams[$fp->name] = $pi; $pi = $pi + 1; }
-                $this->collectCallArgElems($fn->body, $vObserved, $vConflict, $vAssocKey, $vShape, $vSawCell, $vErasedArg);
-            }
-            $vForward = $this->callArgForward;
-        }
-        // The call sites of each body, replayed from {@see bodyNodesOf} in the
-        // order the walk above visits them.
-        $this->callArgForward = [];
-        $this->callArgCandByFn = self::candPrefixIndex($cand);
-        foreach ($module->functions as $fn) {
-            $this->callArgScanFn = $fn->name;
-            $this->callArgScanParams = [];
-            $pi = 0;
-            foreach ($fn->params as $fp) { $this->callArgScanParams[$fp->name] = $pi; $pi = $pi + 1; }
-            foreach ($this->bodyNodesOf($fn, 'callsite') as $cn) {
-                $this->callArgElemsAt($cn, $observed, $conflict, $assocKey, $shape, $sawCell, $erasedArg);
-            }
-        }
-        $this->callArgCandByFn = null;
-        $this->callArgCand = [];
-        if ($verify) {
-            $fwdA = [];
-            foreach ($vForward as $fk => $srcs) { $fwdA[$fk] = \implode(',', $srcs); }
-            $fwdB = [];
-            foreach ($this->callArgForward as $fk => $srcs) { $fwdB[$fk] = \implode(',', $srcs); }
-            $bad = self::scanTypeMapDiff('observed', $vObserved, $observed)
-                . self::scanSetDiff('conflict', $vConflict, $conflict)
-                . self::scanTypeMapDiff('assocKey', $vAssocKey, $assocKey)
-                . self::scanStrMapDiff('shape', $vShape, $shape)
-                . self::scanSetDiff('sawCell', $vSawCell, $sawCell)
-                . self::scanSetDiff('erasedArg', $vErasedArg, $erasedArg)
-                . self::scanStrMapDiff('callArgForward', $fwdA, $fwdB);
-            if ($bad !== '') {
-                throw new \RuntimeException('MIR.infer: MANTICORE_SCAN_VERIFY: scanCallSiteArrayElems replay differs from the walk:' . $bad);
+        /** @var array<string, string[]> $forward "fn#idx" → caller candidate params its erased sites forward */
+        $forward = [];
+        $candByFn = self::candPrefixIndex($cand);
+        foreach ($factsByFn as $fname => $facts) {
+            if ($facts === []) { continue; }
+            $synth = \Compile\Mir\Passes\TrampolineSynth::isSynthReturn($fname);
+            foreach ($facts as $fact => $at) {
+                $parts = \explode('|', $fact);
+                $code = $parts[1];
+                $key = $parts[3];
+                $lsbKey = $parts[4];
+                // `f(...$xs)`: the pack is no argument of its own — which params its
+                // elements reach is a run-time split (keys, length), so the site
+                // observes none of them. Read as the argument at this index, the
+                // pack's ARRAY type refined the first param to an array of arrays.
+                if ($code === 'S') {
+                    foreach ([$key, $lsbKey] as $sk) {
+                        if ($sk === '') { continue; }
+                        $cut = (int)\strrpos($sk, '#') + 1;
+                        $from = (int)\substr($sk, $cut);
+                        foreach ($candByFn[\substr($sk, 0, $cut)] ?? [] as $ck) {
+                            if ((int)\substr($ck, $cut) >= $from) {
+                                $conflict[$ck] = true;
+                                $erasedArg[$ck] = true;
+                                unset($observed[$ck]);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if ($lsbKey !== '' && isset($cand[$lsbKey])) { $key = $lsbKey; }
+                if (!isset($cand[$key]) || isset($conflict[$key])) { continue; }
+                // A NULL at a by-ref param is its omitted default (php passes no
+                // literal by reference): no argument, nothing to observe. Read as
+                // one, it conflicted and masked every later site — a cell-floor
+                // `$m` included, so `?array &$m = null` stayed `unknown`.
+                if ($code === 'N' && $this->byRefParamKey($key)) { $this->omittedRefSites[$key] = true; continue; }
+                // A synthesized dispatcher (an invoke trampoline, a callable arm) hands on an element of its
+                // `mixed[]` argument pack: a cell by construction, says nothing about the callee's callers, and is
+                // conformed to the parameter at the call ({@see EmitLlvmCalls::trampCellArrayArg}). As a site it
+                // floored every array parameter of every method once a module had one dynamic method call, and
+                // each direct caller then rebuilt its array as cells per call. A BY-REF parameter still counts:
+                // the callee writes the caller's buffer, which a conformed copy would not carry back.
+                if (!$this->byRefParamKey($key) && $synth) { continue; }
+                // A self-recursive / forwarded arg whose OWN element type is
+                // still unknown (a recursive `f($a,...)` passing its own bare
+                // `array` param, or a vec[unknown]) carries NO element info — it
+                // IS the type being inferred. Skip it instead of conflicting:
+                // counting the param's own unresolved state as a conflict would
+                // poison a concrete observation from another call site. (Recursive
+                // quicksort's `&$a` erased to int → `<` compiled as an integer
+                // compare on string pointers; see preserve_known_type_principle.)
+                // Only a forwarded CANDIDATE param is deferred — resolved after
+                // collection by what that param resolves to. Any other erased
+                // arg (a bare-`array` property, a call result) is a site whose
+                // elements nobody can see: skipping it let a sibling site's
+                // concrete element stand for it.
+                if ($this->isUnknownArrayElem($at)) {
+                    // An empty `[]` has no element to disagree with.
+                    if ($code === 'E') { continue; }
+                    $srcKey = $code === 'L' ? $fname . '#' . $parts[2] : '';
+                    if ($srcKey !== '' && isset($cand[$srcKey])) {
+                        $forward[$key][] = $srcKey;
+                        continue;
+                    }
+                    $conflict[$key] = true;
+                    $erasedArg[$key] = true;
+                    unset($observed[$key]);
+                    continue;
+                }
+                $isAssoc = $at->isAssoc();
+                // A CELL-KEYED array (a mixed int+string key literal, or a
+                // buffer rebuilt through a cell-keyed `$o[$k]=…`) reports
+                // isAssoc() FALSE — that predicate is string-key-only — AND
+                // isVec() true, so it used to be collected as a plain vec and
+                // the refinement rebuilt `Type::vec(elem)`, DROPPING the key.
+                // The callee's foreach then read a tagged key off the raw i64
+                // channel. Carry the key like an assoc does, under its own
+                // shape letter so a cell-keyed and a string-keyed site still
+                // conflict instead of silently agreeing.
+                $isCellKey = !$isAssoc && $at->isArray()
+                    && $at->key !== null
+                    && $at->key->kind === Type::KIND_CELL;
+                // An ASSOC arg refines the param to assoc[K,V] — but ONLY for a
+                // NUMERIC value (int/float/bool). A string/cell value stays out:
+                // a bare-`array` param that also holds a callable name / mixed is
+                // widely used in the compiler's own call machinery, and retyping
+                // it assoc there mis-reads the name (a self-host FCC regression).
+                if ($isAssoc) {
+                    $ve = $at->element;
+                    $vk = $ve === null ? '' : $ve->kind;
+                    if ($vk !== Type::KIND_INT && $vk !== Type::KIND_FLOAT
+                        && $vk !== Type::KIND_BOOL) { $conflict[$key] = true; continue; }
+                } elseif (!$at->isVec()) {
+                    // A bare CELL argument is an array whose element repr this
+                    // site cannot show — and it is NOT evidence for the concrete
+                    // refinement another site gave. Record the CELL FLOOR (the
+                    // same ground truth a vec[cell] arg records below): the param
+                    // resolves to a cell element, this site's body reads tags,
+                    // and Monomorphize clones each CONCRETE site off it. Without
+                    // the floor the param kept a sibling's `assoc[string,int]`
+                    // and this site's boxed values were read as raw ints — the
+                    // shape a specialized caller produces when it forwards its
+                    // own erased element (`wrap$mono$…(assoc[string,cell])`
+                    // calling `build($v)`).
+                    //
+                    // Natively a docblock element claim is not floored by a bare cell: the call converts the cell's
+                    // array to the claimed class at the site ({@see \Compile\Native\LowerCells::cellArg}, a TypeError
+                    // when it breaks the claim), so the claim stands for every typed site. Floored, one nullable
+                    // array (`array_pop` of a list of arrays is a cell natively) re-typed a whole recursive group of
+                    // `array<string, int>` signatures to cell elements, and each typed caller then converted its
+                    // buffer at every call (Flow\Forward: 1.4 GB of per-node copies in the native-built compiler).
+                    if ($at->kind === Type::KIND_CELL && !$this->nativeClaimStands($key)) { $sawCell[$key] = true; }
+                    $conflict[$key] = true; continue;
+                }
+                // All call sites must agree on the shape (all vec, or all assoc
+                // with the same key type).
+                $sh = $isAssoc ? 'a' : ($isCellKey ? 'c' : 'v');
+                if (isset($shape[$key]) && $shape[$key] !== $sh) {
+                    unset($observed[$key]); $conflict[$key] = true; continue;
+                }
+                if ($isAssoc || $isCellKey) {
+                    $kt = $at->key ?? Type::string_();
+                    if (isset($assocKey[$key]) && $assocKey[$key]->kind !== $kt->kind) {
+                        unset($observed[$key]); $conflict[$key] = true; continue;
+                    }
+                    $assocKey[$key] = $kt;
+                }
+                $shape[$key] = $sh;
+                $elem = $at->element;
+                $ek = $elem === null ? '' : $elem->kind;
+                // Scalar elements refine to vec[T]; a CELL element (a
+                // heterogeneous literal `[42,"x",3]` → vec[cell], every element
+                // box_*'d) refines to vec[cell] so `$a[$i]` reads a tagged cell
+                // and the return stays a cell (a consumer dispatches by tag
+                // instead of box_int'ing a boxed string back to int(ptr)). The
+                // P3 $cell fallback for genuinely-heterogeneous args.
+                // A NESTED array element (vec[vec[T]] / vec[assoc]) refines too,
+                // so `$b[$i][$j]` carries the inner type instead of erasing to
+                // unknown — without this a nested float read is compiled as an
+                // integer op on the raw double bits (see nbody).
+                // An OBJ element refines too. Without it a bare-`array` param fed
+                // an object array kept its element UNKNOWN, so a `mixed` return
+                // of a local holding one boxed the raw handle by GUESSING int —
+                // `gettype()` said "integer" for both an object and null. The
+                // scalar elements already worked precisely BECAUSE they refine
+                // here (int → cell via nullBoxesWith, string → `?string`); this
+                // puts objects on the same, already-correct path instead of
+                // trying to recover the repr at the return boundary.
+                $nested = $elem !== null && $elem->isArray();
+                $refinable = $ek === Type::KIND_STRING || $ek === Type::KIND_INT
+                    || $ek === Type::KIND_FLOAT || $ek === Type::KIND_BOOL
+                    || $ek === Type::KIND_CELL || $ek === Type::KIND_OBJ || $nested;
+                // NOT a disagreement — an argument whose element cannot be
+                // OBSERVED at all (an erased array out of another erased
+                // channel). Recorded apart from $conflict because the two
+                // want opposite treatment: a caller passing an already-erased
+                // array cannot re-encode its elements, so a param one of these
+                // reaches must keep whatever repr its callers already speak.
+                if (!$refinable) { $conflict[$key] = true; $erasedArg[$key] = true; continue; }
+                // A heterogeneous vec[cell] arg (element boxed by nature) records
+                // that this param has a CELL floor — even if a differing concrete
+                // observation later marks $conflict and unsets $observed. cell is
+                // the join of every element repr, so the refiner resolves such a
+                // param to vec[cell] (the cell site reads cells; Monomorphize
+                // clones each concrete site off it) rather than keeping a body
+                // guess that misreads the boxed slots as raw pointers (m8).
+                if ($ek === Type::KIND_CELL) { $sawCell[$key] = true; }
+                if (!isset($observed[$key])) { $observed[$key] = $elem; }
+                elseif (!$this->sameElemShape($observed[$key], $elem)) { unset($observed[$key]); $conflict[$key] = true; }
             }
         }
         foreach ($dynCand as $dk => $_) {
@@ -1558,7 +1723,7 @@ trait InferScans
         $fwdChanged = true;
         while ($fwdChanged) {
             $fwdChanged = false;
-            foreach ($this->callArgForward as $fk => $srcs) {
+            foreach ($forward as $fk => $srcs) {
                 if (isset($conflict[$fk])) { continue; }
                 foreach ($srcs as $sk) {
                     if (isset($conflict[$sk]) || !isset($observed[$sk])) {
@@ -3544,11 +3709,19 @@ trait InferScans
     private function scanByRefElemWiden(Module $module): bool
     {
         $this->rescanTouched = [];
-        $foreign = $this->buildForeignElemMap($module);
+        $this->indexRefParamFns();
+        /** @var array<string, array<string, bool>> $tokFacts */
+        $tokFacts = [];
+        foreach ($module->functions as $fn) {
+            if ($fn->isExtern) { continue; }
+            $facts = $this->extractForeignTokenFacts($fn);
+            if ($facts !== []) { $tokFacts[$fn->name] = $facts; }
+        }
+        $foreign = $this->buildForeignElemMap($module, $tokFacts);
         if (\count($foreign) === 0) { return false; }
         // Keyed `callee#argIndex`: a body that calls none of these callees (and
         // holds no closure, whose by-ref captures key as `__closure_N#i`) has
-        // no argument for {@see collectByRefWidenArgs} to find.
+        // no argument for {@see collectByRefSinks} to find.
         /** @var array<string, bool> $foreignCallees */
         $foreignCallees = [];
         foreach ($foreign as $fk => $unused) {
@@ -3562,36 +3735,88 @@ trait InferScans
                 if (isset($foreignCallees['callf:' . $cn . '__' . $mm])) { $foreignCallees['callm:' . $mm] = true; }
             }
         }
-        $changed = false;
+        /** @var array<string, array<string, bool|Type>> $factsByFn */
+        $factsByFn = [];
         foreach ($module->functions as $fn) {
             // A prelude body is linkonce_odr and shared across modules — never
             // specialize one from this module's call sites ({@see scanCallSiteRefParams}).
             if ($fn->isPrelude) { continue; }
             // Nor an imported one, whose body lives in a dependency's `.o`.
             if ($fn->isExtern) { continue; }
-            if (!$this->bodyHas($fn, Node::KIND_CLOSURE) && !$this->bodyHas($fn, Node::KIND_INVOKE)
-                && !$this->bodyHasAnyOf($fn, $foreignCallees)) { continue; }
+            $facts = $this->extractByRefSinkFacts($fn, $foreign, $foreignCallees);
+            if ($facts !== []) { $factsByFn[$fn->name] = $facts; }
+        }
+        return $this->reduceByRefElemWiden($module, $factsByFn, $foreign);
+    }
+
+    /**
+     * Ordered by-ref sinks of one body, a call argument or a closure capture that is a plain local of a known element type:
+     * `N|callee#idx|local|sib0|sib1|…` → the local's type, `sibK` = `kind:elem:spread` of what the site hands to param K
+     * (`elem` its element's kind, its own when it has none; `spread` = `s` for a pack of unknown kind built from a
+     * spread); then `L|local` for each local bound to an array literal. `$foreign` only skips: a sink nothing appends to has
+     * no fact the reduce would keep, and `$foreignCallees` skips the bodies that call none of its callees.
+     * @param array<string, array<string, bool>> $foreign
+     * @param array<string, bool> $foreignCallees
+     * @return array<string, bool|Type>
+     */
+    private function extractByRefSinkFacts(FunctionDef $fn, array $foreign, array $foreignCallees): array
+    {
+        /** @var array<string, bool|Type> $facts */
+        $facts = [];
+        $skip = !$this->bodyHas($fn, Node::KIND_CLOSURE) && !$this->bodyHas($fn, Node::KIND_INVOKE)
+            && !$this->bodyHasAnyOf($fn, $foreignCallees);
+        if ($skip && !$this->scanVerifyOn()) { return $facts; }
+        foreach ($this->bodyNodesOf($fn, 'byref') as $bn) { $this->collectByRefSinks($bn, $foreign, $facts, false); }
+        if ($skip) { $this->checkGateSkip('scanByRefElemWiden', $fn, \count($facts)); }
+        if ($this->scanVerifyOn()) {
+            /** @var array<string, bool|Type> $walked */
+            $walked = [];
+            $this->collectByRefSinks($fn->body, $foreign, $walked);
+            if (\implode("\n", \array_keys($walked)) !== \implode("\n", \array_keys($facts))) {
+                throw new \RuntimeException('MIR.infer: MANTICORE_SCAN_VERIFY: scanByRefElemWiden replay differs from the walk in '
+                    . $fn->name);
+            }
+        }
+        // The literal walk only answers for a candidate — most bodies have
+        // none, and this scan runs twice per InferTypes run.
+        if ($facts === []) { return $facts; }
+        $lits = [];
+        $this->scanArrayLitLocals($fn->body, $lits);
+        foreach ($lits as $name => $unused) { $facts['L|' . $name] = true; }
+        return $facts;
+    }
+
+    /**
+     * Reads the callee params live ({@see widenIfForeign}): a by-ref param {@see ownsElemRepr} retyped here is seen by the
+     * functions after it.
+     * @param array<string, array<string, bool|Type>> $factsByFn
+     * @param array<string, array<string, bool>> $foreign
+     */
+    private function reduceByRefElemWiden(Module $module, array $factsByFn, array $foreign): bool
+    {
+        $changed = false;
+        foreach ($module->functions as $fn) {
+            if ($fn->isExtern) { continue; }
+            $facts = $factsByFn[$fn->name] ?? [];
+            if ($facts === []) { continue; }
             // A locally-CONSTRUCTED `[]` is ours to retype; a param only where
             // its representation is converted ({@see widenElemParam}).
+            /** @var array<string, bool> $found */
             $found = [];
-            $this->byRefAdoptFound = [];
-            foreach ($this->bodyNodesOf($fn, 'byref') as $bn) { $this->collectByRefWidenArgs($bn, $foreign, $found, false); }
-            if ($this->scanVerifyOn()) {
-                $vFound = [];
-                $this->collectByRefWidenArgs($fn->body, $foreign, $vFound);
-                $bad = self::scanSetDiff('found', $vFound, $found);
-                if ($bad !== '') {
-                    throw new \RuntimeException('MIR.infer: MANTICORE_SCAN_VERIFY: scanByRefElemWiden replay differs from the walk in '
-                        . $fn->name . ':' . $bad);
+            /** @var array<string, Type> $adopt local → the param type it is handed to */
+            $adopt = [];
+            /** @var array<string, bool> $lits */
+            $lits = [];
+            foreach ($facts as $ek => $t) {
+                if ($t instanceof Type) {
+                    $this->widenIfForeign(\explode('|', $ek), $t, $foreign, $found, $adopt);
+                } else {
+                    $lits[\substr($ek, 2)] = true;
                 }
             }
-            // The literal walk only answers for a candidate — most bodies have
-            // none, and this scan runs twice per InferTypes run.
-            if ($found === [] && $this->byRefAdoptFound === []) { continue; }
+            if ($found === [] && $adopt === []) { continue; }
             $skip = [];
             foreach ($fn->params as $prm) { $skip[$prm->name] = true; }
-            $lits = [];
-            $this->scanArrayLitLocals($fn->body, $lits);
             foreach ($found as $name => $unused) {
                 if (isset($this->byRefCellElemLocals[$fn->name][$name])) { continue; }
                 if (!$this->ownsElemRepr($fn, $name, $skip, $lits)) { continue; }
@@ -3602,7 +3827,7 @@ trait InferScans
             // A `[]`-built local handed by reference to a param of a concrete element (no clone: the callee writes that
             // representation) takes the param's type, as a `@var` would: widened to cells instead, it was converted into
             // the call and back out of it, per call
-            foreach ($this->byRefAdoptFound as $name => $pt) {
+            foreach ($adopt as $name => $pt) {
                 $ak = $fn->name . "\0" . $name;
                 if (isset($found[$name]) || isset($this->byRefCellElemLocals[$fn->name][$name]) || isset($this->byRefAdoptLocals[$ak])
                     || isset($skip[$name]) || !isset($lits[$name])) { continue; }
@@ -3631,16 +3856,12 @@ trait InferScans
      * Fixpoint, because the hand-off is transitive: `outer(array &$a){ inner($a); }`
      * appends whatever `inner` appends.
      *
+     * @param array<string, array<string, bool>> $tokFacts {@see extractForeignTokenFacts} per function
      * @return array<string, array<string,bool>>
      */
-    private function buildForeignElemMap(Module $module): array
+    private function buildForeignElemMap(Module $module, array $tokFacts): array
     {
         $map = [];
-        // The origin flow of a body depends on neither the param nor the map, so
-        // it is computed once per function here rather than once per by-ref
-        // param per fixpoint round.
-        /** @var array<string, array<string, string>> $origins */
-        $origins = [];
         $guard = 0;
         $changed = true;
         while ($changed && $guard < 4) {
@@ -3648,13 +3869,14 @@ trait InferScans
             $guard = $guard + 1;
             foreach ($module->functions as $fn) {
                 if ($fn->isExtern) { continue; }
+                $facts = $tokFacts[$fn->name] ?? [];
+                if ($facts === []) { continue; }
                 $idx = -1;
                 foreach ($fn->params as $p) {
                     $idx = $idx + 1;
                     if (!$p->byRef || $p->variadic) { continue; }
                     $key = $fn->name . '#' . (string)$idx;
-                    if (!isset($origins[$fn->name])) { $origins[$fn->name] = $this->elemOrigins($fn); }
-                    $tok = $this->foreignElemTokens($fn, $p->name, $map, $origins[$fn->name]);
+                    $tok = $this->foreignElemTokens($facts, $idx, $map);
                     if (\count($tok) === 0) { continue; }
                     if (\count($tok) !== \count($map[$key] ?? [])) { $changed = true; }
                     $map[$key] = $tok;
@@ -3665,37 +3887,79 @@ trait InferScans
     }
 
     /**
-     * The append tokens of ONE by-ref param. A store is EXEMPT when its value
-     * came out of the array itself — directly (`$arr[$k] = $arr[$l]`) or through
+     * What one body appends to each of its by-ref array params `idx`: `T|idx|token` (a token of
+     * {@see buildForeignElemMap}), and `H|idx|callee#pos|arg0|arg1|…` where it hands the param on to `callee`, with what the
+     * site passes at each callee param in THIS body's terms — `m` our own array (a move), `p:<i>:<f>` / `v:<i>:<f>` a value out of our
+     * param `i`, `k:<kind>:<elem kind>` any other value.
+     *
+     * A store is EXEMPT when its value came out of the array itself — directly (`$arr[$k] = $arr[$l]`) or through
      * a local filled from it (`$tmp[] = $arr[$i]` … `$arr[$k] = $tmp[$l]`, the
      * merge buffer every sort uses). That exemption is the whole reason the sort
      * family stays off the widening path.
      *
-     * @param array<string, array<string,bool>> $map
-     * @param array<string, string> $origin {@see elemOrigins}
-     * @return array<string,bool>
+     * @return array<string, bool>
      */
-    private function foreignElemTokens(FunctionDef $fn, string $pname, array $map, array $origin): array
+    private function extractForeignTokenFacts(FunctionDef $fn): array
     {
+        $facts = [];
+        /** @var array<string, int> $refs */
+        $refs = [];
+        /** @var array<string, int> $paramIdx */
         $paramIdx = [];
+        /** @var array<string, bool> $paramVariadic */
         $paramVariadic = [];
         $i = -1;
         foreach ($fn->params as $prm) {
             $i = $i + 1;
             $paramIdx[$prm->name] = $i;
             $paramVariadic[$prm->name] = $prm->variadic;
+            if ($prm->byRef && !$prm->variadic) { $refs[$prm->name] = $i; }
         }
-        $tokens = [];
+        if ($refs === []) { return $facts; }
+        $origin = $this->elemOrigins($fn);
         foreach ($this->bodyNodesOf($fn, 'byref') as $bn) {
-            $this->collectForeignTokens($bn, $pname, $origin, $paramIdx, $paramVariadic, $map, $tokens, false);
+            $this->collectForeignTokens($bn, $refs, $origin, $paramIdx, $paramVariadic, $facts, false);
         }
         if ($this->scanVerifyOn()) {
-            $vTokens = [];
-            $this->collectForeignTokens($fn->body, $pname, $origin, $paramIdx, $paramVariadic, $map, $vTokens);
-            $bad = self::scanSetDiff('tokens', $vTokens, $tokens);
+            $walked = [];
+            $this->collectForeignTokens($fn->body, $refs, $origin, $paramIdx, $paramVariadic, $walked);
+            $bad = self::scanSetDiff('tokens', $walked, $facts);
             if ($bad !== '') {
-                throw new \RuntimeException('MIR.infer: MANTICORE_SCAN_VERIFY: foreignElemTokens replay differs from the walk in '
-                    . $fn->name . '/$' . $pname . ':' . $bad);
+                throw new \RuntimeException('MIR.infer: MANTICORE_SCAN_VERIFY: extractForeignTokenFacts replay differs from the walk in '
+                    . $fn->name . ':' . $bad);
+            }
+        }
+        return $facts;
+    }
+
+    /**
+     * The append tokens of by-ref param `$idx`. The hand-off is transitive: `outer(array &$a){ inner($a); }` appends
+     * whatever `inner` appends, so the callee's tokens are re-expressed through what the site passes — a value handed over out
+     * of our own array is still a move, not a foreign append.
+     * @param array<string, bool> $facts {@see extractForeignTokenFacts}
+     * @param array<string, array<string,bool>> $map
+     * @return array<string,bool>
+     */
+    private function foreignElemTokens(array $facts, int $idx, array $map): array
+    {
+        $tokens = [];
+        foreach ($facts as $ek => $unusedF) {
+            $f = \explode('|', $ek);
+            if ((int)$f[1] !== $idx) { continue; }
+            if ($f[0] === 'T') { $tokens[$f[2]] = true; continue; }
+            foreach ($map[$f[2]] ?? [] as $tok => $unused) {
+                if (\str_starts_with($tok, 'k:')) { $tokens[$tok] = true; continue; }
+                $parts = \explode(':', $tok);
+                $j = (int)$parts[1] + 3;
+                if ($j >= \count($f)) { continue; }
+                $arg = \explode(':', $f[$j]);
+                if ($arg[0] === 'm') { continue; }
+                if ($arg[0] === 'k') {
+                    $ak = $parts[2] === '1' ? $arg[2] : $arg[1];
+                    if ($ak !== Type::KIND_UNKNOWN && $ak !== Type::KIND_VOID) { $tokens['k:' . $ak] = true; }
+                    continue;
+                }
+                $tokens[$arg[0] . ':' . $arg[1] . ':' . (($parts[2] === '1' || $arg[2] === '1') ? '1' : '0')] = true;
             }
         }
         return $tokens;
@@ -3851,23 +4115,22 @@ trait InferScans
     }
 
     /**
-     * @param array<string,string> $origin
+     * @param array<string,int> $refs the by-ref params asked about, name → index
+     * @param array<string,string> $origin {@see elemOrigins}
      * @param array<string,int> $paramIdx
      * @param array<string,bool> $paramVariadic
-     * @param array<string, array<string,bool>> $map
-     * @param array<string,bool> $tokens
+     * @param array<string,bool> $out {@see extractForeignTokenFacts}
      */
     private function collectForeignTokens(
         Node $n,
-        string $pname,
+        array $refs,
         array $origin,
         array $paramIdx,
         array $paramVariadic,
-        array $map,
-        array &$tokens,
+        array &$out,
         bool $deep = true,
     ): void {
-        if ($n->kind === Node::KIND_STORE_LOCAL && $n->name === $pname) {
+        if ($n->kind === Node::KIND_STORE_LOCAL && isset($refs[$n->name])) {
             // A WHOLE-array write-back (`$input = $out;`, the shape every rebuild
             // takes — array_splice). Judge it by the assigned TYPE, not by origin:
             // the rebuild buffer is filled from the param AND from elsewhere, so
@@ -3878,21 +4141,22 @@ trait InferScans
             if ($at->isArray() && $at->element !== null) {
                 $ak = $at->element->kind;
                 if ($ak !== Type::KIND_UNKNOWN && $ak !== Type::KIND_VOID) {
-                    $tokens['k:' . $ak] = true;
+                    $out['T|' . (string)$refs[$n->name] . '|k:' . $ak] = true;
                 }
             }
         } elseif ($n->kind === Node::KIND_STORE_ELEMENT) {
             $se = $n;
-            if ($se->array->kind === Node::KIND_LOAD_LOCAL && $se->array->name === $pname) {
+            if ($se->array->kind === Node::KIND_LOAD_LOCAL && isset($refs[$se->array->name])) {
+                $pname = $se->array->name;
                 $o = $this->originOf($se->value, $origin);
                 if ($o === null) {
                     $vk = $se->value->type->kind;
                     if ($vk !== Type::KIND_UNKNOWN && $vk !== Type::KIND_VOID) {
-                        $tokens['k:' . $vk] = true;
+                        $out['T|' . (string)$refs[$pname] . '|k:' . $vk] = true;
                     }
                 } else {
                     $t = $this->srcToken($o, $pname, $paramIdx, $paramVariadic);
-                    if ($t !== null) { $tokens[$t] = true; }
+                    if ($t !== null) { $out['T|' . (string)$refs[$pname] . '|' . $t] = true; }
                 }
             }
         } elseif ($n instanceof \Compile\Mir\RefAddr_ || $n instanceof \Compile\Mir\RefCell_) {
@@ -3904,52 +4168,37 @@ trait InferScans
             $guard = 0;
             while ($b !== null && $b->kind === Node::KIND_ARRAY_ACCESS && $guard < 16) { $b = $b->array; $guard = $guard + 1; }
             if ($src !== null && $src->kind === Node::KIND_ARRAY_ACCESS && $b !== null
-                && $b->kind === Node::KIND_LOAD_LOCAL && $b->name === $pname) {
-                $tokens['k:' . Type::KIND_CELL] = true;
+                && $b->kind === Node::KIND_LOAD_LOCAL && isset($refs[$b->name])) {
+                $out['T|' . (string)$refs[$b->name] . '|k:' . Type::KIND_CELL] = true;
             }
         } elseif ($n->kind === Node::KIND_CALL || $n->kind === Node::KIND_STATIC_CALL
             || $n->kind === Node::KIND_METHOD_CALL || $n->kind === Node::KIND_NEW_OBJ) {
-            // Transitive hand-off: `outer(array &$a){ inner($a); }` appends
-            // whatever `inner` appends — a method or static callee as much as a
-            // function. Re-express the callee's tokens in THIS body's terms — a
-            // param source resolves through the argument we actually pass, and a
-            // value we hand over out of our own array is still a move, not a
-            // foreign append.
+            // A hand-off, to a method or static callee as much as to a function. One without a by-ref param appends
+            // nothing: only a skip.
             $base = 0;
             $sib = [];
             $callee = $this->refCallSite($n, $base, $sib);
-            $i = $base - 1;
-            foreach ($this->refCallArgs($n) as $a) {
-                $i = $i + 1;
-                if ($callee === '' || $a->kind !== Node::KIND_LOAD_LOCAL || $a->name !== $pname) { continue; }
-                $ck = $callee . '#' . (string)$i;
-                foreach ($map[$ck] ?? [] as $tok => $unused) {
-                    if (\str_starts_with($tok, 'k:')) { $tokens[$tok] = true; continue; }
-                    $parts = \explode(':', $tok);
-                    $j = (int)$parts[1];
-                    $flag = $parts[2];
-                    if ($j >= \count($sib)) { continue; }
-                    $arg = $sib[$j];
-                    $o = $this->originOf($arg, $origin);
-                    if ($o !== null) {
-                        $ps = \explode('|', $o);
-                        $eff = ($flag === '1' || $ps[1] === '1') ? '1' : '0';
-                        $t = $this->srcToken($ps[0] . '|' . $eff, $pname, $paramIdx, $paramVariadic);
-                        if ($t !== null) { $tokens[$t] = true; }
-                        continue;
+            if ($callee !== '' && isset($this->refParamFns[$callee])) {
+                $i = $base - 1;
+                foreach ($this->refCallArgs($n) as $a) {
+                    $i = $i + 1;
+                    if ($a->kind !== Node::KIND_LOAD_LOCAL || !isset($refs[$a->name])) { continue; }
+                    $h = 'H|' . (string)$refs[$a->name] . '|' . $callee . '#' . (string)$i;
+                    foreach ($sib as $arg) {
+                        $o = $this->originOf($arg, $origin);
+                        if ($o !== null) {
+                            $h .= '|' . ($this->srcToken($o, $a->name, $paramIdx, $paramVariadic) ?? 'm');
+                            continue;
+                        }
+                        $at = $arg->type;
+                        $h .= '|k:' . $at->kind . ':' . ($at->isArray() && $at->element !== null ? $at->element->kind : $at->kind);
                     }
-                    $at = $arg->type;
-                    $ak = ($flag === '1' && $at->isArray() && $at->element !== null)
-                        ? $at->element->kind
-                        : $at->kind;
-                    if ($ak !== Type::KIND_UNKNOWN && $ak !== Type::KIND_VOID) {
-                        $tokens['k:' . $ak] = true;
-                    }
+                    $out[$h] = true;
                 }
             }
         }
         if ($deep) { foreach (Walk::children($n) as $c) {
-            $this->collectForeignTokens($c, $pname, $origin, $paramIdx, $paramVariadic, $map, $tokens);
+            $this->collectForeignTokens($c, $refs, $origin, $paramIdx, $paramVariadic, $out);
         } }
     }
 
@@ -3973,9 +4222,9 @@ trait InferScans
      * one is erased (a different root cause, {@see scanLocalElemFromStores}).
      *
      * @param array<string, array<string,bool>> $foreign
-     * @param array<string,bool> $found
+     * @param array<string, bool|Type> $out {@see extractByRefSinkFacts}
      */
-    private function collectByRefWidenArgs(Node $n, array $foreign, array &$found, bool $deep = true): void
+    private function collectByRefSinks(Node $n, array $foreign, array &$out, bool $deep = true): void
     {
         if ($n->kind === Node::KIND_CALL || $n->kind === Node::KIND_STATIC_CALL
             || $n->kind === Node::KIND_METHOD_CALL || $n->kind === Node::KIND_NEW_OBJ) {
@@ -3986,7 +4235,7 @@ trait InferScans
                 $i = $base - 1;
                 foreach ($this->refCallArgs($n) as $a) {
                     $i = $i + 1;
-                    $this->widenIfForeign($callee . '#' . (string)$i, $a, $sib, $foreign, $found);
+                    $this->byRefSink($callee . '#' . (string)$i, $a, $sib, $foreign, $out);
                 }
             }
         } elseif ($n->kind === Node::KIND_INVOKE) {
@@ -4002,7 +4251,7 @@ trait InferScans
                 $i = -1;
                 foreach ($iv->args as $a) {
                     $i = $i + 1;
-                    $this->widenIfForeign($cname . '#' . (string)($base + $i), $a, $sib, $foreign, $found);
+                    $this->byRefSink($cname . '#' . (string)($base + $i), $a, $sib, $foreign, $out);
                 }
             }
         } elseif ($n->kind === Node::KIND_CLOSURE) {
@@ -4017,27 +4266,49 @@ trait InferScans
                 $i = $i + 1;
                 if (!($cl->captureByRef[$i] ?? false)) { continue; }
                 $key = '__closure_' . (string)$cl->id . '#' . (string)$i;
-                $this->widenIfForeign($key, $cap, $cl->captures, $foreign, $found);
+                $this->byRefSink($key, $cap, $cl->captures, $foreign, $out);
             }
         }
         if ($deep) { foreach (Walk::children($n) as $ch) {
-            $this->collectByRefWidenArgs($ch, $foreign, $found);
+            $this->collectByRefSinks($ch, $foreign, $out);
         } }
     }
 
     /**
-     * One by-ref sink — a call argument or a closure capture — against what its
-     * callee is known to append. Shared so the two carriers cannot drift: they
-     * are the same question asked about the same map.
+     * One by-ref sink — a call argument or a closure capture — as a fact of {@see extractByRefSinkFacts}. Shared so
+     * the two carriers cannot drift.
      *
      * @param Node[] $siblings the other args/captures, for param-sourced tokens
      * @param array<string, array<string,bool>> $foreign
-     * @param array<string,bool> $found
+     * @param array<string, bool|Type> $out
      */
-    private function widenIfForeign(string $key, Node $a, array $siblings, array $foreign, array &$found): void
+    private function byRefSink(string $key, Node $a, array $siblings, array $foreign, array &$out): void
     {
         if (!isset($foreign[$key])) { return; }
         if ($a->kind !== Node::KIND_LOAD_LOCAL) { return; }
+        if (!$a->type->isArray() || $a->type->element === null) { return; }
+        $ek = \count($out) . '|' . $key . '|' . $a->name;
+        foreach ($siblings as $s) {
+            $st = $s->type;
+            $ek .= '|' . $st->kind . ':' . ($st->isArray() && $st->element !== null ? $st->element->kind : $st->kind)
+                . ':' . ($st->kind === Type::KIND_UNKNOWN || ($st->isArray() && $st->element !== null && $st->element->kind === Type::KIND_UNKNOWN)
+                    ? ($this->hasSpreadChild($s) ? 's' : '') : '');
+        }
+        $out[$ek] = $a->type;
+    }
+
+    /**
+     * One sink fact against what its callee is known to append.
+     *
+     * @param string[] $f the fact's fields: ordinal, `callee#idx`, local, then one descriptor per callee param
+     * @param array<string, array<string,bool>> $foreign
+     * @param array<string,bool> $found
+     * @param array<string,Type> $adopt
+     */
+    private function widenIfForeign(array $f, Type $t, array $foreign, array &$found, array &$adopt): void
+    {
+        $key = $f[1];
+        $name = $f[2];
         // A specialized clone's parameter is fixed (Monomorphize re-points calls by the generic's name only): when
         // it takes typed elements, widening the caller's array would hand it a representation it was not specialized for, which
         // the next inference run (NarrowReturns' full one, the native backend's) applies — boxed elements read raw
@@ -4046,8 +4317,6 @@ trait InferScans
             $pt = ($this->fnByName[\substr($key, 0, $cut)] ?? null)?->params[(int)\substr($key, $cut + 1)]->type ?? null;
             if ($pt !== null && $pt->isArray() && $pt->element !== null && $pt->element->kind !== Type::KIND_CELL && $pt->element->kind !== Type::KIND_UNKNOWN) { return; }
         }
-        $t = $a->type;
-        if (!$t->isArray()) { return; }
         $el = $t->element;
         if ($el === null) { return; }
         $ek = $el->kind;
@@ -4062,7 +4331,7 @@ trait InferScans
             if ($pt->element->exactString() === $el->exactString()) { return; }
             // a `$x = []` local (erased element) takes the param's type instead ({@see scanByRefElemWiden})
             if ($ek === Type::KIND_UNKNOWN) {
-                $this->byRefAdoptFound[$a->name] ??= $pt;
+                if (!isset($adopt[$name])) { $adopt[$name] = $pt; }
                 return;
             }
         }
@@ -4081,11 +4350,12 @@ trait InferScans
         // `vec[unknown]` is only ever safe while local refinement can see every
         // writer; a by-ref sink is precisely when it cannot.
         $erased = $ek === Type::KIND_UNKNOWN;
+        $sibs = \count($f) - 3;
         foreach ($foreign[$key] as $tok => $unused) {
             if (\str_starts_with($tok, 'k:')) {
                 // For an erased element the kind never matches, so this widens —
                 // which is the point.
-                if (\substr($tok, 2) !== $ek) { $found[$a->name] = true; }
+                if (\substr($tok, 2) !== $ek) { $found[$name] = true; }
                 continue;
             }
             // A param-sourced append is judged from what THIS site passed at
@@ -4094,9 +4364,9 @@ trait InferScans
             $parts = \explode(':', $tok);
             $j = (int)$parts[1];
             $flag = $parts[2];
-            $last = \str_starts_with($tok, 'v:') ? \count($siblings) - 1 : $j;
+            $last = \str_starts_with($tok, 'v:') ? $sibs - 1 : $j;
             for ($k = $j; $k <= $last; $k = $k + 1) {
-                if ($k >= \count($siblings)) {
+                if ($k >= $sibs) {
                     // The index is not AT this site. A closure's own declared
                     // params sit past its captures and are supplied by whoever
                     // invokes it, so `function ($v, $k) use (&$out) { $out[] =
@@ -4104,25 +4374,23 @@ trait InferScans
                     // of provenance nothing here can see. An erased element
                     // cannot absorb an unknown raw value; a concrete one keeps
                     // the old benefit of the doubt.
-                    if ($erased) { $found[$a->name] = true; }
+                    if ($erased) { $found[$name] = true; }
                     break;
                 }
-                $at = $siblings[$k]->type;
-                $ak = ($flag === '1' && $at->isArray() && $at->element !== null)
-                    ? $at->element->kind
-                    : $at->kind;
+                $at = \explode(':', $f[$k + 3]);
+                $ak = $flag === '1' ? $at[1] : $at[0];
                 // A variadic pack built from a spread of an ERASED array feeds
                 // elements of unknown kind into a concrete slot: nothing here
                 // proves they fit.
-                if ($ak === Type::KIND_UNKNOWN && !$erased && $this->hasSpreadChild($siblings[$k])) {
-                    $found[$a->name] = true;
+                if ($ak === Type::KIND_UNKNOWN && !$erased && $at[2] === 's') {
+                    $found[$name] = true;
                     continue;
                 }
                 if ($ak === Type::KIND_UNKNOWN || $ak === Type::KIND_VOID) { continue; }
                 // With an erased element there is no kind to match, so any
                 // concrete append widens — `array_push($erased, "x")` wrote its
                 // string raw into a buffer the caller then read as erased.
-                if ($ak !== $ek) { $found[$a->name] = true; }
+                if ($ak !== $ek) { $found[$name] = true; }
             }
         }
     }
@@ -4415,6 +4683,133 @@ trait InferScans
      */
     private function scanByRefParamRetype(Module $module): bool
     {
+        /** @var array<string, array<string, bool>> $factsByFn */
+        $factsByFn = [];
+        foreach ($module->functions as $fn) {
+            $facts = $this->extractRefWordFacts($fn);
+            if ($facts !== []) { $factsByFn[$fn->name] = $facts; }
+        }
+        return $this->reduceByRefParamRetype($module, $factsByFn);
+    }
+
+    /**
+     * What a body does to the word of each by-ref param `idx` (a closure's by-ref captures are such params):
+     *   `B|idx`             rebinds it to another slot (`$p = &$a[$k]`, `$p = &$o->q`);
+     *   `R|idx`             stores a reference to it (`[&$p]`, `$o->q = &$p`): the param rides a cell so the callee can
+     *                       share ONE box;
+     *   `K|idx|kind`        stores a value of that known kind into it, whole;
+     *   `H|idx|pos|callee`  hands it (or `&$p`) to param `pos` of a resolved callee;
+     *   `C|idx|closure|i`   a closure captures it by reference as its param `i`.
+     * @return array<string, bool>
+     */
+    private function extractRefWordFacts(FunctionDef $fn): array
+    {
+        $facts = [];
+        /** @var array<string, int> $refs */
+        $refs = [];
+        $idx = 0;
+        foreach ($fn->params as $p) {
+            if ($p->byRef && !$p->variadic) { $refs[$p->name] = $idx; }
+            $idx = $idx + 1;
+        }
+        if ($refs === []) { return $facts; }
+        $this->collectRefWordFacts($fn->body, $refs, false, false, $facts);
+        return $facts;
+    }
+
+    /**
+     * `$inCell`: under a stored reference, whose own operand is all it stores. `$inClosure`: under a closure literal,
+     * another frame — only its captures share the word.
+     * @param array<string, int> $refs
+     * @param array<string, bool> $out
+     */
+    private function collectRefWordFacts(Node $n, array $refs, bool $inCell, bool $inClosure, array &$out): void
+    {
+        $kids = Walk::children($n);
+        if ($n->kind === Node::KIND_REF_ADDR && $n instanceof \Compile\Mir\RefAddr_ && isset($refs[$n->target])) {
+            $out['B|' . (string)$refs[$n->target]] = true;
+        }
+        if ($n->kind === Node::KIND_REF_CELL) {
+            if (!$inCell && $kids[0]->kind === Node::KIND_LOAD_LOCAL && isset($refs[$kids[0]->name])) {
+                $out['R|' . (string)$refs[$kids[0]->name]] = true;
+            }
+            $inCell = true;
+        }
+        if (!$inClosure) {
+            if ($n->kind === Node::KIND_STORE_LOCAL && isset($refs[$n->name])) {
+                $vk = $n->value->type->kind;
+                if ($vk !== Type::KIND_UNKNOWN && $vk !== Type::KIND_VOID) { $out['K|' . (string)$refs[$n->name] . '|' . $vk] = true; }
+            }
+            if ($n->kind === Node::KIND_CLOSURE) {
+                $cls = $n->type->class ?? '';
+                $i = -1;
+                foreach ($n->captures as $c) {
+                    $i = $i + 1;
+                    if (!($n->captureByRef[$i] ?? false) || $cls === '') { continue; }
+                    if ($c->kind !== Node::KIND_LOAD_LOCAL || !isset($refs[$c->name])) { continue; }
+                    $out['C|' . (string)$refs[$c->name] . '|' . $cls . '|' . (string)$i] = true;
+                }
+                $inClosure = true;
+            } else {
+                $offset = 0;
+                $fname = $this->refCalleeOf($n, $offset);
+                if ($fname !== '' && isset($this->fnByName[$fname])) {
+                    foreach ($this->refCallArgs($n) as $i => $a) {
+                        $an = '';
+                        if ($a->kind === Node::KIND_LOAD_LOCAL) { $an = $a->name; }
+                        elseif ($a->kind === Node::KIND_REF_ADDR) { $an = $a->target; }
+                        if ($an === '' || !isset($refs[$an])) { continue; }
+                        $out['H|' . (string)$refs[$an] . '|' . (string)($offset + $i) . '|' . $fname] = true;
+                    }
+                }
+            }
+        }
+        foreach ($kids as $c) { $this->collectRefWordFacts($c, $refs, $inCell, $inClosure, $out); }
+    }
+
+    /**
+     * {@see refWordForeign} over the facts of {@see extractRefWordFacts}: can by-ref param `$idx` of `$fname` (declared
+     * kind `$kind`) be rewritten as a word of ANOTHER kind? The callee params are read live, so a param this scan
+     * already retyped counts.
+     * @param array<string, array<string, bool>> $factsByFn
+     */
+    private function refWordForeignFacts(array $factsByFn, string $fname, int $idx, string $kind, int $depth): bool
+    {
+        foreach ($factsByFn[$fname] ?? [] as $ek => $unused) {
+            $parts = \explode('|', $ek);
+            if ((int)$parts[1] !== $idx) { continue; }
+            if ($parts[0] === 'K') {
+                $vk = $parts[2];
+                $ownNull = $vk === Type::KIND_NULL && ($kind === Type::KIND_STRING || $kind === Type::KIND_OBJ);
+                if ($vk !== $kind && !$ownNull) { return true; }
+            } elseif ($parts[0] === 'H') {
+                $callee = $this->fnByName[$parts[3]] ?? null;
+                $p = $callee === null ? null : ($callee->params[(int)$parts[2]] ?? null);
+                if ($p === null || !$p->byRef) { continue; }
+                $pk = $p->type->kind;
+                if ($pk !== Type::KIND_UNKNOWN && $pk !== $kind) { return true; }
+            } elseif ($parts[0] === 'C') {
+                if ($depth >= 4 || !isset($this->fnByName[$parts[2]])) { continue; }
+                if ($this->refWordForeignFacts($factsByFn, $parts[2], (int)$parts[3], $kind, $depth + 1)) { return true; }
+            }
+        }
+        return false;
+    }
+
+    /** @param array<string, array<string, bool>> $factsByFn */
+    private function paramWordForeign(array $factsByFn, FunctionDef $fn, int $idx, string $kind): bool
+    {
+        $r = $this->refWordForeignFacts($factsByFn, $fn->name, $idx, $kind, 0);
+        if ($this->scanVerifyOn() && $r !== $this->refWordForeign($fn->body, $fn->params[$idx]->name, $kind, 0)) {
+            throw new \RuntimeException('MIR.infer: MANTICORE_SCAN_VERIFY: scanByRefParamRetype facts differ from the walk in '
+                . $fn->name . '/$' . $fn->params[$idx]->name);
+        }
+        return $r;
+    }
+
+    /** @param array<string, array<string, bool>> $factsByFn */
+    private function reduceByRefParamRetype(Module $module, array $factsByFn): bool
+    {
         $changed = false;
         /** @var array<string, string> $methodOf fn name → method name */
         $methodOf = [];
@@ -4430,6 +4825,7 @@ trait InferScans
             if ($fn->isPrelude || $fn->isExtern) { continue; }
             $idx = -1;
             $caps = $module->closureCaptures[$fn->name] ?? 0;
+            $facts = $factsByFn[$fn->name] ?? [];
             foreach ($fn->params as $p) {
                 $idx = $idx + 1;
                 if (!$p->byRef || $p->variadic) { continue; }
@@ -4446,7 +4842,7 @@ trait InferScans
                 // representations — the caller's raw array, then an element cell — and the
                 // emitter types the local once, so the first access wrote a boxed word into
                 // the caller's variable. The cell carries both.
-                if ($p->type->isArray() && $this->refRebindsLocal($fn->body, $p->name)) {
+                if ($p->type->isArray() && isset($facts['B|' . (string)$idx])) {
                     $this->retypeByRefParamCell($fn, $p);
                     $changed = true;
                     continue;
@@ -4458,14 +4854,14 @@ trait InferScans
                 // forwards `array &$refs` to an untyped `&$refs`). A capture binds an address already.
                 if (!$this->isByRefRetypeKind($p->type) && ($idx < $caps
                     || (!($p->refKept)
-                        && !$this->refCellOfLocal($fn->body, $p->name)
-                        && !($p->type->isArray() && $this->refWordForeign($fn->body, $p->name, Type::KIND_ARRAY, 0))))) { continue; }
+                        && !isset($facts['R|' . (string)$idx])
+                        && !($p->type->isArray() && $this->paramWordForeign($factsByFn, $fn, $idx, Type::KIND_ARRAY))))) { continue; }
                 // A param the body keeps a reference to is handed the caller's REF cell (a
                 // property slot retyped by scanRefCellProps): a raw scalar param would be fed a
                 // scratch copy written back only on a normal return.
                 if (!($p->refKept)
-                    && !$this->refWordForeign($fn->body, $p->name, $p->type->kind, 0)
-                    && !$this->refCellOfLocal($fn->body, $p->name)) { continue; }
+                    && !$this->paramWordForeign($factsByFn, $fn, $idx, $p->type->kind)
+                    && !isset($facts['R|' . (string)$idx])) { continue; }
                 $this->retypeByRefParamCell($fn, $p);
                 $changed = true;
                 if (isset($methodOf[$fn->name])) { $retyped[$fn->name . '#' . (string)$idx] = true; }
@@ -4493,29 +4889,6 @@ trait InferScans
             }
         }
         return $changed;
-    }
-
-    /** Does `$n` rebind local `$name` to another slot (`$name = &$a[$k]`, `$name = &$o->p`)? */
-    private function refRebindsLocal(Node $n, string $name): bool
-    {
-        if ($n->kind === Node::KIND_REF_ADDR && $n instanceof \Compile\Mir\RefAddr_ && $n->target === $name) { return true; }
-        foreach (\Compile\Mir\Walk::children($n) as $c) {
-            if ($this->refRebindsLocal($c, $name)) { return true; }
-        }
-        return false;
-    }
-
-    /** Does `$n` store a reference to local `$name` (`[&$name]`, `$o->p = &$name`)? Such a param rides a cell so the callee can share ONE box. */
-    private function refCellOfLocal(Node $n, string $name): bool
-    {
-        $kids = \Compile\Mir\Walk::children($n);
-        if ($n->kind === Node::KIND_REF_CELL) {
-            return $kids[0]->kind === Node::KIND_LOAD_LOCAL && $kids[0]->name === $name;
-        }
-        foreach ($kids as $c) {
-            if ($this->refCellOfLocal($c, $name)) { return true; }
-        }
-        return false;
     }
 
     private function isByRefRetypeKind(Type $t): bool
@@ -4650,18 +5023,83 @@ trait InferScans
      */
     private function scanRefCellArgWiden(Module $module): bool
     {
-        $changed = false;
+        $this->indexRefParamFns();
+        /** @var array<string, array<string, bool>> $factsByFn */
+        $factsByFn = [];
         foreach ($module->functions as $fn) {
             if ($fn->isPrelude) { continue; }
             // An imported body lives in a dependency's `.o`, not ours to retype.
             if ($fn->isExtern) { continue; }
+            $factsByFn[$fn->name] = $this->extractRefArgSites($fn);
+        }
+        return $this->reduceRefCellArgWiden($module, $factsByFn);
+    }
+
+    /** @var array<string, bool> functions with a by-ref param: what the by-ref extractors skip call sites by */
+    private array $refParamFns = [];
+
+    private function indexRefParamFns(): void
+    {
+        $this->refParamFns = [];
+        foreach ($this->fnByName as $name => $fn) {
+            foreach ($fn->params as $p) {
+                if ($p->byRef) { $this->refParamFns[$name] = true; break; }
+            }
+        }
+    }
+
+    /**
+     * `site|offset|callee` for each call site that may hand a slot over by reference: its index in the body's `callsite`
+     * list ({@see bodyNodesOf}), then what {@see refCalleeOf} resolves ('' = `$o->$m(…)`, any method of the class). A callee
+     * without a by-ref param is skipped, a builtin kept only where {@see refCellArgAt} has a rule for it.
+     * @return array<string, bool>
+     */
+    private function extractRefArgSites(FunctionDef $fn): array
+    {
+        $facts = [];
+        $i = -1;
+        foreach ($this->bodyNodesOf($fn, 'callsite') as $n) {
+            $i = $i + 1;
+            $offset = 0;
+            $fname = $this->refCalleeOf($n, $offset);
+            if ($fname === '') {
+                if ($n->kind !== Node::KIND_INVOKE || $n->callee->kind !== Node::KIND_DYN_PROP) { continue; }
+            } elseif (!isset($this->refParamFns[$fname])) {
+                if ($n->kind !== Node::KIND_CALL) { continue; }
+                if ($fname !== 'array_walk' && $fname !== 'array_walk_recursive'
+                    && (isset($this->fnByName[$fname]) || !\Compile\Mir\VecCopyOnAssign::mutatesArg0($fname))) { continue; }
+            }
+            $facts[(string)$i . '|' . (string)$offset . '|' . $fname] = true;
+        }
+        return $facts;
+    }
+
+    /**
+     * Judges each site against its callee's params, then widens. The site NODES are read here, not in the extractor: a
+     * by-ref param this loop retyped ({@see retypeByRefParamElems}) and a static whose nodes it retyped
+     * ({@see widenStaticPropElem}) are seen by the functions after it, and {@see markByRefPropTypeError} writes the node.
+     * @param array<string, array<string, bool>> $factsByFn in module order
+     */
+    private function reduceRefCellArgWiden(Module $module, array $factsByFn): bool
+    {
+        $changed = false;
+        foreach ($module->functions as $fn) {
+            $facts = $factsByFn[$fn->name] ?? [];
+            if ($facts === [] && !$this->scanVerifyOn()) { continue; }
+            if ($fn->isPrelude || $fn->isExtern) { continue; }
             $names = [];
             $elems = [];
             $props = [];
             $statics = [];
             $sites = $this->bodyNodesOf($fn, 'callsite');
-            foreach ($sites as $cn) { $this->refCellArgAt($cn, $names, $elems, $props, $statics); }
-            foreach ($sites as $cn) { $this->mixedRefPointerAt($fn->body, $cn, $names); }
+            foreach ($facts as $ek => $unused) {
+                $parts = \explode('|', $ek);
+                $this->refCellArgAt($sites[(int)$parts[0]], $parts[2], (int)$parts[1], $names, $elems, $props, $statics);
+            }
+            foreach ($facts as $ek => $unused) {
+                $parts = \explode('|', $ek);
+                $this->mixedRefPointerAt($fn->body, $sites[(int)$parts[0]], $parts[2], (int)$parts[1], $names);
+            }
             if ($this->scanVerifyOn()) {
                 $vNames = [];
                 $vElems = [];
@@ -4988,23 +5426,24 @@ trait InferScans
      */
     private function scanRefCellArgNode(Node $n, array &$names, array &$elems, array &$props, array &$statics): void
     {
-        $this->refCellArgAt($n, $names, $elems, $props, $statics);
+        $offset = 0;
+        $fname = $this->refCalleeOf($n, $offset);
+        $this->refCellArgAt($n, $fname, $offset, $names, $elems, $props, $statics);
         foreach (Walk::children($n) as $c) {
             $this->scanRefCellArgNode($c, $names, $elems, $props, $statics);
         }
     }
 
     /**
-     * The per-node step of {@see scanRefCellArgNode}, replayed over {@see bodyNodesOf}.
+     * The per-node step of {@see scanRefCellArgNode}, replayed over the sites of {@see extractRefArgSites}; `$fname` and
+     * `$offset` are what {@see refCalleeOf} answers for `$n`.
      * @param array<string,bool> $names
      * @param array<string,bool> $elems
      * @param array<string,bool> $props
      * @param array<string,bool> $statics
      */
-    private function refCellArgAt(Node $n, array &$names, array &$elems, array &$props, array &$statics): void
+    private function refCellArgAt(Node $n, string $fname, int $offset, array &$names, array &$elems, array &$props, array &$statics): void
     {
-        $offset = 0;
-        $fname = $this->refCalleeOf($n, $offset);
         if ($fname !== '') {
             // Every call kind through one resolver: a method, static, nullsafe
             // (a ternary over a method call) or `new` argument is the same
@@ -5090,18 +5529,18 @@ trait InferScans
      */
     private function scanMixedRefPointerLocals(Node $body, Node $n, array &$names): void
     {
-        $this->mixedRefPointerAt($body, $n, $names);
+        $offset = 0;
+        $fname = $this->refCalleeOf($n, $offset);
+        $this->mixedRefPointerAt($body, $n, $fname, $offset, $names);
         foreach (Walk::children($n) as $c) {
             $this->scanMixedRefPointerLocals($body, $c, $names);
         }
     }
 
-    /** The per-node step of {@see scanMixedRefPointerLocals}, replayed over {@see bodyNodesOf}.
+    /** The per-node step of {@see scanMixedRefPointerLocals}, replayed like {@see refCellArgAt}.
      *  @param array<string,bool> $names */
-    private function mixedRefPointerAt(Node $body, Node $n, array &$names): void
+    private function mixedRefPointerAt(Node $body, Node $n, string $fname, int $offset, array &$names): void
     {
-        $offset = 0;
-        $fname = $this->refCalleeOf($n, $offset);
         $callee = $fname !== '' ? ($this->fnByName[$fname] ?? null) : null;
         if ($callee !== null) {
             foreach ($this->refCallArgs($n) as $i => $a) {
