@@ -4495,6 +4495,8 @@ final class UnifiedArrayRuntime
         $have = $fn->block('rb_have');
         $make = $fn->block('rb_make');
         $done = $fn->block('rb_done');
+        $none = $fn->block('rb_none');
+        $viv = $fn->block('rb_viv');
 
         // The slot may hold the array pointer RAW (an `array`-typed local) or
         // NaN-BOXED (a `mixed` one — `$refs = $values` off an untyped param,
@@ -4508,11 +4510,17 @@ final class UnifiedArrayRuntime
         $e->store($e->and_($w0, Value::int(Type::i64(), MemoryAbi::CELL_PAYLOAD_MASK)), $tmp);
         $slotAddr = $e->select($boxed, $tmp, $slotIn);
 
-        // A null array cannot hold a reference: hand back ref_slot's own
-        // scratch answer by going straight to it.
+        // A null slot becomes a fresh array, as php vivifies it (`$n = &$n[$k]` walking down a tree).
+        // Another payload-less word is no container: ref_slot's own scratch answers it.
         $b0i = $e->load(Type::i64(), $slotAddr);
         $b0 = $e->inttoptr($b0i, Type::ptr());
-        $e->brIf($e->icmp('eq', $b0, Value::null()), $locate, $live);
+        $e->brIf($e->icmp('eq', $b0, Value::null()), $none, $live);
+        $isNull = $none->or_($none->icmp('eq', $w0, Value::int(Type::i64(), MemoryAbi::CELL_NULL)),
+            $none->icmp('eq', $w0, Value::int(Type::i64(), 0)));
+        $none->brIf($isNull, $viv, $locate);
+        $na = $viv->call('__mir_array_alloc', Type::ptr(), [Value::int(Type::i64(), 0)]);
+        $viv->store($viv->ptrtoint($na, Type::i64()), $slotAddr);
+        $viv->br($live);
 
         // Absent key → create it as CELL_NULL (php: the variable a reference
         // brought into being reads null), on a COW-detached buffer.
@@ -4521,9 +4529,11 @@ final class UnifiedArrayRuntime
         // registers silently (tools/check_ir_arity.php is the detector).
         $z = Value::int(Type::i64(), 0);
         $issetArgs = $strKey ? [$b0, $key, $z, $z] : [$b0, $key];
+        $cur = $live->inttoptr($live->load(Type::i64(), $slotAddr), Type::ptr());
+        $issetArgs[0] = $cur;
         $present = $live->call($issetFn, Type::i64(), $issetArgs);
         $live->brIf($live->icmp('eq', $present, Value::int(Type::i64(), 0)), $create, $locate);
-        $cow = $create->call('__mir_array_cow', Type::ptr(), [$b0]);
+        $cow = $create->call('__mir_array_cow', Type::ptr(), [$create->inttoptr($create->load(Type::i64(), $slotAddr), Type::ptr())]);
         $nullCell = Value::int(Type::i64(), MemoryAbi::CELL_NULL);
         $setArgs = $strKey ? [$cow, $key, $nullCell, $z, $z] : [$cow, $key, $nullCell];
         $sv = $create->call($setFn, Type::ptr(), $setArgs);
