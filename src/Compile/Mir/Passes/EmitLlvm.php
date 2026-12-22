@@ -5146,7 +5146,7 @@ final class EmitLlvm implements EmitVisitor
         if ($a->kind === Node::KIND_PROPERTY_ACCESS) {
             $pa = $a;
             $cls = $pa->object->type->class ?? '';
-            return $cls !== '' && isset($this->classes[$cls]);
+            return ($cls !== '' && isset($this->classes[$cls])) || $this->erasedPropByRef($pa);
         }
         if ($a->kind === Node::KIND_ARRAY_ACCESS) {
             if ($this->arrayElemAddressable($a)) { return true; }
@@ -5166,6 +5166,15 @@ final class EmitLlvm implements EmitVisitor
             return true;
         }
         return false;
+    }
+
+    /** A `$o->p` argument on an erased receiver: it goes as `$o->{'p'}` does ({@see EmitLlvmLocals::
+     *  emitDynPropByRefAddr}), since the holders may keep `$p` in different representations. */
+    private function erasedPropByRef(PropertyAccess_ $pa): bool
+    {
+        $k = $pa->object->type->kind;
+        return $this->dynCallDepth > 0 && $pa->type->kind === Type::KIND_CELL
+            && ($k === Type::KIND_CELL || $k === Type::KIND_UNKNOWN);
     }
 
     /** Will {@see EmitLlvmObjects::elemRefBoxAddr} answer a box for this element? Its refusals, in its order. */

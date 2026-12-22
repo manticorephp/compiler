@@ -2074,6 +2074,10 @@ trait EmitLlvmLocals
         }
         if ($a->kind === Node::KIND_PROPERTY_ACCESS) {
             $pa = $a;
+            if ($this->erasedPropByRef($pa)) {
+                return $this->emitDynPropByRefAddr(new DynProp_($pa->object,
+                    new \Compile\Mir\StringConst($pa->property, Type::string_()), Type::cell()));
+            }
             // No statically knowable slot — a classless receiver, or a class
             // that declares `$prop` nowhere. Returning null here degraded the
             // bind to a silent VALUE COPY ({@see EmitLlvmObjects::emitRefAddr})
