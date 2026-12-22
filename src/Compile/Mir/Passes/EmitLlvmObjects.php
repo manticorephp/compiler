@@ -10510,7 +10510,7 @@ trait EmitLlvmObjects
      */
     private function virtualDispatchKey(int $argc, array $cands, array $targets, string $fallback, string $method, bool $boxCell, array $erasedSyms, array $argOutTypes): string
     {
-        $k = $method . '#' . $fallback . '#' . ($boxCell ? '1' : '0') . '#' . (string)$argc;
+        $k = $method . '#' . $fallback . '#' . ($boxCell ? '1' : '0') . ($this->rawRefCall ? '&' : '') . '#' . (string)$argc;
         // What the SITE wrote, not just how many words the shared list has: a call that omitted
         // a defaulted argument (`newCollection()`) and one that passed it (`newCollection($m)`)
         // build the same-length list, but each arm pads/truncates against the written count.
@@ -10530,6 +10530,23 @@ trait EmitLlvmObjects
         foreach ($this->vdAddrLoad as $li => $lt) { $k .= 'l' . (string)$li . ':' . $lt->exactString() . ','; }
         return $k;
     }
+    /**
+     * A dispatch arm that called a `function &m()` holds the slot ADDRESS in `$reg`: value context reads a
+     * copy here, per arm, since arms may differ and a cell-typed merge boxes each; `$r = &$o->m()`
+     * (rawRefCall) keeps the address. Leaves the arm's result in lastValue.
+     */
+    private function derefByRefReturn(string $sym, string $reg): string
+    {
+        $this->lastValue = $reg;
+        $this->lastValueType = 'i64';
+        if ($this->rawRefCall || !($this->sigs->returnsByRef[$sym] ?? false)) { return ''; }
+        $p = $this->ssa->allocReg();
+        $dv = $this->ssa->allocReg();
+        $this->lastValue = $dv;
+        return '  ' . $p . ' = inttoptr i64 ' . $reg . " to ptr\n  " . $dv . ' = load i64, ptr ' . $p . "\n"
+            . $this->byRefValueCopyRetainIr($dv);
+    }
+
     /** A dispatch arm's result in a cell-typed call: an enum body returns its ordinal, and a cell holds the case singleton. */
     private function boxDispatchReturn(string $ev, ?Type $t): string
     {
@@ -10630,6 +10647,8 @@ trait EmitLlvmObjects
                                               $this->sigs->paramTypes[$targets[$c]] ?? [], $targets[$c]);
             $bodyChunks[] = '  ' . $r . ' = call i64 @manticore_' . $this->mangle($targets[$c])
                            . '(' . $this->vdArmList . ")\n" . $this->vdArmDrops;
+            $bodyChunks[] = $this->derefByRefReturn($targets[$c], $r);
+            $r = $this->lastValue;
             // Cell-typed result over candidates whose declared returns DISAGREE:
             // box each arm's raw return by its OWN return type so the merged value
             // is a uniform, self-describing cell (a mixed-repr raw merge would read
@@ -10654,6 +10673,8 @@ trait EmitLlvmObjects
                                  $this->sigs->paramTypes[$fallback] ?? [], $fallback);
         $out .= '  ' . $rd . ' = call i64 @manticore_' . $this->mangle($fallback)
               . '(' . $this->vdArmList . ")\n" . $this->vdArmDrops;
+        $out .= $this->derefByRefReturn($fallback, $rd);
+        $rd = $this->lastValue;
         if ($boxCell) {
             $out .= $this->boxDispatchReturn($rd, $this->sigs->returnType[$fallback] ?? null);
             $rd = $this->lastValue;
@@ -12814,6 +12835,8 @@ trait EmitLlvmObjects
             $reg = $this->ssa->allocReg();
             $out .= '  ' . $reg . ' = call i64 @manticore_' . $this->mangle($sym)
                   . '(' . $this->vdArmList . ")\n" . $this->vdArmDrops;
+            $out .= $this->derefByRefReturn($sym, $reg);
+            $reg = $this->lastValue;
             // An erased thunk already returns a cell; boxing it again double-boxes.
             if ($boxCell && !isset($erasedSyms[$sym])) {
                 $out .= $this->boxDispatchReturn($reg, $this->sigs->returnType[$sym] ?? null);
@@ -12860,18 +12883,6 @@ trait EmitLlvmObjects
         // borrowed obj return is retained by the callee, so the result carries a
         // reference of its own.
         if ($recvFlavor !== '') { $out .= $this->rcReleaseReg($recvWord, $recvFlavor); }
-        // By-ref return (`function &m()`): the callee yields the field/slot
-        // ADDRESS as i64. In value context deref it; a `$r = &$obj->m()`
-        // (rawRefCall) keeps the raw address so RefBind can alias through it.
-        if (($this->sigs->returnsByRef[$fallbackFull] ?? false) && !$this->rawRefCall) {
-            $p = $this->ssa->allocReg();
-            $out .= '  ' . $p . ' = inttoptr i64 ' . $reg . " to ptr\n";
-            $dv = $this->ssa->allocReg();
-            $out .= '  ' . $dv . ' = load i64, ptr ' . $p . "\n";
-            // Value context takes a COPY ({@see byRefValueCopyRetainIr}).
-            $out .= $this->byRefValueCopyRetainIr($dv);
-            $reg = $dv;
-        }
         $this->lastValue = $reg;
         $this->lastValueType = 'i64';
         if ($n->type->kind === Type::KIND_FLOAT) {
