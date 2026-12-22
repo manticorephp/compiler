@@ -9688,8 +9688,10 @@ final class LowerFromAst implements Pass
                 && !$this->classChainOpaque($mh)
                 && $this->resolveMethodDeclClass($mh, '__call') !== '') { $magicHint = $mh; }
         }
+        $byName = false;
         if ($params === null && $magicHint === '') {
             $params = $this->variadicMethodParams($expr->method);
+            $byName = $params !== null;
         }
         $argsUnbound = false;
         if ($params !== null) {
@@ -9752,6 +9754,9 @@ final class LowerFromAst implements Pass
         $mc = new MethodCall_($obj, $expr->method, $args, Type::unknown());
         $mc->argsUnbound = $argsUnbound;
         $mc->srcArgc = \count($expr->args);
+        if ($byName) {
+            $mc->packedFixed = \min(\count($params) - 1, \count($expr->args));
+        }
         return $mc;
     }
 

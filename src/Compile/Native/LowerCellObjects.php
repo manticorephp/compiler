@@ -491,7 +491,15 @@ trait LowerCellObjects
             }
             $meta = $this->ct->classes[$k]->methodMeta[$m] ?? null;
             if ($meta !== null && !$this->visibleFrom($meta->visibility, $meta->declaringClass)) {
-                return 'vis:' . $meta->visibility . ':' . $meta->declaringClass;
+                // php hands an inaccessible method to `__call`, as an undefined one
+                $call = $this->ct->methodFn($k, '__call');
+                if ($call === '') {
+                    return 'vis:' . $meta->visibility . ':' . $meta->declaringClass;
+                }
+                if (!$this->cellCheck) {
+                    $calls['call:' . $call][] = $k;
+                }
+                return $this->cellCheck ? 'ok' : 'call:' . $call;
             }
             return $this->cellCheck ? 'ok' : 'fn:' . $fn;
         };
@@ -506,11 +514,7 @@ trait LowerCellObjects
                     return $this->cellZero($rk);
                 }
                 $callEntry = $this->cur;
-                /** @var \Compile\Mir\ArrayElement_[] $els */
-                $els = [];
-                foreach ($n->args as $a) {
-                    $els[] = new \Compile\Mir\ArrayElement_(null, $a);
-                }
+                $els = self::callArgElements($n);
                 $mark = \count($this->tmpV);
                 $arr = $this->expr(new \Compile\Mir\ArrayLit($els, Type::vec(Type::cell())));
                 $this->pushTmp($arr, 'a');
@@ -542,11 +546,7 @@ trait LowerCellObjects
             $static = false;
             if (\str_starts_with($g, 'call:')) {
                 $fn = \substr($g, 5);
-                /** @var \Compile\Mir\ArrayElement_[] $els */
-                $els = [];
-                foreach ($n->args as $a) {
-                    $els[] = new \Compile\Mir\ArrayElement_(null, $a);
-                }
+                $els = self::callArgElements($n);
                 $args = [new \Compile\Mir\StringConst($m, Type::string_()), $inner ? new LoadLocal($callArgs, Type::vec(Type::cell())) : new \Compile\Mir\ArrayLit($els, Type::vec(Type::cell()))];
             } else {
                 $fn = \substr($g, 3);
@@ -636,6 +636,35 @@ trait LowerCellObjects
             return $this->kInt(0);
         }
         return $d;
+    }
+
+    /**
+     * `__call`'s `$arguments` for site `$n`: the arguments as written, a pack the front end made by the method's NAME
+     * ({@see MethodCall_::$packedFixed}) spread back.
+     * @return \Compile\Mir\ArrayElement_[]
+     */
+    private static function callArgElements(MethodCall_ $n): array
+    {
+        $args = $n->args;
+        $pack = null;
+        if ($n->packedFixed >= 0 && $args !== []) {
+            $last = $args[\count($args) - 1];
+            if ($last instanceof \Compile\Mir\ArrayLit) {
+                $pack = $last;
+                $args = \array_slice($args, 0, $n->packedFixed);
+            }
+        }
+        /** @var \Compile\Mir\ArrayElement_[] $els */
+        $els = [];
+        foreach ($args as $a) {
+            $els[] = new \Compile\Mir\ArrayElement_(null, $a);
+        }
+        if ($pack !== null) {
+            foreach ($pack->elements as $e) {
+                $els[] = $e;
+            }
+        }
+        return $els;
     }
 
     /**
@@ -1032,6 +1061,9 @@ trait LowerCellObjects
             $this->visErr($g, $p, $cid);
             return $this->cellZero('c');
         }
+        if (\str_starts_with($g, 'magic:') && $this->quietProp) {
+            return $this->quietMagicRead($k, $recv, $p, \substr($g, 6), $fresh);
+        }
         if (\str_starts_with($g, 'magic:') || $g === 'bag') {
             $r = \str_starts_with($g, 'magic:') ? $this->magicGet(new PropertyAccess_($recv, $p, Type::cell()), \substr($g, 6))
                 : $this->bagRead(new PropertyAccess_($recv, $p, Type::cell()), $cid);
@@ -1056,6 +1088,37 @@ trait LowerCellObjects
             $this->holdCellResult($v);
         }
         return $v;
+    }
+
+    /** `??` / isset over a name class `$k` leaves to `__get`: php asks `__isset` first, without it the name is not set. */
+    private function quietMagicRead(string $k, Node $recv, string $p, string $get, bool $fresh): int
+    {
+        $isFn = $this->ct->methodFn($k, '__isset');
+        if ($isFn === '') {
+            return $this->cellConst(MemoryAbi::CELL_NULL);
+        }
+        $fi = $this->callees[$isFn] ?? null;
+        if ($fi === null || self::kind($fi->returnType) !== 'i') {
+            $this->reject('__isset of a quiet read (untyped result)', $k);
+        }
+        $t = $this->callMethod($isFn, $this->expr($recv), [new \Compile\Mir\StringConst($p, Type::string_())], $this->stmtLive);
+        $d = $this->cellJoinVreg('c');
+        $yes = $this->f->newBlock();
+        $no = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$t], 0, true, '', 'ne', $yes->id, $no->id));
+        $this->start($no);
+        $this->emit(new LirOp('mov', $d, [$this->cellConst(MemoryAbi::CELL_NULL)]));
+        $this->br($join);
+        $this->start($yes);
+        $r = $this->magicGet(new PropertyAccess_($recv, $p, Type::cell()), $get);
+        if ($fresh) {
+            $this->cellRetain($r);
+        }
+        $this->emit(new LirOp('mov', $d, [$r]));
+        $this->br($join);
+        $this->start($join);
+        return $d;
     }
 
     /**
@@ -1153,9 +1216,18 @@ trait LowerCellObjects
             $n = clone $n;
             $n->value = $n->value->refSource;
         }
-        if (\str_starts_with($g, 'slot:') && $this->hookFn(Type::obj($k), $p, 'set') === '' && $this->needsCoerce($this->slotType($k, $p), $n->value)) {
-            $this->coercedStore($k, $recv, $n);
-            return $this->cellZero($rk);
+        if (\str_starts_with($g, 'slot:') && $this->hookFn(Type::obj($k), $p, 'set') === '') {
+            $nt = $this->nullableScalarSlot($k, $p, $n->value);
+            if ($nt !== null || $this->needsCoerce($this->slotType($k, $p), $n->value)) {
+                // php refuses a readonly write before it looks at the value's type
+                $this->readonlyGuard($k, $p, $this->expr($recv));
+                if ($nt !== null) {
+                    $this->nullableScalarStore($k, $recv, $n, $nt);
+                } else {
+                    $this->coercedStore($k, $recv, $n);
+                }
+                return $this->cellZero($rk);
+            }
         }
         $sp = new StoreProperty($recv, $p, $n->value, $n->type, $n->bypassHook);
         $sp->line = $n->line;
@@ -1315,6 +1387,75 @@ trait LowerCellObjects
             return false;
         }
         return !(self::kind($pt) === 'o' && $v->kind === Node::KIND_NULL_CONST);
+    }
+
+    /**
+     * The scalar of a `?int` / `?float` / `?bool` / `?string` slot (a cell natively) when `$v` may not be one: the store
+     * needs php's check, which the cell slot alone does not make.
+     */
+    private function nullableScalarSlot(string $k, string $p, Node $v): ?Type
+    {
+        $meta = $this->ct->classes[$k]->propertyMeta[$p] ?? null;
+        if ($meta === null || $v instanceof \Compile\Mir\RefCell_ || self::kind($this->slotType($k, $p)) !== 'c') {
+            return null;
+        }
+        $t = match (\str_replace(['?', '|null', 'null|'], '', \strtolower($meta->typeHint))) {
+            'int' => Type::int_(),
+            'float' => Type::float_(),
+            'bool' => Type::bool_(),
+            'string' => Type::string_(),
+            default => null,
+        };
+        $vk = $v->type->kind;
+        if ($t === null || !$meta->allowsNull() || $vk === $t->kind || $vk === Type::KIND_NULL
+            || ($t->kind === Type::KIND_FLOAT && $vk === Type::KIND_INT)) {
+            return null;
+        }
+        return $t;
+    }
+
+    /** `$recv->p = v` into a {@see nullableScalarSlot}: null as it is, else `$v` coerced to `$t` or php's TypeError. */
+    private function nullableScalarStore(string $k, Node $recv, StoreProperty $n, Type $t): void
+    {
+        $p = $n->property;
+        $meta = $this->ct->classes[$k]->propertyMeta[$p];
+        $decl = $this->ct->has($meta->declaringClass) ? $this->ct->classes[$meta->declaringClass]->display() : $this->ct->classes[$k]->display();
+        $mark = \count($this->tmpV);
+        [$cv, $raw] = $this->boxNode($n->value);
+        $rel = self::kind($n->value->type) === 'c' || $n->value->type->kind === Type::KIND_INT ? ($this->cellOwned($n->value) ? 'c' : '') : $this->rawRel($n->value);
+        $relV = $rel === 'c' ? $cv : $raw;
+        if ($rel !== '') {
+            $this->pushTmp($relV, $rel);
+        }
+        $isNull = $this->f->newBlock();
+        $notNull = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$cv, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $isNull->id, $notNull->id));
+        $store = function (Node $v) use ($recv, $p, $t, $n): void {
+            $sp = new StoreProperty($recv, $p, $v, $t, $n->bypassHook);
+            $sp->line = $n->line;
+            $this->storeProperty($sp);
+        };
+        $this->start($isNull);
+        $store(new \Compile\Mir\NullConst(Type::null_()));
+        $this->br($join);
+        $this->start($notNull);
+        $v = $this->unboxTo($t, $cv, 'Cannot assign ', ' to property ' . \ltrim($decl, '\\') . '::$' . $p . ' of type ' . $meta->typeHint);
+        $this->checkExc($this->stmtLive);
+        $tmp = "\0cval" . (string)$this->nCellRecv++;
+        $this->localKind[$tmp] = self::kind($t);
+        $this->locals[$tmp] = $v;
+        $store(new LoadLocal($tmp, $t));
+        if ($t->kind === Type::KIND_STRING) {
+            // the coerced string is the boundary's +1; the store took its own count
+            $this->release($v);
+        }
+        $this->br($join);
+        $this->start($join);
+        $this->truncTmp($mark);
+        if ($rel !== '') {
+            $this->releaseKind($rel, $relV);
+        }
     }
 
     /**

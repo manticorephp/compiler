@@ -2046,6 +2046,12 @@ final class MethodCall_ extends Node
      * @var array<string, MemoryOp_> */
     public array $ownLive = [];
 
+    /**
+     * The trailing args were packed by the method's NAME (an erased receiver): how many written positionals precede
+     * the pack, -1 when not packed that way. `__call` takes the arguments as written.
+     */
+    public int $packedFixed = -1;
+
     /** Set by {@see Passes\ResolveOverloads}: the function this call runs, with
      *  the receiver as its `$this` and no dispatch — a reified receiver whose
      *  argument does not fit the binding's claim runs the ORIGIN's erased body
