@@ -381,25 +381,65 @@ trait InferScans
      */
     private function scanPropElementReturns(Module $module): void
     {
-        $this->propReturnsFound = [];     // "Class::prop" → element Type
-        $this->propReturnsKeyKind = [];
+        /** @var array<string, array<string, Type>> $factsByFn */
+        $factsByFn = [];
         foreach ($module->functions as $fn) {
-            $rt = $fn->returnType;
-            if ($rt === null) { continue; }
-            $rk = $rt->kind;
-            if ($rk === Type::KIND_UNKNOWN || $rk === Type::KIND_VOID
-                || $rk === Type::KIND_CELL) { continue; }
-            // Owning class = the method's `$this` (param 0).
-            $cls = '';
-            if (\count($fn->params) > 0 && $fn->params[0]->name === 'this'
-                && $fn->params[0]->type->kind === Type::KIND_OBJ
-                && $fn->params[0]->type->class !== null) {
-                $cls = $fn->params[0]->type->class;
-            }
-            if ($cls === '') { continue; }
-            $this->findPropReturns($fn->body, $cls, $rt);
+            $factsByFn[$fn->name] = $this->extractPropReturnFacts($fn);
         }
-        foreach ($this->propReturnsFound as $key => $elem) {
+        $this->reducePropElementReturns($module, $factsByFn);
+    }
+
+    /**
+     * Ordered `return $this->p[$i]` sites of one getter, `N|kind|Class::prop` → its concrete return type
+     * (see {@see findPropReturns}). Empty when the function has no usable return type or no `$this`.
+     * @return array<string, Type>
+     */
+    private function extractPropReturnFacts(FunctionDef $fn): array
+    {
+        $facts = [];
+        $rt = $fn->returnType;
+        if ($rt === null) { return $facts; }
+        $rk = $rt->kind;
+        if ($rk === Type::KIND_UNKNOWN || $rk === Type::KIND_VOID
+            || $rk === Type::KIND_CELL) { return $facts; }
+        // Owning class = the method's `$this` (param 0).
+        $cls = '';
+        if (\count($fn->params) > 0 && $fn->params[0]->name === 'this'
+            && $fn->params[0]->type->kind === Type::KIND_OBJ
+            && $fn->params[0]->type->class !== null) {
+            $cls = $fn->params[0]->type->class;
+        }
+        if ($cls === '') { return $facts; }
+        $this->findPropReturns($fn->body, $cls, $rt, $facts);
+        return $facts;
+    }
+
+    /**
+     * @param array<string, array<string, Type>> $factsByFn in module order
+     */
+    private function reducePropElementReturns(Module $module, array $factsByFn): void
+    {
+        /** @var array<string, Type> $found "Class::prop" → element Type */
+        $found = [];
+        /** @var array<string, string> $keyKind "Class::prop" → the getters' index kind */
+        $keyKind = [];
+        foreach ($factsByFn as $facts) {
+            foreach ($facts as $ek => $rt) {
+                $p1 = \strpos($ek, '|');
+                $kk = \substr($ek, $p1 + 1, 1);
+                $key = \substr($ek, $p1 + 3);
+                // Two getters over one property that disagree (`bool
+                // visible()` and `array command()` both reading
+                // `$this->data[…]`) say its elements are MIXED, not
+                // whichever getter came last.
+                $prev = $found[$key] ?? null;
+                $found[$key] = ($prev === null || $prev->toString() === $rt->toString())
+                    ? $rt : Type::cell();
+                $pk = $keyKind[$key] ?? $kk;
+                $keyKind[$key] = $pk === $kk ? $kk : 'm';
+            }
+        }
+        foreach ($found as $key => $elem) {
             $cut = \strpos($key, '::');
             if ($cut === false || $cut < 0) { continue; }
             $cls = \substr($key, 0, $cut);
@@ -418,7 +458,7 @@ trait InferScans
                 continue;
             }
             // Keyed the way the getters index it: string keys are an assoc.
-            $kk = $this->propReturnsKeyKind[$key] ?? 'i';
+            $kk = $keyKind[$key] ?? 'i';
             $this->setPropType($cd, $prop, $kk === 's' ? Type::assoc(Type::string_(), $elem)
                 : ($kk === 'm' ? Type::vec(Type::cell()) : Type::vec($elem)));
         }
@@ -576,7 +616,11 @@ trait InferScans
      * {@see InferNodes::collectRefElemBases}. `$r = &$o->a[$k]` is not one: it
      * binds the local to the slot's address in the slot's own representation.
      */
-    private function findRefElemProps(Node $n, bool $byRefRet = false): void
+    /**
+     * Ordered `N|r|Class::prop` events, one per storable reference into an element of an array property.
+     * @param array<string, bool|Type> $out
+     */
+    private function findRefElemProps(Node $n, bool $byRefRet, array &$out): void
     {
         $src = null;
         if ($n instanceof \Compile\Mir\RefCell_ && $n->refSource->kind === Node::KIND_ARRAY_ACCESS) { $src = $n->refSource; }
@@ -591,39 +635,116 @@ trait InferScans
             while ($b instanceof \Compile\Mir\ArrayAccess_ && $guard < 16) { $b = $b->array; $guard = $guard + 1; }
             if ($b instanceof \Compile\Mir\PropertyAccess_) {
                 $cls = $b->object->type->class ?? null;
-                if ($cls !== null && $cls !== '' && !isset($this->cellElemPropsFound[$cls . '::' . $b->property])) {
-                    $this->cellElemPropsFound[$cls . '::' . $b->property] = true;
-                }
+                if ($cls !== null && $cls !== '') { $out[\count($out) . '|r|' . $cls . '::' . $b->property] = true; }
             }
         }
-        foreach (Walk::children($n) as $c) { $this->findRefElemProps($c, $byRefRet); }
+        foreach (Walk::children($n) as $c) { $this->findRefElemProps($c, $byRefRet, $out); }
     }
 
     private function scanCellElemProps(Module $module): void
     {
-        $this->cellElemPropsFound = [];
-        $this->propElemStoreCats = [];
+        /** @var array<string, array<string, bool|Type>> $factsByFn */
+        $factsByFn = [];
         foreach ($module->functions as $fn) {
-            $cls = '';
-            if (\count($fn->params) > 0 && $fn->params[0]->name === 'this'
-                && $fn->params[0]->type->kind === Type::KIND_OBJ
-                && $fn->params[0]->type->class !== null) {
-                $cls = $fn->params[0]->type->class;
-            }
-            // A function without `$this` is scanned too: its stores through a
-            // typed receiver (a static factory's `$o->j = $j`) fill slots as
-            // well. The `$this` arms stay inert with `$cls` empty.
-            $this->findCellElemStores($fn->body, $cls);
+            $factsByFn[$fn->name] = $this->extractCellElemFacts($fn, $module->hasRefStoredElems);
         }
-        foreach ($module->functions as $fn) {
-            if ($fn->isExtern) { continue; }
-            if (!$module->hasRefStoredElems && !$fn->returnsByRef && !$this->bodyHas($fn, Node::KIND_REF_CELL) && !$this->bodyHas($fn, Node::KIND_REF_ADDR)) { continue; }
-            $this->findRefElemProps($fn->body, $fn->returnsByRef && !$fn->isGenerator);
+        $this->reduceCellElemProps($module, $factsByFn);
+    }
+
+    /**
+     * Ordered events of one function: the stores of {@see findCellElemStores} (every function, `$this` or not: a
+     * static factory's `$o->j = $j` fills slots too; the `$this` arms stay inert with `$cls` empty), then the `r`
+     * events of {@see findRefElemProps} (not extern; skipped when the body cannot hold a storable reference).
+     * `$refStoredElems` is the module-wide `hasRefStoredElems` input of that skip.
+     * @return array<string, bool|Type>
+     */
+    private function extractCellElemFacts(FunctionDef $fn, bool $refStoredElems): array
+    {
+        $facts = [];
+        $cls = '';
+        if (\count($fn->params) > 0 && $fn->params[0]->name === 'this'
+            && $fn->params[0]->type->kind === Type::KIND_OBJ
+            && $fn->params[0]->type->class !== null) {
+            $cls = $fn->params[0]->type->class;
+        }
+        $this->findCellElemStores($fn->body, $cls, $facts);
+        if ($fn->isExtern) { return $facts; }
+        if (!$refStoredElems && !$fn->returnsByRef && !$this->bodyHas($fn, Node::KIND_REF_CELL) && !$this->bodyHas($fn, Node::KIND_REF_ADDR)) { return $facts; }
+        $this->findRefElemProps($fn->body, $fn->returnsByRef && !$fn->isGenerator, $facts);
+        return $facts;
+    }
+
+    /**
+     * @param array<string, array<string, bool|Type>> $factsByFn in module order
+     */
+    private function reduceCellElemProps(Module $module, array $factsByFn): void
+    {
+        /** @var array<string, bool|Type> $found "Class::prop" → receives a mixed-value elem store, or the whole
+         *  cell-element ARRAY type stored into it */
+        $found = [];
+        /** @var array<string, string> $cats "Class::prop" → the repr category of its element stores */
+        $cats = [];
+        foreach ($factsByFn as $facts) {
+            foreach ($facts as $ek => $v) {
+                $p1 = \strpos($ek, '|');
+                $code = \substr($ek, $p1 + 1, 1);
+                if ($code === 'r') { continue; }
+                $key = \substr($ek, $p1 + 3);
+                $cut = \strpos($key, '::');
+                if ($cut === false) { continue; }
+                $ccls = \substr($key, 0, $cut);
+                $cprop = \substr($key, $cut + 2, \strlen($key) - $cut - 2);
+                $ccd = $this->classes[$ccls] ?? null;
+                if ($code === 'a' || $code === 'b') {
+                    // A WHOLE-property store of a CELL into an array-hinted slot. The only
+                    // way a cell reaches such a slot is as a boxed array, and the boxing
+                    // (boxToCell / a concrete array bound to a `mixed`|`iterable` param)
+                    // cellifies the ELEMENTS on the way in. So the slot holds cells even
+                    // though the bare `array` hint erased to unknown. A whole-property store of
+                    // a CELL-ELEMENT ARRAY is the strongest statement available about what the
+                    // slot holds; the stored type is kept whole so the assoc key shape survives.
+                    if ($ccd !== null && ($ccd->propertyArrayHinted[$cprop] ?? false)) { $found[$key] = $v; }
+                } elseif ($code === 'c') {
+                    // A whole-property store whose elements are of ANOTHER representation than
+                    // the slot's concrete element: no single raw repr describes both, so the slot
+                    // is a cell channel, as for two differing element stores below.
+                    $pt = $ccd === null ? null : ($ccd->propertyTypes[$cprop] ?? null);
+                    if ($pt !== null && $pt->isArray() && $pt->element !== null
+                        && $pt->element->kind !== Type::KIND_CELL && $pt->element->kind !== Type::KIND_UNKNOWN
+                        && $this->elemStoreCategory($v) !== $this->elemStoreCategory($pt->element)) {
+                        $found[$key] = true;
+                    }
+                } elseif ($code === 'e') {
+                    // A definitely-mixed stored value (a `mixed` param / cell): the slot holds NaN-boxed cells.
+                    $found[$key] = true;
+                } elseif ($code === 's') {
+                    // Element stores of DIFFERENT representations (append included): no single raw repr
+                    // can describe the slot, and the runtime repr nibble holds one value. Cells are the
+                    // only honest shape.
+                    $cat = $this->elemStoreCategory($v);
+                    if ($cat !== '') {
+                        $prev = $cats[$key] ?? '';
+                        if ($prev === '') {
+                            $cats[$key] = $cat;
+                        } elseif ($prev !== $cat) {
+                            $found[$key] = true;
+                        }
+                    }
+                }
+            }
+        }
+        foreach ($factsByFn as $facts) {
+            foreach ($facts as $ek => $v) {
+                $p1 = \strpos($ek, '|');
+                if (\substr($ek, $p1 + 1, 1) !== 'r') { continue; }
+                $key = \substr($ek, $p1 + 3);
+                if (!isset($found[$key])) { $found[$key] = true; }
+            }
         }
         foreach ($module->refElemProps as $key => $unused) {
-            $this->cellElemPropsFound[$key] ??= true;
+            $found[$key] ??= true;
         }
-        foreach ($this->cellElemPropsFound as $key => $seen) {
+        foreach ($found as $key => $seen) {
             $cut = \strpos($key, '::');
             if ($cut === false || $cut < 0) { continue; }
             $cls = \substr($key, 0, $cut);
@@ -671,18 +792,52 @@ trait InferScans
      */
     private function scanPropTypeFromArrayAssign(Module $module): bool
     {
+        /** @var array<string, array<string, bool|Type>> $factsByFn */
+        $factsByFn = [];
+        foreach ($module->functions as $fn) {
+            $factsByFn[$fn->name] = $this->extractPropArrayAssignFacts($fn);
+        }
+        return $this->reducePropArrayAssigns($factsByFn);
+    }
+
+    /**
+     * Ordered whole-property stores through `$this` in one method (`N|Class::prop` → the stored Type, false when
+     * it carries no concrete array shape). Empty without a `$this` class.
+     * @return array<string, bool|Type>
+     */
+    private function extractPropArrayAssignFacts(FunctionDef $fn): array
+    {
+        $facts = [];
+        $cls = '';
+        if (\count($fn->params) > 0 && $fn->params[0]->name === 'this'
+            && $fn->params[0]->type->kind === Type::KIND_OBJ
+            && $fn->params[0]->type->class !== null) {
+            $cls = $fn->params[0]->type->class;
+        }
+        if ($cls === '') { return $facts; }
+        $this->collectPropArrayAssigns($fn->body, $cls, $facts);
+        return $facts;
+    }
+
+    /**
+     * @param array<string, array<string, bool|Type>> $factsByFn in module order
+     */
+    private function reducePropArrayAssigns(array $factsByFn): bool
+    {
         /** @var array<string, Type> */
         $observed = [];   // "Class::prop" → array Type
         $unusable = [];   // "Class::prop" → true
-        foreach ($module->functions as $fn) {
-            $cls = '';
-            if (\count($fn->params) > 0 && $fn->params[0]->name === 'this'
-                && $fn->params[0]->type->kind === Type::KIND_OBJ
-                && $fn->params[0]->type->class !== null) {
-                $cls = $fn->params[0]->type->class;
+        foreach ($factsByFn as $facts) {
+            foreach ($facts as $ek => $vt) {
+                $key = \substr($ek, \strpos($ek, '|') + 1);
+                if (!($vt instanceof Type)) {
+                    $unusable[$key] = true;
+                } elseif (!isset($observed[$key])) {
+                    $observed[$key] = $vt->withoutShape();
+                } elseif (!$this->sameElemShape($observed[$key], $vt)) {
+                    $unusable[$key] = true;
+                }
             }
-            if ($cls === '') { continue; }
-            $this->collectPropArrayAssigns($fn->body, $cls, $observed, $unusable);
         }
         $changed = false;
         foreach ($observed as $key => $at) {
@@ -2050,6 +2205,90 @@ trait InferScans
     private function scanGlobalTypes(Module $module): bool
     {
         if (\count($module->globalVarNames) === 0) { return false; }
+        /** @var array<string, array<string, bool|Type>> $factsByFn */
+        $factsByFn = [];
+        foreach ($module->functions as $fn) {
+            $factsByFn[$fn->name] = $this->extractGlobalFacts($fn);
+        }
+        return $this->reduceGlobalTypes($module, $factsByFn);
+    }
+
+    /**
+     * What one function says about module globals: `G|name` (a global-backed static decl binds `name`), then the
+     * ordered events `N|A|target|source` (a reference alias), `N|L|name` (a store, value = the stored Type; a
+     * self-store or an unknown value is left out), `N|P|name` (`$GLOBALS['name'] = v`), `N|E|k|name` (an element
+     * store, value = its Type; k = `a` append or int key, `s` string key, `b` key that fits neither) and
+     * `N|C|name` (a name a closure captures by reference). Which of these names are global HERE is the reduce's
+     * call (`__main` binds every `global` name without a decl), so a function without decls yields nothing
+     * unless it is `__main`.
+     * @return array<string, bool|Type>
+     */
+    private function extractGlobalFacts(FunctionDef $fn): array
+    {
+        $facts = [];
+        $active = [];
+        $this->collectGlobalBacked($fn->body, $active);
+        foreach ($active as $name => $unusedA) { $facts['G|' . $name] = true; }
+        $isMain = $fn->name === '__main';
+        if (!$isMain && \count($active) === 0) { return $facts; }
+        $this->collectGlobalEvents($fn->body, $facts);
+        if (!$isMain && $this->bodyHas($fn, Node::KIND_CLOSURE)) { $this->collectRefCapturedEvents($fn->body, $facts); }
+        return $facts;
+    }
+
+    /** @param array<string, bool|Type> $out */
+    private function collectGlobalEvents(Node $n, array &$out): void
+    {
+        if ($n->kind === Node::KIND_REF_ALIAS) {
+            $out[\count($out) . '|A|' . $n->target . '|' . $n->source] = true;
+        } elseif ($n->kind === Node::KIND_STORE_LOCAL) {
+            $s = $n;
+            // A self-store (`$x = $x`) is a merge shadow planMergeShadow planted, not a definition.
+            $selfStore = $s->value->kind === Node::KIND_LOAD_LOCAL && $s->value->name === $s->name;
+            if (!$selfStore) {
+                // A store NODE typed cell over a concrete value BOXES it: the slot receives a cell.
+                $t = $s->type->kind === Type::KIND_CELL ? Type::cell() : $s->value->type;
+                if ($t->kind !== Type::KIND_UNKNOWN) { $out[\count($out) . '|L|' . $s->name] = $t; }
+            }
+        } elseif ($n->kind === Node::KIND_STORE_STATIC_PROP && \str_starts_with($n->global, '@g_')) {
+            $vt = $n->value->type;
+            if ($vt->kind !== Type::KIND_UNKNOWN) { $out[\count($out) . '|P|' . \substr($n->global, 3)] = $vt; }
+        } elseif ($n->kind === Node::KIND_STORE_ELEMENT) {
+            $se = $n;
+            if ($se->array->kind === Node::KIND_LOAD_LOCAL) {
+                $k = 'a';
+                if ($se->index->kind !== Node::KIND_NULL_CONST) {
+                    if ($this->isStringKey($se->index)) {
+                        $k = 's';
+                    } elseif ($se->index->type->kind !== Type::KIND_INT) {
+                        $k = 'b';
+                    }
+                }
+                $out[\count($out) . '|E|' . $k . '|' . $se->array->name] = $se->value->type;
+            }
+        }
+        foreach (Walk::children($n) as $ch) { $this->collectGlobalEvents($ch, $out); }
+    }
+
+    /** @param array<string, bool|Type> $out */
+    private function collectRefCapturedEvents(Node $n, array &$out): void
+    {
+        if ($n->kind === Node::KIND_CLOSURE) {
+            $i = -1;
+            foreach ($n->captures as $c) {
+                $i = $i + 1;
+                if (!($n->captureByRef[$i] ?? false) || $c->kind !== Node::KIND_LOAD_LOCAL) { continue; }
+                $out[\count($out) . '|C|' . $c->name] = true;
+            }
+        }
+        foreach (Walk::children($n) as $ch) { $this->collectRefCapturedEvents($ch, $out); }
+    }
+
+    /**
+     * @param array<string, array<string, bool|Type>> $factsByFn in module order
+     */
+    private function reduceGlobalTypes(Module $module, array $factsByFn): bool
+    {
         foreach ($module->globalVarNames as $gname) { $this->mainGlobalNames[$gname] = true; }
         /** @var array<string, Type> */
         $observed = [];                  // var name → joined Type
@@ -2061,26 +2300,69 @@ trait InferScans
         $elemAll = [];                   // "name#kind" → an element store's Type
         /** @var array<string, bool> $refCaptured */
         $refCaptured = [];
-        foreach ($module->functions as $fn) {
+        foreach ($factsByFn as $fname => $facts) {
             $active = [];                // names that are global-backed HERE
-            $this->collectGlobalBacked($fn->body, $active);
+            foreach ($facts as $ek => $unusedF) {
+                if (\str_starts_with($ek, 'G|')) { $active[\substr($ek, 2)] = true; }
+            }
             // `__main` binds every `global $x` name to the same `@g_x` cell
             // without a StaticLocalDecl_ ({@see EmitLlvmModule::emitFunction}),
             // so the decl walk finds nothing there and the top-level `$g = []`
             // that establishes the global's shape was invisible to this scan.
-            if ($fn->name === '__main') {
+            if ($fname === '__main') {
                 foreach ($module->globalVarNames as $gname) { $active[$gname] = true; }
             }
             if (\count($active) === 0) { continue; }
             /** @var array<string,string> $aliasOf */
             $aliasOf = [];
-            $this->collectGlobalStoreTypes($fn->body, $active, $observed, $elems, $elemBad, $strKey, $elemAll, $aliasOf);
+            foreach ($facts as $ek => $v) {
+                if (\str_starts_with($ek, 'G|')) { continue; }
+                $parts = \explode('|', $ek);
+                $code = $parts[1];
+                if ($code === 'A') {
+                    $src = $aliasOf[$parts[3]] ?? $parts[3];
+                    if (isset($active[$src])) { $aliasOf[$parts[2]] = $src; }
+                } elseif ($code === 'L') {
+                    $gname = $aliasOf[$parts[2]] ?? $parts[2];
+                    if (isset($active[$gname])) {
+                        $observed[$gname] = isset($observed[$gname])
+                            ? $this->unionTypes($observed[$gname], $v)
+                            : $v;
+                    }
+                } elseif ($code === 'P') {
+                    // `$GLOBALS['x'] = v` stores straight into the module cell, so a
+                    // `global $x` elsewhere must type from it.
+                    $gname = $parts[2];
+                    if (isset($this->mainGlobalNames[$gname])) {
+                        $observed[$gname] = isset($observed[$gname]) ? $this->unionTypes($observed[$gname], $v) : $v;
+                    }
+                } elseif ($code === 'E') {
+                    $name = $parts[3];
+                    if (!isset($active[$name])) { continue; }
+                    if ($v->kind !== Type::KIND_UNKNOWN) { $elemAll[$name . '#' . $v->kind] = $v; }
+                    // The KEY decides vec-vs-assoc; a key that fits neither is the generic dynamic case.
+                    if ($parts[2] === 's') {
+                        $strKey[$name] = true;
+                    } elseif ($parts[2] === 'b') {
+                        $elemBad[$name] = true;
+                    }
+                    if (!$this->isBoxablePropElem($v)) {
+                        $elemBad[$name] = true;
+                    } elseif (!isset($elems[$name])) {
+                        $elems[$name] = $v;
+                    } elseif ($elems[$name]->kind !== Type::KIND_CELL
+                        && !$this->sameElemShape($elems[$name], $v)) {
+                        $elems[$name] = Type::cell();
+                    }
+                }
+            }
             // A `global $x` a closure inside a FUNCTION captures by reference: the capture
             // param shares the module cell, and the stores `__main` makes are invisible to
             // this frame's own disagreement test ({@see scanByRefCaptureWiden}). The cell
             // is a CELL for every scope. `__main`'s own captures keep that test.
-            if ($fn->name !== '__main' && $this->bodyHas($fn, Node::KIND_CLOSURE)) {
-                $this->collectRefCapturedNames($fn->body, $active, $refCaptured);
+            foreach ($facts as $ek => $unusedC) {
+                $parts = \explode('|', $ek);
+                if (\count($parts) === 3 && $parts[1] === 'C' && isset($active[$parts[2]])) { $refCaptured[$parts[2]] = true; }
             }
         }
         $changed = false;

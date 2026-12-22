@@ -922,12 +922,6 @@ final class InferTypes implements Pass
     private array $assocFound = [];
     /** @var array<string, bool> "Class::prop" first met through a nested store (`$this->p[$k][] = $v`) */
     private array $assocNested = [];
-    /** @var array<string, Type> "Class::prop" → element type, built by
-     *  {@see findPropReturns} (instance state — by-ref recursion is unsound
-     *  under self-host, [[selfhost_array_ref_nesting]]). */
-    private array $propReturnsFound = [];
-    /** @var array<string, string> "Class::prop" → the getters' index kind: 's' string, 'i' int, 'm' mixed */
-    private array $propReturnsKeyKind = [];
     /** @var array<string, bool> param name → used-as-string, built by
      *  {@see detectStringElemUse} (instance state, same reason). */
     private array $strParamsFound = [];
@@ -1846,13 +1840,6 @@ final class InferTypes implements Pass
     /** @var ?Type accumulated union of the current generator's explicit keys */
     private ?Type $genKeyType = null;
 
-    /** @var array<string,bool|Type> "Class::prop" → receives a mixed-value elem store,
-     *  or the whole cell-element ARRAY type stored into it */
-    private array $cellElemPropsFound = [];
-
-    /** @var array<string,string> "Class::prop" → the repr category of its element stores */
-    private array $propElemStoreCats = [];
-
     /**
      * The runtime REPRESENTATION class of a stored element — what the array's
      * repr nibble would have to say. '' for a kind that carries no repr of its
@@ -1878,64 +1865,32 @@ final class InferTypes implements Pass
         return '';
     }
 
-    private function findCellElemStores(Node $n, string $cls): void
+    /**
+     * Ordered events of one body, `N|code|Class::prop`: a whole-property store of a cell (`a`), of a cell-element
+     * array (`b`, value = its type), of an array of another representation (`c`, value = its element type); an
+     * element store through `$this->p[..]` of a cell (`e`) and its value type (`s`). Reads no class table.
+     * @param array<string, bool|Type> $out
+     */
+    private function findCellElemStores(Node $n, string $cls, array &$out): void
     {
-        // A WHOLE-property store of a CELL into an array-hinted slot. The only
-        // way a cell reaches such a slot is as a boxed array, and the boxing
-        // (boxToCell / a concrete array bound to a `mixed`|`iterable` param)
-        // cellifies the ELEMENTS on the way in. So the slot holds cells even
-        // though the bare `array` hint erased to unknown — symfony's
-        // `$this->aliases = is_array($aliases) ? $aliases : $list;` off an
-        // `iterable` param, whose readers then took the raw-element path and
-        // handed a boxed string straight to strlen.
         if ($n->kind === Node::KIND_STORE_PROPERTY
             && $n->object->kind === Node::KIND_LOAD_LOCAL
             && $n->object->name === 'this'
             && $n->value->type->kind === Type::KIND_CELL) {
-            $cd = $this->classes[$cls] ?? null;
-            if ($cd !== null && ($cd->propertyArrayHinted[$n->property] ?? false)) {
-                $this->cellElemPropsFound[$cls . '::' . $n->property] = true;
-            }
+            $out[\count($out) . '|a|' . $cls . '::' . $n->property] = true;
         }
-        // A whole-property store of a CELL-ELEMENT ARRAY — a heterogeneous
-        // literal default is the common one. It is the strongest statement
-        // available about what the slot holds, and without it a single
-        // `getStyle(): ?TableCellStyle { return $this->options['style']; }`
-        // retyped symfony's `['rowspan' => 1, 'colspan' => 1, 'style' => null]`
-        // to vec[TableCellStyle], so the boxed int 1 was rc-retained as an
-        // object pointer. The stored type is kept whole so the assoc key shape
-        // survives too.
-        // Through ANY receiver whose class is known, not only `$this`: a static
-        // factory's `$o = new static(); $o->j = $j;` fills the same slot, and
-        // left out the slot kept its `list<int>` claim over the boxed words.
-        if ($n->kind === Node::KIND_STORE_PROPERTY
-            && $n->value->type->isArray()
-            && ($n->value->type->element->kind ?? '') === Type::KIND_CELL) {
+        if ($n->kind === Node::KIND_STORE_PROPERTY) {
             $rcls = ($n->object->kind === Node::KIND_LOAD_LOCAL && $n->object->name === 'this')
                 ? $cls
                 : ($n->object->type->kind === Type::KIND_OBJ ? ($n->object->type->class ?? '') : '');
-            $cd = $rcls === '' ? null : ($this->classes[$rcls] ?? null);
-            if ($cd !== null && ($cd->propertyArrayHinted[$n->property] ?? false)) {
-                $this->cellElemPropsFound[$rcls . '::' . $n->property] = $n->value->type;
-            }
-        }
-        // A whole-property store whose elements are of ANOTHER representation than
-        // the slot's concrete element (a nested-array default `['F' => ['a' => 1]]`
-        // over a slot an earlier, still-erased `$this->m[$k] += $arr` typed
-        // `assoc[string,int]`): no single raw repr describes both, so the slot is
-        // a cell channel, as for two differing element stores below.
-        if ($n->kind === Node::KIND_STORE_PROPERTY && $n->value->type->isArray()) {
-            $ve = $n->value->type->element;
-            $rcls = ($n->object->kind === Node::KIND_LOAD_LOCAL && $n->object->name === 'this')
-                ? $cls
-                : ($n->object->type->kind === Type::KIND_OBJ ? ($n->object->type->class ?? '') : '');
-            $cd = $rcls === '' ? null : ($this->classes[$rcls] ?? null);
-            $pt = $cd === null ? null : ($cd->propertyTypes[$n->property] ?? null);
-            if ($ve !== null && $pt !== null && $pt->isArray() && $pt->element !== null
-                && $pt->element->kind !== Type::KIND_CELL && $pt->element->kind !== Type::KIND_UNKNOWN
-                && $ve->kind !== Type::KIND_CELL && $ve->kind !== Type::KIND_UNKNOWN
-                && $this->elemStoreCategory($ve) !== $this->elemStoreCategory($pt->element)) {
-                $this->cellElemPropsFound[$rcls . '::' . $n->property] = true;
+            if ($rcls !== '' && $n->value->type->isArray()) {
+                $ve = $n->value->type->element;
+                if (($ve->kind ?? '') === Type::KIND_CELL) {
+                    $out[\count($out) . '|b|' . $rcls . '::' . $n->property] = $n->value->type;
+                }
+                if ($ve !== null && $ve->kind !== Type::KIND_CELL && $ve->kind !== Type::KIND_UNKNOWN) {
+                    $out[\count($out) . '|c|' . $rcls . '::' . $n->property] = $ve;
+                }
             }
         }
         if ($n->kind === Node::KIND_STORE_ELEMENT) {
@@ -1944,59 +1899,30 @@ final class InferTypes implements Pass
                 && $se->array->object->kind === Node::KIND_LOAD_LOCAL
                 && $se->array->object->name === 'this') {
                 $key = $cls . '::' . $se->array->property;
-                $vk = $se->value->type->kind;
-                // A definitely-mixed stored value (a `mixed` param / cell):
-                // the slot holds NaN-boxed cells.
-                if ($vk === Type::KIND_CELL) {
-                    $this->cellElemPropsFound[$key] = true;
-                }
-                // Element stores of DIFFERENT representations (append included):
-                // no single raw repr can describe the slot, and the runtime repr
-                // nibble holds one value — the last store's kind silently
-                // overwrote the earlier one, so a reader mis-read every element
-                // of the other kind. symfony's Table::addRow appends both a
-                // TableSeparator and an array_values() array to `$this->rows`,
-                // and `$row instanceof TableSeparator` then read a class id out
-                // of an array's length word. Cells are the only honest shape.
-                $cat = $this->elemStoreCategory($se->value->type);
-                if ($cat !== '') {
-                    $prev = $this->propElemStoreCats[$key] ?? '';
-                    if ($prev === '') {
-                        $this->propElemStoreCats[$key] = $cat;
-                    } elseif ($prev !== $cat) {
-                        $this->cellElemPropsFound[$key] = true;
-                    }
-                }
+                if ($se->value->type->kind === Type::KIND_CELL) { $out[\count($out) . '|e|' . $key] = true; }
+                $out[\count($out) . '|s|' . $key] = $se->value->type;
             }
         }
-        foreach (Walk::children($n) as $c) { $this->findCellElemStores($c, $cls); }
+        foreach (Walk::children($n) as $c) { $this->findCellElemStores($c, $cls, $out); }
     }
 
     /**
-     * @param array<string, Type> $observed
-     * @param array<string, bool> $unusable
+     * Ordered whole-property stores through `$this`, `N|Class::prop` → the stored array Type, or false when the
+     * value carries no concrete array shape.
+     * @param array<string, bool|Type> $out
      */
-    private function collectPropArrayAssigns(Node $n, string $cls, array &$observed, array &$unusable): void
+    private function collectPropArrayAssigns(Node $n, string $cls, array &$out): void
     {
         if ($n->kind === Node::KIND_STORE_PROPERTY) {
             if ($n->object->kind === Node::KIND_LOAD_LOCAL
                 && $n->object->name === 'this') {
-                $key = $cls . '::' . $n->property;
                 $vt = $n->value->type;
-                // Only a CONCRETE array shape carries type info; a bare/unknown-
-                // element array or a non-array assignment can't seed the slot.
                 $ok = $vt->isArray() && $vt->element !== null
                     && $vt->element->kind !== Type::KIND_UNKNOWN;
-                if (!$ok) {
-                    $unusable[$key] = true;
-                } elseif (!isset($observed[$key])) {
-                    $observed[$key] = $vt->withoutShape();
-                } elseif (!$this->sameElemShape($observed[$key], $vt)) {
-                    $unusable[$key] = true;
-                }
+                $out[\count($out) . '|' . $cls . '::' . $n->property] = $ok ? $vt : false;
             }
         }
-        foreach (Walk::children($n) as $c) { $this->collectPropArrayAssigns($c, $cls, $observed, $unusable); }
+        foreach (Walk::children($n) as $c) { $this->collectPropArrayAssigns($c, $cls, $out); }
     }
 
     /**
@@ -2195,7 +2121,12 @@ final class InferTypes implements Pass
         return '';
     }
 
-    private function findPropReturns(Node $n, string $cls, Type $rt): void
+    /**
+     * Ordered `return $this->p[$i]` sites of a getter, `N|kind|Class::prop` → the getter's return type; kind is the
+     * index kind: 's' string, 'i' int, 'm' mixed.
+     * @param array<string, Type> $out
+     */
+    private function findPropReturns(Node $n, string $cls, Type $rt, array &$out): void
     {
         if ($n->kind === Node::KIND_RETURN) {
             $rv = $n->value;
@@ -2205,23 +2136,14 @@ final class InferTypes implements Pass
                     && $aa->index->kind !== Node::KIND_NULL_CONST) {
                     if ($aa->array->object->kind === Node::KIND_LOAD_LOCAL
                         && $aa->array->object->name === 'this') {
-                        // Two getters over one property that disagree (`bool
-                        // visible()` and `array command()` both reading
-                        // `$this->data[…]`) say its elements are MIXED, not
-                        // whichever getter came last.
-                        $key = $cls . '::' . $aa->array->property;
-                        $prev = $this->propReturnsFound[$key] ?? null;
-                        $this->propReturnsFound[$key] = ($prev === null || $prev->toString() === $rt->toString())
-                            ? $rt : Type::cell();
                         $ik = $aa->index->type->kind;
                         $kk = $ik === Type::KIND_STRING ? 's' : ($ik === Type::KIND_INT ? 'i' : 'm');
-                        $pk = $this->propReturnsKeyKind[$key] ?? $kk;
-                        $this->propReturnsKeyKind[$key] = $pk === $kk ? $kk : 'm';
+                        $out[\count($out) . '|' . $kk . '|' . $cls . '::' . $aa->array->property] = $rt;
                     }
                 }
             }
         }
-        foreach (Walk::children($n) as $c) { $this->findPropReturns($c, $cls, $rt); }
+        foreach (Walk::children($n) as $c) { $this->findPropReturns($c, $cls, $rt, $out); }
     }
 
     /**
