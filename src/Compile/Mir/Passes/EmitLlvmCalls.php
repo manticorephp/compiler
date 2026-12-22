@@ -5372,7 +5372,7 @@ trait EmitLlvmCalls
      */
     private function byRefNeedsCellUnbox(Node $a, array $ptypes, int $ai): bool
     {
-        if ($a->type->kind !== Type::KIND_CELL) { return false; }
+        if ($a->type->kind !== Type::KIND_CELL && !$this->isBoxedViewArg($a)) { return false; }
         $pt = $ptypes[$ai] ?? null;
         if ($pt === null) { return false; }
         $pk = $pt->kind;
@@ -5437,7 +5437,7 @@ trait EmitLlvmCalls
     private function byRefNeedsCellBox(Node $a, array $ptypes, int $ai): bool
     {
         $pt = $ptypes[$ai] ?? null;
-        if ($pt === null || $pt->kind !== Type::KIND_CELL) { return false; }
+        if ($pt === null || $pt->kind !== Type::KIND_CELL || $this->isBoxedViewArg($a)) { return false; }
         $ak = $a->type->kind;
         return $ak === Type::KIND_INT || $ak === Type::KIND_BOOL
             || $ak === Type::KIND_FLOAT || $ak === Type::KIND_STRING

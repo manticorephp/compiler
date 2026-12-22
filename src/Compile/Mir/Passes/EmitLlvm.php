@@ -5141,7 +5141,7 @@ final class EmitLlvm implements EmitVisitor
             // and so did `static $v = []; fill($v)` and `global $g; fill($g)`,
             // which reached the same by-VALUE path and SIGSEGV'd.
             return isset($this->locals->slots[$a->name])
-                || $this->byRefGlobalCellOf($a->name) !== '';
+                || $this->byRefGlobalCellOf($a->name) !== '' || $this->isBoxedViewArg($a);
         }
         if ($a->kind === Node::KIND_PROPERTY_ACCESS) {
             $pa = $a;

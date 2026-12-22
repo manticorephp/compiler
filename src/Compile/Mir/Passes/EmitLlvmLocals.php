@@ -477,6 +477,17 @@ trait EmitLlvmLocals
         return false;
     }
 
+    /**
+     * A `$GLOBALS`-viewed global holding its value BOXED, named as a call argument: by reference it is a cell
+     * slot, whatever the local's own type. Only inside a call, where the callee's parameter decides the decode.
+     */
+    private function isBoxedViewArg(Node $a): bool
+    {
+        return $this->dynCallDepth > 0 && $a instanceof LoadLocal && isset($this->locals->globalBacked[$a->name])
+            && !isset($this->locals->refLocals[$a->name]) && $this->isGlobalsViewName($a->name)
+            && $this->viewSlotBoxes($a->type);
+    }
+
     private function emitLoadLocal(LoadLocal $n): string
     {
         $ll = $n;
@@ -2017,6 +2028,12 @@ trait EmitLlvmLocals
         $this->refElemBase = '';
         if ($a->kind === Node::KIND_LOAD_LOCAL) {
             $name = $a->name;
+            if ($this->isBoxedViewArg($a)) {
+                $addr = $this->ssa->allocReg();
+                $this->lastValue = $addr;
+                $this->lastValueType = 'i64';
+                return '  ' . $addr . ' = ptrtoint ptr ' . $this->locals->globalBacked[$name] . " to i64\n";
+            }
             // A GLOBAL-BACKED local — `global $x`, and every SUPERGLOBAL, which
             // {@see LowerSuperglobals} declares as one — has no alloca: the
             // module cell IS its storage, so the cell's address is the answer.
