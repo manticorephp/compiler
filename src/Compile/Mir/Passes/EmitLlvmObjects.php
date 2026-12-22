@@ -9082,7 +9082,7 @@ trait EmitLlvmObjects
             $val = $this->lastValue;
         }
         $drop = $box ? 'cell' : ($n->declared !== null && $dk !== Type::KIND_UNKNOWN
-            ? $this->discardReleaseFlavor($n->declared) : '');
+            ? $this->own->staticSlotFlavor($n->declared) : '');
         $out .= $this->storeStaticPropSlot($n->global, $val, $drop);
         $this->lastValue = $res;
         $this->lastValueType = 'i64';

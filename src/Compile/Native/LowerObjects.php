@@ -456,7 +456,7 @@ trait LowerObjects
             $this->retainFlavor($this->own->storeRetainFlavor($val, null), $v, $val);
         }
         $a = $this->staticSlot($n->global, $k);
-        $drop = $this->own->releaseFlavor($dt);
+        $drop = $this->own->staticSlotFlavor($dt);
         $old = $drop !== '' ? $this->ldw($a, 0) : -1;
         $this->emit(new LirOp($k === 'f' ? 'stf' : 'st', -1, [$v, $a], 0));
         if ($old >= 0) {
