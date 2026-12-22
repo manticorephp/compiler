@@ -1330,6 +1330,23 @@ trait LowerRefs
         return false;
     }
 
+    /** Some class holds `$prop` in a cell slot and none in a slot of value class `$k`. */
+    private function cellOnlySlot(string $prop, string $k): bool
+    {
+        $cell = false;
+        foreach ($this->ct->classes as $cls => $cd) {
+            if ($cd->propertyOffset($prop) < 0) {
+                continue;
+            }
+            $sk = self::kind($this->slotType((string)$cls, $prop));
+            if ($sk === $k) {
+                return false;
+            }
+            $cell = $cell || $sk === 'c';
+        }
+        return $cell;
+    }
+
     /**
      * `$o->$name` passed by reference: by name over the class's cell properties, each arm the static property's slot
      * (its box when the callee keeps it), else a bag element promoted to a box. Any other name raises.
@@ -1388,7 +1405,7 @@ trait LowerRefs
             $p = clone $p;
             $obj = $p->object = new LoadLocal($this->bindCellRecv($this->cellOf($obj)), Type::cell());
         }
-        if ($obj instanceof LoadLocal && self::kind($obj->type) === 'c' && $k !== '' && $k !== 'c' && $this->ct->classes !== []) {
+        if ($obj instanceof LoadLocal && self::kind($obj->type) === 'c' && $k !== '' && $this->ct->classes !== []) {
             // an erased receiver (`$o->i` of a `mixed $o`): a switch on its class, each class whose slot is of the
             // parameter's class hands that slot's address; any other class raises (php would bind a dynamic / magic one)
             $prop = $p->property;
@@ -1435,7 +1452,7 @@ trait LowerRefs
                 $key = fn(string $cls): string => ($g = $inner($cls)) === 'no' ? 'no' : $g . ':' . $this->slotType($cls, $prop)->toString();
             }
             $backIdx = \array_flip(\array_keys($backs));
-            $addr = $this->cellObjSwitch($this->cellOf($obj), 'i', $key, function (string $cls, Node $recv, int $cid) use ($key, $prop, $multi, $backIdx, $selFs): int {
+            $addr = $this->cellObjSwitch($this->cellOf($obj), 'i', $key, function (string $cls, Node $recv, int $cid) use ($key, $prop, $k, $multi, $backIdx, $selFs): int {
                 if ($key($cls) === 'no') {
                     $this->raiseClassMsg($cid, 'Cannot pass property ', '::$' . $prop . ' by reference');
                     return $this->kInt(0);
@@ -1447,6 +1464,9 @@ trait LowerRefs
                 $this->refInit($cls, $prop, $o);
                 $a = $this->f->newVreg();
                 $this->emit(new LirOp('addi', $a, [$o], $this->slotOf($cls, $prop), true));
+                if ($k === 'c') {
+                    $this->slotDeref($a);
+                }
                 return $a;
             }, null, 'Attempt to modify property "' . $prop . '" on ');
             if ($multi) {
@@ -1489,16 +1509,25 @@ trait LowerRefs
         $this->refInit($c, $p->property, $o);
         $a = $this->f->newVreg();
         $this->emit(new LirOp('addi', $a, [$o], $this->slotOf($c, $p->property), true));
-        if ($pk === 'c' && Program::$refCells) {
-            $w = $this->ldw($a, 0);
-            $ref = $this->f->newBlock();
-            $go = $this->f->newBlock();
-            $this->refTest($w, $ref, $go);
-            $this->start($ref);
-            $this->emit(new LirOp('mov', $a, [$this->refBoxOf($w)]));
-            $this->start($go);
+        if ($pk === 'c') {
+            $this->slotDeref($a);
         }
         return $a;
+    }
+
+    /** A cell slot address `$a` holding a REF becomes its box's value word. */
+    private function slotDeref(int $a): void
+    {
+        if (!Program::$refCells) {
+            return;
+        }
+        $w = $this->ldw($a, 0);
+        $ref = $this->f->newBlock();
+        $go = $this->f->newBlock();
+        $this->refTest($w, $ref, $go);
+        $this->start($ref);
+        $this->emit(new LirOp('mov', $a, [$this->refBoxOf($w)]));
+        $this->start($go);
     }
 
     /**
@@ -1966,8 +1995,12 @@ trait LowerRefs
                 }
                 return $this->propBox($root, $a);
             }
+            if ($pk !== 'c' && $pk !== '' && self::kind($root->object->type) === 'c' && $this->cellOnlySlot($root->property, $pk)) {
+                // an erased receiver: the cell slot of whichever class it holds, converted as a typed receiver's is
+                return $this->refConvert($this->propSlotAddr($root, $a, 'c'), $p, $ctx, $pi, $line);
+            }
             $rc = $root->object->type->class ?? '';
-            $pt = $this->ct->has($rc) && isset($this->ct->classes[$rc]->propertyTypes[$root->property]) ? ($this->trefDeclType($rc, $root->property) ?? $root->type) : $root->type;
+            $pt =$this->ct->has($rc) && isset($this->ct->classes[$rc]->propertyTypes[$root->property]) ? ($this->trefDeclType($rc, $root->property) ?? $root->type) : $root->type;
             $scalar = [Type::KIND_INT, Type::KIND_FLOAT, Type::KIND_STRING, Type::KIND_BOOL];
             if (\in_array($pt->kind, $scalar, true) && \in_array($p->type->kind, $scalar, true) && $pt->kind !== $p->type->kind
                 && !isset(Program::$tref[($root->object->type->class ?? '') . '::' . $root->property])) {
