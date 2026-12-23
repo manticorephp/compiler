@@ -755,7 +755,7 @@ final class Isel
             $this->writeBack($op->dst, $d);
             return;
         }
-        if ($o === 'veqw' || $o === 'vfindb' || $o === 'vcntb' || $o === 'vrepb' || $o === 'vrev16b' || $o === 'vtbl64b' || $o === 'vtbl128b') {
+        if ($o === 'veqw' || $o === 'vfindb' || $o === 'vcntb' || $o === 'vrepb' || $o === 'vflipb' || $o === 'vrev16b' || $o === 'vtbl64b' || $o === 'vtbl128b') {
             $this->vector($op);
             return;
         }
@@ -969,6 +969,26 @@ final class Isel
             $this->i('pandn', [3, 1]);
             $this->i('por', [3, 4]);
             $this->i('movdqu_st', [3, $d], 0);
+            return;
+        }
+        if ($o === 'vflipb') {
+            $this->bcastByte(0, $this->src($op->srcs[2], self::RCX));
+            $this->bcastByte(2, $this->src($op->srcs[3], self::RCX));
+            $d = $this->src($op->srcs[0], self::R11);
+            $this->i('movdqu_ld', [1, $this->src($op->srcs[1], self::RAX)], 0);
+            // SSE2 has no unsigned compare: byte >= lo is max(byte, lo) == byte, byte <= hi is min(byte, hi) == byte
+            $this->i('movaps', [3, 1]);
+            $this->i('pmaxub', [3, 0]);
+            $this->i('pcmpeqb', [3, 1]);
+            $this->i('movaps', [4, 1]);
+            $this->i('pminub', [4, 2]);
+            $this->i('pcmpeqb', [4, 1]);
+            $this->i('pand', [3, 4]);
+            $this->i('movi', [self::RCX], 0x20);
+            $this->bcastByte(0, self::RCX);
+            $this->i('pand', [3, 0]);
+            $this->i('pxor', [1, 3]);
+            $this->i('movdqu_st', [1, $d], 0);
             return;
         }
         if ($o === 'vrev16b') {

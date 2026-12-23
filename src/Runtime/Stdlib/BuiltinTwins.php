@@ -51,42 +51,27 @@ function str_repeat(string $string, int $times): string
 
 function strtolower(string $string): string
 {
-    return \__mc_ascii_case($string, 0x3F3F3F3F3F3F3F3F, 0x2525252525252525, 65);
+    return \__mc_ascii_case($string, 65);
 }
 
 function strtoupper(string $string): string
 {
-    return \__mc_ascii_case($string, 0x1F1F1F1F1F1F1F1F, 0x0505050505050505, 97);
+    return \__mc_ascii_case($string, 97);
 }
 
 /**
- * The ASCII case flip of the bytes in `[$lo, $lo + 25]` (php's locale-independent strtoupper / strtolower), on the
- * unsafe surface: eight bytes a step (SWAR: per byte, `$addLo` = 0x80 - lo and `$addHi` = 0x80 - (lo + 26) set the
- * high bit of a byte at or past each bound; a byte in range has exactly one of them, and only a byte < 0x80 counts),
- * then a byte loop for the tail. Native calls this body for every
- * strtoupper / strtolower; LLVM keeps its builtin and calls the body by run-time name (docs/design/native/stdlib.md §40).
+ * The ASCII case flip of the bytes in `[$lo, $lo + 25]` (php's locale-independent strtoupper / strtolower). Native
+ * calls this body for every strtoupper / strtolower (vector: `Runtime\Unsafe\flip_case`); LLVM keeps its builtin, and
+ * reaches this body only by run-time name (docs/design/native/stdlib.md §40).
  */
-function __mc_ascii_case(string $s, int $addLo, int $addHi, int $lo): string
+function __mc_ascii_case(string $s, int $lo): string
 {
+    if (!\__native_backend()) {
+        return $lo === 97 ? \strtoupper($s) : \strtolower($s);
+    }
     $n = \strlen($s);
     $out = \Runtime\Unsafe\str_alloc($n);
-    $p = \Runtime\Unsafe\addr($s);
-    $o = \Runtime\Unsafe\addr($out);
-    $i = 0;
-    $lim = $n - 7;
-    while ($i < $lim) {
-        $w = \Runtime\Unsafe\load_i64($p, $i);
-        $h = $w & 0x7F7F7F7F7F7F7F7F;
-        $m = (\Manticore\wrapping_add($h, $addLo) ^ \Manticore\wrapping_add($h, $addHi)) & ~$w & ~0x7F7F7F7F7F7F7F7F;
-        \Runtime\Unsafe\store_i64($o, $i, $w ^ (($m >> 2) & 0x2020202020202020));
-        $i = \Manticore\wrapping_add($i, 8);
-    }
-    $hi = $lo + 25;
-    while ($i < $n) {
-        $c = \Runtime\Unsafe\load_u8($p, $i);
-        \Runtime\Unsafe\store_u8($o, $i, $c >= $lo && $c <= $hi ? $c ^ 32 : $c);
-        $i = $i + 1;
-    }
+    \Runtime\Unsafe\flip_case(\Runtime\Unsafe\addr($out), \Runtime\Unsafe\addr($s), $n, $lo, $lo + 25);
     return $out;
 }
 

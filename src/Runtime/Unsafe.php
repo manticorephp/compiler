@@ -162,6 +162,56 @@ function map16(Ptr $dst, Ptr $src, int $dstOff, int $srcOff, Ptr $table128): voi
     }
 }
 
+/** The 16 bytes at `$dst + $off` := those at `$src + $off` with bit 0x20 flipped in every byte of `[$lo, $hi]` (low 8 bits of each); the two ranges do not overlap. */
+function flip16(Ptr $dst, Ptr $src, int $off, int $lo, int $hi): void
+{
+    if (\__unsafe_checked()) {
+        check(3, \ptr_to_int($dst), $off, 16);
+        check(2, \ptr_to_int($src), $off, 16);
+    }
+    $from = $lo & 255;
+    $to = $hi & 255;
+    for ($i = 0; $i < 16; $i = $i + 1) {
+        $b = \peek_u8($src, $off + $i);
+        \poke_i8($dst, $off + $i, $b >= $from && $b <= $to ? $b ^ 32 : $b);
+    }
+}
+
+/** `[$dst, $dst + $n)` := `[$src, $src + $n)` with bit 0x20 flipped in every byte of `[$lo, $hi]` (0..255): an ASCII case change. The two ranges do not overlap. */
+function flip_case(Ptr $dst, Ptr $src, int $n, int $lo, int $hi): void
+{
+    $i = 0;
+    while ($i + 16 <= $n) {
+        flip16($dst, $src, $i, $lo, $hi);
+        $i = $i + 16;
+    }
+    if ($n >= 16) {
+        // the last 16 bytes once more, overlapping (from the unchanged source)
+        flip16($dst, $src, $n - 16, $lo, $hi);
+        return;
+    }
+    if ($n >= 8 && $lo <= $hi && $hi < 128) {
+        // 8..15 bytes of an ASCII range: the first and the last word, overlapping (SWAR: per byte, `0x80 - lo` and
+        // `0x7F - hi` carry into the high bit of a byte at or past each bound; a byte in range has exactly one, and
+        // only a byte < 0x80 counts)
+        $addLo = \Manticore\wrapping_mul(0x80 - $lo, 0x0101010101010101);
+        $addHi = (0x7F - $hi) * 0x0101010101010101;
+        for ($k = 0; $k < 2; $k = $k + 1) {
+            $at = $k === 0 ? 0 : $n - 8;
+            $w = load_i64($src, $at);
+            $h = $w & 0x7F7F7F7F7F7F7F7F;
+            $m = (\Manticore\wrapping_add($h, $addLo) ^ \Manticore\wrapping_add($h, $addHi)) & ~$w & ~0x7F7F7F7F7F7F7F7F;
+            store_i64($dst, $at, $w ^ (($m >> 2) & 0x2020202020202020));
+        }
+        return;
+    }
+    while ($i < $n) {
+        $b = load_u8($src, $i);
+        store_u8($dst, $i, $b >= $lo && $b <= $hi ? $b ^ 32 : $b);
+        $i = $i + 1;
+    }
+}
+
 /** The offset of the first byte `$byte` in `[$p, $p + $n)`, or -1. */
 function find_byte(Ptr $p, int $n, int $byte): int
 {

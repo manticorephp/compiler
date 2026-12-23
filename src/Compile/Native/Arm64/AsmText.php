@@ -227,6 +227,8 @@ final class AsmText
             case 'vorr':
             case 'veor':
             case 'vbsl':
+            case 'vand':
+            case 'vcmhs16b':
                 return "\t" . \substr($op, 1, 4) . ' v' . $r[0] . '.16b, v' . $r[1] . '.16b, v' . $r[2] . '.16b';
             case 'vrev64':
                 return "\trev64 v" . $r[0] . '.16b, v' . $r[1] . '.16b';

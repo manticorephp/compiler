@@ -207,7 +207,7 @@ function __mc_mb_case_utf8(int $mode, string $s): string
     $i = 0;
     while ($i < $n) {
         $b = \ord($s[$i]);
-        if ($b < 0x80) { $i = $i + 1; continue; }
+        if ($b < 0x80) { $i = \__mc_ascii_end($s, $i + 1); continue; }
         if ($b < 0xE0) {
             $len = 2;
             $cp = (($b & 0x1F) << 6) | (\ord($s[$i + 1]) & 0x3F);
@@ -228,9 +228,28 @@ function __mc_mb_case_utf8(int $mode, string $s): string
     return $mode === 0 ? \strtoupper($out) : \strtolower($out);
 }
 
+/** The offset of the first byte at or after `$i` that is not ASCII, or the length: 8 bytes a step. */
+function __mc_ascii_end(string $s, int $i): int
+{
+    $n = \strlen($s);
+    $p = \Runtime\Unsafe\addr($s);
+    // `& ~0x7F…` keeps the top bit of each of the 8 bytes
+    while ($i + 8 <= $n && (\Runtime\Unsafe\load_i64($p, $i) & ~0x7F7F7F7F7F7F7F7F) === 0) {
+        $i = $i + 8;
+    }
+    while ($i < $n && \Runtime\Unsafe\load_u8($p, $i) < 0x80) {
+        $i = $i + 1;
+    }
+    return $i;
+}
+
 function __mc_mb_convert_case(int $mode, string $s, string $enc): string
 {
     if ($s === "") { return ""; }
+    // UPPER / LOWER of pure ASCII are strtoupper / strtolower
+    if ($mode <= 1 && $enc === "UTF-8" && \__mc_ascii_end($s, 0) === \strlen($s)) {
+        return $mode === 0 ? \strtoupper($s) : \strtolower($s);
+    }
     if ($mode <= 1 && $enc === "UTF-8" && \preg_match('//u', $s) === 1
         && ($mode === 0 || !\str_contains($s, "\xCE\xA3"))) {
         return \__mc_mb_case_utf8($mode, $s);

@@ -16,6 +16,7 @@ namespace Compile\Native;
  *      vfindb(srcs [p, c]: dst = offset of the first byte c (low 8 bits) in [p, p + 16), 16 when none)
  *      vcntb(srcs [p, c]: dst = how many bytes of [p, p + 16) are c)
  *      vrepb(srcs [d, s, c, r]: the 16 bytes at [d] := those at [s] with every byte c replaced by r; no dst)
+ *      vflipb(srcs [d, s, lo, hi]: the 16 bytes at [d] := those at [s] with bit 0x20 flipped in every byte of [lo, hi]; no dst)
  *      vrev16b(srcs [d, s]: the 16 bytes at [d] := those at [s] reversed; no dst)
  *      vtbl64b / vtbl128b(srcs [d, s, t]: each of the 16 bytes at [s] as its entry in the 64 / 128-byte table at [t], to [d];
  *          d = s is fine; a source byte past the table: unspecified for vtbl64b, 255 for vtbl128b; no dst)

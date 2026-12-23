@@ -26,7 +26,7 @@ final class AsmText
     private const XX = ['movaps' => 'movaps', 'addsd' => 'addsd', 'subsd' => 'subsd', 'mulsd' => 'mulsd', 'divsd' => 'divsd',
         'sqrtsd' => 'sqrtsd', 'ucomisd' => 'ucomisd', 'xorpd' => 'xorpd', 'pcmpeqb' => 'pcmpeqb', 'pcmpgtb' => 'pcmpgtb', 'pcmpeqd' => 'pcmpeqd',
         'pand' => 'pand', 'pandn' => 'pandn', 'por' => 'por', 'pxor' => 'pxor', 'punpcklbw' => 'punpcklbw', 'punpcklwd' => 'punpcklwd',
-        'punpcklqdq' => 'punpcklqdq', 'psubb' => 'psubb', 'psadbw' => 'psadbw'];
+        'punpcklqdq' => 'punpcklqdq', 'psubb' => 'psubb', 'psadbw' => 'psadbw', 'pmaxub' => 'pmaxub', 'pminub' => 'pminub'];
 
     private AsmData $ad;
     private string $fnTag = '';

@@ -1996,13 +1996,13 @@ trait LowerBuiltins
             $this->emit(new LirOp($name === 'Runtime\\Unsafe\\find16' ? 'vfindb' : 'vcntb', $d, [$at, $c]));
             return $d;
         }
-        if ($name === 'Runtime\\Unsafe\\replace16' && \count($a) === 5) {
+        if (($name === 'Runtime\\Unsafe\\replace16' || $name === 'Runtime\\Unsafe\\flip16') && \count($a) === 5) {
             $dst = $this->intVal($a[0]);
             $src = $this->intVal($a[1]);
             $off = $this->intVal($a[2]);
             $from = $this->intVal($a[3]);
             $to = $this->intVal($a[4]);
-            $this->emit(new LirOp('vrepb', -1, [$this->alu('add', $dst, $off), $this->alu('add', $src, $off), $from, $to]));
+            $this->emit(new LirOp($name === 'Runtime\\Unsafe\\flip16' ? 'vflipb' : 'vrepb', -1, [$this->alu('add', $dst, $off), $this->alu('add', $src, $off), $from, $to]));
             return $this->kInt(0);
         }
         $mapOp = ['Runtime\\Unsafe\\reverse16' => 'vrev16b', 'Runtime\\Unsafe\\lookup16' => 'vtbl64b', 'Runtime\\Unsafe\\map16' => 'vtbl128b'][$name] ?? '';

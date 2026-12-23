@@ -848,7 +848,7 @@ final class Isel
             $this->writeBack($op->dst, $d);
             return;
         }
-        if ($o === 'veqw' || $o === 'vfindb' || $o === 'vcntb' || $o === 'vrepb' || $o === 'vrev16b' || $o === 'vtbl64b' || $o === 'vtbl128b') {
+        if ($o === 'veqw' || $o === 'vfindb' || $o === 'vcntb' || $o === 'vrepb' || $o === 'vflipb' || $o === 'vrev16b' || $o === 'vtbl64b' || $o === 'vtbl128b') {
             $this->vector($op);
             return;
         }
@@ -1171,6 +1171,21 @@ final class Isel
             // v3 = mask ? to : byte
             $this->i('vbsl', [3, 2, 1]);
             $this->i('vstq', [3, $d], 0);
+            return;
+        }
+        if ($o === 'vflipb') {
+            $this->i('vdup16b', [0, $this->src($op->srcs[2], 8)]);
+            $this->i('vdup16b', [2, $this->src($op->srcs[3], 8)]);
+            $d = $this->src($op->srcs[0], 16);
+            $this->i('vldq', [1, $this->src($op->srcs[1], 17)], 0);
+            // v3 = (byte >= lo && hi >= byte) ? 0x20 : 0, unsigned
+            $this->i('vcmhs16b', [3, 1, 0]);
+            $this->i('vcmhs16b', [4, 2, 1]);
+            $this->i('vand', [3, 3, 4]);
+            $this->i('vmovi16b', [4], 0x20);
+            $this->i('vand', [3, 3, 4]);
+            $this->i('veor', [1, 1, 3]);
+            $this->i('vstq', [1, $d], 0);
             return;
         }
         if ($o === 'vrev16b') {

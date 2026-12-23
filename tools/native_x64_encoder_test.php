@@ -95,7 +95,7 @@ foreach ($xmm as $a) {
             $cross[] = i($op, [$a, $b]);
         }
         $cross[] = i('roundsd', [$a, $b], 9);
-        foreach (['pcmpeqb', 'pcmpgtb', 'pcmpeqd', 'pand', 'pandn', 'por', 'pxor', 'punpcklbw', 'punpcklwd', 'punpcklqdq', 'psubb', 'psadbw'] as $op) {
+        foreach (['pcmpeqb', 'pcmpgtb', 'pcmpeqd', 'pand', 'pandn', 'por', 'pxor', 'punpcklbw', 'punpcklwd', 'punpcklqdq', 'psubb', 'psadbw', 'pmaxub', 'pminub'] as $op) {
             $cross[] = i($op, [$a, $b]);
         }
         $cross[] = i('pshufd', [$a, $b], 0xB1);

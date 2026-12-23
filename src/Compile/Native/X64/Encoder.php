@@ -79,7 +79,8 @@ final class Encoder implements CodeEncoder
         // SSE2 packed integer (two-address: `op xmm, xmm`)
         'pcmpeqb' => "\x66\x0F\x74", 'pcmpgtb' => "\x66\x0F\x64", 'pcmpeqd' => "\x66\x0F\x76", 'pand' => "\x66\x0F\xDB", 'pandn' => "\x66\x0F\xDF",
         'por' => "\x66\x0F\xEB", 'pxor' => "\x66\x0F\xEF", 'punpcklbw' => "\x66\x0F\x60", 'punpcklwd' => "\x66\x0F\x61",
-        'punpcklqdq' => "\x66\x0F\x6C", 'psubb' => "\x66\x0F\xF8", 'psadbw' => "\x66\x0F\xF6"];
+        'punpcklqdq' => "\x66\x0F\x6C", 'psubb' => "\x66\x0F\xF8", 'psadbw' => "\x66\x0F\xF6",
+        'pmaxub' => "\x66\x0F\xDE", 'pminub' => "\x66\x0F\xDA"];
 
     public function encode(InstList $insts): string
     {
