@@ -55,7 +55,8 @@ foreach (['/www/htdocs/inc/lib.inc.php', '/foo/bar', 'noext', '.hidden', '/a/', 
 
 echo "== pathinfo flags ==\n";
 foreach ([1, 2, 4, 8, 3, 6, 0] as $f) {
-    echo 'flags=', $f, ' => ', var_export(pathinfo('/a/b/c.txt', $f), true), "\n";
+    try { echo 'flags=', $f, ' => ', var_export(pathinfo('/a/b/c.txt', $f), true), "\n"; }
+    catch (ValueError $e) { echo 'flags=', $f, ' ! ', $e->getMessage(), "\n"; }
 }
 echo 'noext,EXT => ', var_export(pathinfo('/a/noext', 4), true), "\n";
 echo 'PATHINFO_EXTENSION => ', var_export(pathinfo('/a/b/c.txt', PATHINFO_EXTENSION), true), "\n";

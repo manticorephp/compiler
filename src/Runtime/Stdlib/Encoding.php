@@ -393,6 +393,7 @@ function __mc_all_digits_until_slash(string $s): bool
  */
 function parse_str(string $string, #[\Manticore\Attr\RefOut] array &$result = []): void
 {
+    __mc_no_nul($string, 'parse_str', '#1 ($string)');
     $result = [];
     if ($string === '') {
         return;

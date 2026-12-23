@@ -104,6 +104,12 @@ function pathinfo(string $path, int $flags = 15)
         $fname = \substr($base, 0, $dot);
     }
     if ($flags !== 15) {
+        if ($flags < 1 || $flags > 15) {
+            throw new \ValueError('pathinfo(): Argument #2 ($flags) must be one of the PATHINFO_* constants');
+        }
+        if (($flags & ($flags - 1)) !== 0) {
+            throw new \ValueError('pathinfo(): Argument #2 ($flags) must be only one of the PATHINFO_* constants');
+        }
         if (($flags & 1) !== 0 && $dir !== "") {
             return $dir;
         }

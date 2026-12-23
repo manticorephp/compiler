@@ -320,6 +320,14 @@ trait LowerExprs
                 }
                 return new Not_($this->markProbe($this->lowerExpr($arg)));
             }
+            // A NUL in the name is php's ValueError; the builtin below would cut the C string there.
+            if (($fnBare === 'getenv' || $fnBare === 'putenv') && \count($expr->args) > 0 && $expr->args[0]->kind !== 'Spread'
+                && ($fn === $fnBare || !$this->declaresFnCi($fn))) {
+                $args = [new Call($fnBare === 'getenv' ? '__mc_env_name' : '__mc_env_assignment',
+                    [$this->lowerExpr($expr->args[0])], Type::string_())];
+                for ($i = 1; $i < \count($expr->args); $i++) { $args[] = $this->lowerExpr($expr->args[$i]); }
+                return new Call($fnBare, $args, Type::unknown());
+            }
             // By-ref `sscanf($str, $fmt, $a, $b, …)` — the array-return form
             // (`$r = sscanf($s, $f)`) is a plain stdlib call; the trailing-lvalue
             // form assigns each parsed field into a variable and returns the count.

@@ -200,8 +200,8 @@ function file_put_contents(string $filename, string $data, int $flags = 0, mixed
             return false;
         }
         $n = \__mc_offload_fwrite($data, \strlen($data), $fpAddr);
-        \__mc_offload(__MC_OFF_FCLOSE, $fpAddr);
-        return $n;
+        // the buffered tail is written by fclose: a full disk fails there
+        return \__mc_offload(__MC_OFF_FCLOSE, $fpAddr) !== 0 ? false : $n;
     }
     $fp = \Runtime\Libc\fopen($path, $mode);
     if ($fp === null) {
@@ -209,8 +209,8 @@ function file_put_contents(string $filename, string $data, int $flags = 0, mixed
     }
     $len = \strlen($data);
     $n = \Runtime\Libc\fwrite($data, 1, $len, $fp);
-    \Runtime\Libc\fclose($fp);
-    return $n;
+    // the buffered tail is written by fclose: a full disk fails there
+    return \Runtime\Libc\fclose($fp) !== 0 ? false : $n;
 }
 
 // ── file handle (resource) functions, php.net semantics ────────────────
@@ -2024,6 +2024,7 @@ function fflush(\Resource $stream): bool
  */
 function file_exists(string $path): bool
 {
+    __mc_no_nul($path, 'file_exists', '#1 ($filename)');
     return \Runtime\Libc\access($path, 0) === 0;
 }
 
@@ -2032,6 +2033,7 @@ function file_exists(string $path): bool
  */
 function is_readable(string $path): bool
 {
+    __mc_no_nul($path, 'is_readable', '#1 ($filename)');
     return \Runtime\Libc\access($path, 4) === 0;
 }
 

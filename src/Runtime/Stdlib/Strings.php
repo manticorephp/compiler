@@ -637,6 +637,9 @@ function str_pad(string $string, int $length, string $pad_string = " ", int $pad
  */
 function number_format(float $num, int $decimals = 0, string $dec_point = ".", string $thousands_sep = ","): string
 {
+    if ($decimals < -2147483648 || $decimals > 2147483647) {
+        throw new \ValueError('number_format(): Argument #2 ($decimals) must be between -2147483648 and 2147483647');
+    }
     if (\is_nan($num)) { return "nan"; }
     if (\is_infinite($num)) { return "inf"; }
     $neg = $num < 0.0;
