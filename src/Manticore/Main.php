@@ -1082,6 +1082,13 @@ function side_cache_prune(string $dir): void
     }
 }
 
+/** `-o dir/name` and a manifest `output` may name a directory that is not there yet (a fresh clone has no bin/). */
+function ensure_output_dir(string $output): void
+{
+    $dir = \dirname($output);
+    if (!\is_dir($dir)) { @\mkdir($dir, 0777, true); }
+}
+
 function obj_cache_dir(): string
 {
     $e = \getenv('MANTICORE_OBJ_CACHE_DIR');

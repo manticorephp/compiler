@@ -97,6 +97,7 @@ trait LowerFns
             $decl->lazyBody = null;
         }
         $this->currentDeclNamespace = $this->nsOf($decl->name);
+        $this->currentDeclAliases = $decl->useAliases;
         $this->constCallables = [];
         $this->setCurrentLowerParams($decl->params, $decl->returnType, (bool)($decl->returnsByRef ?? false));
         $this->scanStableCallables($decl->body->statements);
@@ -284,6 +285,7 @@ trait LowerFns
     private function lowerFunctionSignature(\Parser\Ast\FunctionDecl $decl): FunctionDef
     {
         $this->currentDeclNamespace = $this->nsOf($decl->name);
+        $this->currentDeclAliases = $decl->useAliases;
         $this->currentLowerClass = '';
         $this->currentTypeParams = [];
         $this->currentLowerFn = $decl->name;
@@ -931,6 +933,7 @@ trait LowerFns
     {
         $byValue = $this->invokeByValue;
         $this->invokeByValue = false;
+        if (\Parser\Ast\Expr::isPartial($expr->args)) { return $this->lowerPartial($expr, null, null, ''); }
         // `$f($a, ...$b, $c)` / `$f(...$a, ...$b)`: the call paths take ONE trailing spread, so fold the
         // arguments into a single unpacking array literal, `$f(...[$a, ...$b, $c])`.
         $nSpread = 0;
@@ -1225,7 +1228,7 @@ trait LowerFns
         // exhaustive.
         if ($k === 'IntLiteral' || $k === 'FloatLiteral' || $k === 'StringLiteral'
             || $k === 'BoolLiteral' || $k === 'NullLiteral' || $k === 'Identifier'
-            || $k === 'MagicConstant' || $k === 'StaticAccess' || $k === 'Ellipsis') {
+            || $k === 'MagicConstant' || $k === 'StaticAccess' || $k === 'Ellipsis' || $k === 'Placeholder') {
             return [];
         }
         // ⚠ EXHAUSTIVE ON PURPOSE. This used to `return []` for anything it did

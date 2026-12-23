@@ -93,6 +93,7 @@ final class LowerFromAst implements Pass
     use LowerClasses;
     use LowerStmts;
     use LowerFns;
+    use LowerPartial;
     use LowerExprs;
     use LowerTypes;
     use LowerReify;
@@ -207,6 +208,8 @@ final class LowerFromAst implements Pass
      * resolves rather than collapsing to the erased fallback offset.
      */
     private string $currentDeclNamespace = '';
+    /** @var array<string, string> `use` imports of the file that declares what is being lowered */
+    private array $currentDeclAliases = [];
 
     /** Enclosing class while lowering a method body (self/static resolution). */
     private string $currentLowerClass = '';
@@ -1597,6 +1600,8 @@ final class LowerFromAst implements Pass
         $lowerFnCount = 0;
         $lowerClassCount = 0;
         $lowerMainCount = 0;
+        /** @var array<string, bool> $loweredFns */
+        $loweredFns = [];
         foreach ($stmts as $stmt) {
             // Statements [0, $preludeCount) are the built-in Throwable /
             // Exception hierarchy; flag the functions they emit so
@@ -1610,6 +1615,13 @@ final class LowerFromAst implements Pass
             // discriminant is 'Function' (mirrors how ClassStmt
             // discriminates as 'Class').
             if ($stmt->kind === 'Function') {
+                // the prelude may be shadowed by a later unit, so each side is checked on its own
+                $once = ($isPrelude ? 'p:' : 'u:') . \strtolower(\ltrim($stmt->decl->name, '\\'));
+                if (isset($loweredFns[$once])) {
+                    $this->declFail('Cannot redeclare function ' . \ltrim($stmt->decl->name, '\\') . '()', $stmt->decl->span);
+                    continue;
+                }
+                $loweredFns[$once] = true;
                 $lowerStart = $measureLower ? \Compile\Stats::now() : 0;
                 try {
                     $fn = $this->lowerFunction($stmt->decl);
@@ -3430,6 +3442,7 @@ final class LowerFromAst implements Pass
         string $fnName,
         string $lexicalClass = '',
     ): FunctionDef {
+        $this->currentDeclAliases = $m->useAliases;
         // `self::` / `parent::` / private access resolve against the class that
         // DECLARED the body — an inherited constructor re-lowered under a
         // subclass still calls ITS parent, not the subclass's.
@@ -4235,7 +4248,7 @@ final class LowerFromAst implements Pass
         $this->currentArrayCaps = $savedArrayCaps;
         $this->currentRefParamNames = $savedRefParams;
         return $this->finishClosure($capNames, $expr->params, $body, $expr->returnType, $capByRef, $isGen,
-            (bool)($expr->returnsByRef ?? false), $clUsesFa, null, false, $expr->isStatic);
+            (bool)($expr->returnsByRef ?? false), $clUsesFa, $this->partialScopes[\spl_object_id($expr)] ?? null, false, $expr->isStatic);
     }
 
     /** The class a by-value param of the scope being lowered is declared as, '' when it is no plain class. */
@@ -5615,6 +5628,7 @@ final class LowerFromAst implements Pass
         }
         $this->currentTypeSubst = $this->memberTypeSubst($decl);
         $this->currentDeclNamespace = $this->nsOf($decl->name);
+        $this->currentDeclAliases = $decl->useAliases;
         $this->currentLowerClass = $decl->name;
         $this->currentStaticClass = $decl->name;
     }
@@ -9495,7 +9509,10 @@ final class LowerFromAst implements Pass
                 foreach ($pd->methods as $pm) {
                     if (\strcasecmp($this->methodDeclName($pm), $method) !== 0) { continue; }
                     if (!$this->isBareArrayHint($pm->returnType)) { return null; }
+                    $saved = $this->currentDeclAliases;
+                    $this->currentDeclAliases = $pm->useAliases;
                     $doc = $this->docTagType($pm->docComment, '@return', '');
+                    $this->currentDeclAliases = $saved;
                     if ($doc !== null && $this->looksLikeArrayElemType($doc)) {
                         // `self[]` names the ancestor that wrote it, not the class that inherits the doc
                         return \preg_replace('/(?<![\\\\\w$])self(?![\w\\\\])/', '\\' . \ltrim($pd->name, '\\'), $doc);
@@ -9665,6 +9682,7 @@ final class LowerFromAst implements Pass
         if ($canon !== $expr->method) {
             return $this->lowerMethodCall(new \Parser\Ast\MethodCallExpr($expr->object, $canon, $expr->args, $expr->nullsafe, $expr->span));
         }
+        if (\Parser\Ast\Expr::isPartial($expr->args)) { return $this->lowerPartialMethod($expr); }
         // First-class callable `$o->m(...)` → a closure capturing `$o`.
         if (\count($expr->args) === 1 && $expr->args[0]->kind === 'Ellipsis') {
             return $this->synthMethodClosure($this->lowerExpr($expr->object), $expr->method);
@@ -9904,6 +9922,7 @@ final class LowerFromAst implements Pass
         if ($canon !== $expr->method) {
             return $this->lowerStaticCall(new \Parser\Ast\StaticCall($expr->class, $canon, $expr->args, $expr->span));
         }
+        if (\Parser\Ast\Expr::isPartial($expr->args)) { return $this->lowerPartialStatic($expr); }
         $class = $expr->class;
         $low = \strtolower($class);
         // Dispatch target vs. late-static scope. `static::` dispatches to the

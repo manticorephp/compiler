@@ -106,7 +106,7 @@ on an `Error` node and only ever see strict trees.
 member) boundary records the error and skips tokens to a sync point. Braces opened before
 the failure point (a `match`, a closure body) are still open: the skip runs until they
 close. Past the failure point `(`/`[` are counted so `;` inside them does not end the skip.
-Nesting is capped at 1000 levels (statements, expression re-entries, prefix-operator
+Nesting is capped at 800 levels (statements, expression re-entries, prefix-operator
 operands): deeper input records ONE `nesting too deep` error and the statement is skipped.
 
 **Ranges.** With ranges on, every node's `Span` is a `RangedSpan` (`Span` itself has no

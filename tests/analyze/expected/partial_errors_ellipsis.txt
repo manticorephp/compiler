@@ -1,0 +1,3 @@
+tests/analyze/cases/partial_errors_ellipsis.php:4:10: error: Variadic placeholder must be last
+
+Found 1 error(s), 0 warning(s).

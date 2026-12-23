@@ -706,7 +706,7 @@ final class ExprTyper
      */
     private static function isFcc(array $args): bool
     {
-        return \count($args) === 1 && $args[0] instanceof Ellipsis;
+        return Expr::isPartial($args) || (\count($args) === 1 && $args[0] instanceof Ellipsis);
     }
 
     /** Does a `?->` earlier in the chain short-circuit the whole expression to null? */

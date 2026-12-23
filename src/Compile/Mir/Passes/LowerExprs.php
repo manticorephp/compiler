@@ -137,6 +137,7 @@ trait LowerExprs
         if ($canon !== $expr->function) {
             return $this->lowerCallExpr(new \Parser\Ast\CallExpr($canon, $expr->args, $expr->span, $expr->qualified));
         }
+        if (\Parser\Ast\Expr::isPartial($expr->args)) { return $this->lowerPartialFunction($expr); }
             $fn = \strtolower($expr->function);
             // Every desugaring below matches the BARE name. A namespaced file
             // QUALIFIES an unqualified call ({@see Parser::resolveClassName}),
@@ -992,6 +993,10 @@ trait LowerExprs
             // `$$n` READ: a marker, expanded to a chain over the function's locals ({@see ExtractScope}).
             $this->sawExtract = true;
             return new Block([new Call(ExtractScope::VV_READ, [$this->lowerExpr($this->asVarVar($expr)->nameExpr)], Type::unknown())], Type::unknown());
+        }
+        if (($expr->kind === 'DynamicStaticCall' || $expr->kind === 'DynamicStaticMethodCall')
+            && \Parser\Ast\Expr::isPartial($expr->args)) {
+            return $this->lowerPartial($expr, null, null, '');
         }
         if ($expr->kind === 'DynamicStaticCall') {
             return $this->lowerDynStaticCall($expr);

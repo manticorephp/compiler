@@ -1,0 +1,30 @@
+Array
+(
+    [0] => 1
+    [1] => 2
+    [2] => 3
+)
+Array
+(
+    [0] => 255
+    [1] => 16
+)
+a-b
+5;
+float(1.5)
+2
+bool(true)
+3
+10 0
+x,y
+NULL int
+[a    ][b****]
+-- rest and names
+1
+12 255
+a,b
+ello el
+2
+2.3
+mixed value;int base;
+Partial application of intval() expects at most 2 arguments, 3 given

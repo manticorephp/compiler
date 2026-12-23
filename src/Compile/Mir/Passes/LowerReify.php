@@ -253,6 +253,7 @@ trait LowerReify
         foreach ($decl->properties as $prop) {
             if ($prop->isStatic) { continue; }
             if ($this->propVisibility($prop) !== 'public') { continue; }
+            $this->currentDeclAliases = $prop->useAliases;
             $doc = $this->docTagType($prop->docComment, '@var', '');
             if ($this->lowerTypeHint($this->effectiveHint($prop->typeHint, $doc))->hasTypeVar()) {
                 $exposed = true;
@@ -262,6 +263,7 @@ trait LowerReify
             if ($m->name !== '__construct') { continue; }
             foreach ($m->params as $p) {
                 if ($p->promoted !== 'public') { continue; }
+                $this->currentDeclAliases = $m->useAliases;
                 $doc = $this->docTagType($m->docComment, '@param', $p->name) ?? \Analyze\DocType::promotedVar($p);
                 if ($this->lowerTypeHint($this->effectiveHint($p->typeHint, $doc))->hasTypeVar()) {
                     $exposed = true;

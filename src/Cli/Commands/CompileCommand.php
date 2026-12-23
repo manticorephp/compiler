@@ -61,6 +61,7 @@ final class CompileCommand extends Command
         $this->noCache = $args->flag('no-cache');
         $strict = \Manticore\CompileArgs::$strictAnalyze;
         $output = \Manticore\CompileArgs::$output;
+        \Manticore\ensure_output_dir($output);
 
         // Read once, as SourceFile[] (path + contents), so every downstream stage
         // — the analyzer AND the front-end's `parse failed` diagnostics — can name

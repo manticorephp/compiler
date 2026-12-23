@@ -279,7 +279,7 @@ trait InferNarrow
             'StaticCall' => \Parser\Ast\StaticCall::class, 'StaticAccess' => \Parser\Ast\StaticAccess::class,
             'New' => \Parser\Ast\NewExpr::class, 'Invoke' => \Parser\Ast\Invoke::class, 'Clone' => \Parser\Ast\CloneExpr::class,
             'ArrowFn' => \Parser\Ast\ArrowFn::class, 'Closure' => \Parser\Ast\Closure::class, 'Match' => \Parser\Ast\MatchExpr::class,
-            'NamedArg' => \Parser\Ast\NamedArg::class, 'Ellipsis' => \Parser\Ast\Ellipsis::class, 'Spread' => \Parser\Ast\Spread::class,
+            'NamedArg' => \Parser\Ast\NamedArg::class, 'Ellipsis' => \Parser\Ast\Ellipsis::class, 'Spread' => \Parser\Ast\Spread::class, 'Placeholder' => \Parser\Ast\Placeholder::class,
             'Yield' => \Parser\Ast\YieldExpr::class, 'DynamicStaticAccess' => \Parser\Ast\DynamicStaticAccess::class,
             'DynamicStaticCall' => \Parser\Ast\DynamicStaticCall::class,
             'DynamicStaticMethodCall' => \Parser\Ast\DynamicStaticMethodCall::class, 'Expression' => \Parser\Ast\ExpressionStmt::class,

@@ -347,7 +347,7 @@ final class Type
             if ($ek !== '' && $ek[0] === 's') { $anyStr = true; continue; }
             throw new \RuntimeException('shapeOf: key not shapeKey-encoded: ' . $ek);
         }
-        $el = self::shapeElement($fields);
+        $el = self::shapeElement($fields, $nullable);
         if (!$anyStr) { return self::tuple($fields, $el, $nullable, $declared); }
         if (!$anyInt) { return self::record($fields, $el, $nullable, $declared); }
         return new self(self::KIND_ARRAY, element: $el, key: self::cell(), fields: $fields, nullableFields: $nullable, declared: $declared);
@@ -358,13 +358,18 @@ final class Type
      * every field spells the SAME type, else a tagged CELL. A typevar, union,
      * null or cell field forces the cell — the shared generic body sees `T`
      * as a cell, so the buffer must be a cell buffer at every instantiation.
-     * @param array<string,self> $fields
+     * So does a null-able array, int, float or bool field: a raw word of those has no null
+     * (a string or an object has the null pointer).
+     * @param array<string,self> $fields  @param array<string,true> $nullable
      */
-    private static function shapeElement(array $fields): self
+    private static function shapeElement(array $fields, array $nullable = []): self
     {
         $first = null;
-        foreach ($fields as $f) {
+        foreach ($fields as $ek => $f) {
             $k = $f->kind;
+            if (isset($nullable[$ek]) && $k !== self::KIND_STRING && $k !== self::KIND_OBJ) {
+                return self::cell();
+            }
             if ($k === self::KIND_CELL || $k === self::KIND_NULL || $k === self::KIND_UNKNOWN
                 || $k === self::KIND_UNION || $k === self::KIND_TYPEVAR || $f->hasTypeVar()) {
                 return self::cell();
