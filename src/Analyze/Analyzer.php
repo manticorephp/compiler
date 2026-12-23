@@ -95,6 +95,9 @@ final class Analyzer
         $unsafe = new \Analyze\Rules\UnsafeOutsideRuntime();
         foreach ($unsafe->run($pf) as $d) { $out[] = $d; }
 
+        $deprecated = new \Analyze\Rules\Deprecated86();
+        foreach ($deprecated->run($pf, $index) as $d) { $out[] = $d; }
+
         $undefMethod = new \Analyze\Rules\UndefinedMethod();
         foreach ($undefMethod->run($pf, $index) as $d) { $out[] = $d; }
 
