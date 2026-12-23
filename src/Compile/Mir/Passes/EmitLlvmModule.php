@@ -1986,7 +1986,7 @@ trait EmitLlvmModule
             || $this->byRefGlobalCellOf($name) !== '') { return null; }
         $val = $this->ssa->allocReg();
         $out = '  ' . $val . ' = load i64, ptr ' . $this->locals->slots[$name] . "\n";
-        $out .= $this->byRefValueCopyRetainIr($val);
+        $out .= $this->byRefValueCopyRetainIr($val, $v->type);
         $box = $this->ssa->allocReg();
         $out .= '  ' . $box . ' = call ptr @__mir_ref_new(i64 ' . $val . ")\n";
         $addr = $this->ssa->allocReg();

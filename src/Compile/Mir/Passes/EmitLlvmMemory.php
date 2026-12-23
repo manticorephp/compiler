@@ -616,14 +616,22 @@ trait EmitLlvmMemory
      * word; the raw probe only fires on an untagged pointer carrying a
      * container magic at `ptr-8`. A scalar matches neither and costs nothing.
      * A raw STRING matches neither either — nothing stamps a magic for one —
-     * which keeps today's behaviour there rather than guessing.
+     * so it is retained by the static type `$t`: the reader releases a call's
+     * string as its own, which freed the property / box still holding it.
      */
-    private function byRefValueCopyRetainIr(string $v): string
+    private function byRefValueCopyRetainIr(string $v, ?Type $t = null): string
     {
         $this->rt->needsRc = true;
         $this->rt->needsStrRc = true;
-        return '  call void @__mir_cell_retain(i64 ' . $v . ")\n"
-             . $this->rawContainerRetainIr($v);
+        $out = '  call void @__mir_cell_retain(i64 ' . $v . ")\n";
+        if ($t !== null && $t->kind === Type::KIND_STRING) {
+            $tg = $this->ssa->allocReg();
+            $raw = $this->ssa->allocReg();
+            return $out . '  ' . $tg . ' = icmp ugt i64 ' . $v . ', ' . (string)\Compile\MemoryAbi::CELL_TAGGED_MIN . "\n"
+                . '  ' . $raw . ' = select i1 ' . $tg . ', i64 0, i64 ' . $v . "\n"
+                . $this->rcRetainReg($raw, 'str');
+        }
+        return $out . $this->rawContainerRetainIr($v);
     }
 
     /** Emit a retain of the rc value carried in the i64 register `$i64reg` —

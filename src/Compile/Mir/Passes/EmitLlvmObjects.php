@@ -9780,7 +9780,7 @@ trait EmitLlvmObjects
             $dv = $this->ssa->allocReg();
             $out .= '  ' . $dv . ' = load i64, ptr ' . $p . "\n";
             // Value context takes a COPY ({@see byRefValueCopyRetainIr}).
-            $out .= $this->byRefValueCopyRetainIr($dv);
+            $out .= $this->byRefValueCopyRetainIr($dv, $this->sigs->returnType[$target] ?? $n->type);
             $reg = $dv;
         }
         $this->lastValue = $reg;
@@ -10568,7 +10568,7 @@ trait EmitLlvmObjects
         $dv = $this->ssa->allocReg();
         $this->lastValue = $dv;
         return '  ' . $p . ' = inttoptr i64 ' . $reg . " to ptr\n  " . $dv . ' = load i64, ptr ' . $p . "\n"
-            . $this->byRefValueCopyRetainIr($dv);
+            . $this->byRefValueCopyRetainIr($dv, $this->sigs->returnType[$sym] ?? null);
     }
 
     /** A dispatch arm's result in a cell-typed call: an enum body returns its ordinal, and a cell holds the case singleton. */

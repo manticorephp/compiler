@@ -3655,7 +3655,7 @@ trait EmitLlvmCalls
             $d = $this->ssa->allocReg();
             $out .= '  ' . $d . ' = load i64, ptr ' . $p . "\n";
             // Value context takes a COPY ({@see byRefValueCopyRetainIr}).
-            $out .= $this->byRefValueCopyRetainIr($d);
+            $out .= $this->byRefValueCopyRetainIr($d, $n->type);
             $this->lastValue = $d;
             $this->lastValueType = 'i64';
             if ($n->type->kind === Type::KIND_CELL) {
@@ -3703,7 +3703,7 @@ trait EmitLlvmCalls
             $d = $this->ssa->allocReg();
             $out .= '  ' . $d . ' = load i64, ptr ' . $p . "\n";
             // Value context takes a COPY ({@see byRefValueCopyRetainIr}).
-            $out .= $this->byRefValueCopyRetainIr($d);
+            $out .= $this->byRefValueCopyRetainIr($d, $n->type);
             $out .= '  store i64 ' . $d . ', ptr ' . $slot . "\n";
             $out .= '  br label %' . $eL . "\n";
             $out .= $vL . ":\n";
@@ -7876,7 +7876,7 @@ trait EmitLlvmCalls
             $dv = $this->ssa->allocReg();
             $out .= '  ' . $dv . ' = load i64, ptr ' . $p . "\n";
             // Value context takes a COPY ({@see byRefValueCopyRetainIr}).
-            $out .= $this->byRefValueCopyRetainIr($dv);
+            $out .= $this->byRefValueCopyRetainIr($dv, $this->sigs->returnType[$c->function] ?? $n->type);
             $this->lastValue = $dv;
             $reg = $dv;
         }
