@@ -9760,6 +9760,13 @@ trait EmitLlvmObjects
         if ($tmpHeld > 0) { $out = \substr($out, 0, $tmpFrom) . $this->ehTmpMarkCalls(\substr($out, $tmpFrom)); }
         $out .= $padDrops;
         $out .= $this->emitByRefCellRebox($reboxSlots, $reboxTmps);
+        // By-ref return (`static function &m()`): the callee yields the slot
+        // ADDRESS; deref in value context (keep raw under rawRefCall, RefBind),
+        // before the releases: the address may point into an argument.
+        if (($this->sigs->returnsByRef[$target] ?? false) && !$this->rawRefCall) {
+            $out .= $this->byRefReturnReadIr($reg, $this->sigs->returnType[$target] ?? $n->type);
+            $reg = $this->lastValue;
+        }
         $out .= $this->freeStrArgTemps($argTemps);
         foreach ($cellArgTemps as $ct) { $out .= $this->rcReleaseReg($ct, 'cell'); }
         $rci = 0;
@@ -9775,12 +9782,6 @@ trait EmitLlvmObjects
         foreach ($cellBoxTmps as $ctmp) {
             $out .= $this->emitByRefCellWriteBack($ctmp, $cellBoxSlots[$ci], $cellBoxTypes[$ci]);
             $ci = $ci + 1;
-        }
-        // By-ref return (`static function &m()`): the callee yields the slot
-        // ADDRESS; deref in value context, keep raw under rawRefCall (RefBind).
-        if (($this->sigs->returnsByRef[$target] ?? false) && !$this->rawRefCall) {
-            $out .= $this->byRefReturnReadIr($reg, $this->sigs->returnType[$target] ?? $n->type);
-            $reg = $this->lastValue;
         }
         $this->lastValue = $reg;
         $this->lastValueType = 'i64';
@@ -10665,8 +10666,8 @@ trait EmitLlvmObjects
             $bodyChunks[] = $this->vdArmArgs($argList, $argOutTypes,
                                               $this->sigs->paramTypes[$targets[$c]] ?? [], $targets[$c]);
             $bodyChunks[] = '  ' . $r . ' = call i64 @manticore_' . $this->mangle($targets[$c])
-                           . '(' . $this->vdArmList . ")\n" . $this->vdArmDrops;
-            $bodyChunks[] = $this->derefByRefReturn($targets[$c], $r);
+                           . '(' . $this->vdArmList . ")\n";
+            $bodyChunks[] = $this->derefByRefReturn($targets[$c], $r) . $this->vdArmDrops;
             $r = $this->lastValue;
             // Cell-typed result over candidates whose declared returns DISAGREE:
             // box each arm's raw return by its OWN return type so the merged value
@@ -10691,8 +10692,8 @@ trait EmitLlvmObjects
         $out .= $this->vdArmArgs($argList, $argOutTypes,
                                  $this->sigs->paramTypes[$fallback] ?? [], $fallback);
         $out .= '  ' . $rd . ' = call i64 @manticore_' . $this->mangle($fallback)
-              . '(' . $this->vdArmList . ")\n" . $this->vdArmDrops;
-        $out .= $this->derefByRefReturn($fallback, $rd);
+              . '(' . $this->vdArmList . ")\n";
+        $out .= $this->derefByRefReturn($fallback, $rd) . $this->vdArmDrops;
         $rd = $this->lastValue;
         if ($boxCell) {
             $out .= $this->boxDispatchReturn($rd, $this->sigs->returnType[$fallback] ?? null);
@@ -12853,8 +12854,8 @@ trait EmitLlvmObjects
             $out .= $this->vdArmArgs($argList, $argOutTypes, $this->sigs->paramTypes[$sym] ?? [], $sym);
             $reg = $this->ssa->allocReg();
             $out .= '  ' . $reg . ' = call i64 @manticore_' . $this->mangle($sym)
-                  . '(' . $this->vdArmList . ")\n" . $this->vdArmDrops;
-            $out .= $this->derefByRefReturn($sym, $reg);
+                  . '(' . $this->vdArmList . ")\n";
+            $out .= $this->derefByRefReturn($sym, $reg) . $this->vdArmDrops;
             $reg = $this->lastValue;
             // An erased thunk already returns a cell; boxing it again double-boxes.
             if ($boxCell && !isset($erasedSyms[$sym])) {

@@ -3592,6 +3592,7 @@ trait EmitLlvmCalls
                 ? '  store i64 ' . (string)$faN . ", ptr @__mir_fa_argc\n" : '');
         $reg = $this->ssa->allocReg();
         $fpReg = '';
+        $callDrops = '';
         if ($known) {
             // The closure ABI carries no arity, so a trailing param the call
             // omits must be supplied here, exactly as a named call pads it:
@@ -3601,7 +3602,7 @@ trait EmitLlvmCalls
             $out .= $this->emitClosureDefaultPad($fn, $capCnt, $pi);
             $out .= '  ' . $reg . ' = call i64 @manticore_' . $this->mangle($fn) . '(' . $argList
                   . $this->lastPadArgs . ")\n";
-            $out .= $padDrops . $this->lastPadDrops;
+            $callDrops = $padDrops . $this->lastPadDrops;
         } elseif ($dynSpread === -1 && !$this->frame->isPrelude
             && ($this->closurePadCandidates($pi) !== [] || $this->closurePackCandidates($pi) !== [])) {
             $fpi = $dynFp;
@@ -3612,7 +3613,7 @@ trait EmitLlvmCalls
             $fpReg = $fpi;
             if (\count($argRegs) === $pi) { $out .= $this->emitDynFuncArgsSurplus($fpi, $argRegs); }
             $out .= $this->emitDynClosurePaddedCall($fpi, $argList, $argTypes, $pi, $struct, $argRegs);
-            $out .= $padDrops;
+            $callDrops = $padDrops;
             $reg = $this->lastValue;
         } else {
             // Dynamic dispatch: load the fn ptr from struct slot 0 and call
@@ -3631,11 +3632,10 @@ trait EmitLlvmCalls
             // overwrite it ({@see EmitLlvmModule::closureArityPrologue}).
             $out .= $this->cloArityStore($fpi, $pi);
             $out .= '  ' . $reg . ' = call i64 (' . $argTypes . ') ' . $fp . '(' . $argList . ")\n";
-            $out .= $padDrops;
+            $callDrops = $padDrops;
         }
         if ($btClosure) { $out .= $this->btPop(); }
         $out .= $this->faPop();
-        foreach ($intArgBoxes as $ib) { $out .= $this->rcReleaseReg($ib, 'cell'); }
         $out .= $this->emitDynByRefRebox($dynReboxSlots, $dynReboxTmps, $dynReboxBits, $dynReboxUnbox);
         $out .= $this->emitByRefCellRebox($invReboxSlots, $invReboxTmps);
         $bi = 0;
@@ -3643,7 +3643,9 @@ trait EmitLlvmCalls
             $out .= $this->emitByRefCellWriteBack($btmp, $invBoxSlots[$bi], $invBoxTypes[$bi]);
             $bi = $bi + 1;
         }
-        $out .= $erasedArgDrops;
+        // The call's temps go only once a by-ref result has been read: the address may point into one.
+        foreach ($intArgBoxes as $ib) { $callDrops .= $this->rcReleaseReg($ib, 'cell'); }
+        $callDrops .= $erasedArgDrops;
         $this->lastValue = $reg;
         $this->lastValueType = 'i64';
         // A by-REFERENCE closure returns the ADDRESS of an lvalue rather than a
@@ -3660,9 +3662,9 @@ trait EmitLlvmCalls
                 if ($n->type->kind === Type::KIND_CELL) {
                     $this->markCellOpaque($this->lastValue);
                 }
-                return $out;
+                return $out . $callDrops;
             }
-            $out .= $this->byRefReturnReadIr($reg, $n->type);
+            $out .= $this->byRefReturnReadIr($reg, $n->type) . $callDrops;
             if ($n->type->kind === Type::KIND_CELL) {
                 $this->markCellOpaque($this->lastValue);
             }
@@ -3689,7 +3691,7 @@ trait EmitLlvmCalls
                 if ($n->type->kind === Type::KIND_CELL) {
                     $this->markCellOpaque($this->lastValue);
                 }
-                return $out;
+                return $out . $callDrops;
             }
             // Value context: only the by-ref arm may dereference — the other
             // arm's word is a plain value and inttoptr'ing it would fault.
@@ -3722,7 +3724,7 @@ trait EmitLlvmCalls
             $out .= '  br label %' . $eL . "\n";
             $out .= $eL . ":\n";
             $r = $this->ssa->allocReg();
-            $out .= '  ' . $r . ' = load i64, ptr ' . $slot . "\n";
+            $out .= '  ' . $r . ' = load i64, ptr ' . $slot . "\n" . $callDrops;
             $this->lastValue = $r;
             $this->lastValueType = 'i64';
             if ($n->type->kind === Type::KIND_FLOAT) {
@@ -3739,6 +3741,7 @@ trait EmitLlvmCalls
             }
             return $out;
         }
+        $out .= $callDrops;
         // The closure returned a scalar as a tagged cell (uniform ABI). Unbox
         // to the invoke's static type — a known closure types it from the sig
         // (string/int/float/…); a dynamic one is cell ({@see inferInvoke}) and
@@ -7816,7 +7819,9 @@ trait EmitLlvmCalls
         $out .= $this->faPush($c->function, $c->srcArgc, $c->args, 0, $spreadPack);
         // The call's own temps are listed for an unwind, which skips the releases below.
         $tmpHeld = 0;
-        if (!($this->sigs->returnsByRef[$c->function] ?? false)) {
+        // ponytail: `$r = &f(temp)` still leaks the temp, the reference may point into it
+        $dropsTemps = !($this->sigs->returnsByRef[$c->function] ?? false) || !$this->rawRefCall;
+        if ($dropsTemps) {
             foreach ($rcArgRegs as $ti => $rg) {
                 $hold = $this->ehTmpPush($rg, $rcArgFlavs[$ti]);
                 if ($hold !== '') { $out .= $hold; $tmpHeld = $tmpHeld + 1; }
@@ -7848,9 +7853,16 @@ trait EmitLlvmCalls
             $out .= $this->emitByRefCellWriteBack($ctmp, $cellBoxSlots[$ci], $cellBoxTypes[$ci]);
             $ci = $ci + 1;
         }
+        // By-ref-returning callee yields an address. In value context
+        // (everything but a `$r = &fn()` bind) deref it to the value, which takes
+        // its own count here: the address may point into an argument freed below.
+        if (($this->sigs->returnsByRef[$c->function] ?? false) && !$this->rawRefCall) {
+            $out .= $this->byRefReturnReadIr($reg, $this->sigs->returnType[$c->function] ?? $n->type);
+            $reg = $this->lastValue;
+        }
         // Free fresh string-temp args now the callee has read (and retained
-        // if kept) them. Skipped when the call returns one of them by ref.
-        if (!($this->sigs->returnsByRef[$c->function] ?? false)) {
+        // if kept) them. Skipped when the caller binds the returned address.
+        if ($dropsTemps) {
             $out .= $this->freeStrArgTemps($argTemps);
             foreach ($cellBoxDrops as $cbd) {
                 $out .= $this->cellBoxTempDrop($cbd[0]->type, $cbd[1], $cbd[0]);
@@ -7864,12 +7876,6 @@ trait EmitLlvmCalls
         }
         $this->lastValue = $reg;
         $this->lastValueType = 'i64';
-        // By-ref-returning callee yields an address. In value context
-        // (everything but a `$r = &fn()` bind) deref it to the value.
-        if (($this->sigs->returnsByRef[$c->function] ?? false) && !$this->rawRefCall) {
-            $out .= $this->byRefReturnReadIr($reg, $this->sigs->returnType[$c->function] ?? $n->type);
-            $reg = $this->lastValue;
-        }
         // If the inferred return type is float, bitcast the i64
         // back to a usable double for the caller side.
         if ($n->type->kind === Type::KIND_FLOAT) {

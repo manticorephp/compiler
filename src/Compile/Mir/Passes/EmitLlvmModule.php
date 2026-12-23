@@ -2988,7 +2988,7 @@ trait EmitLlvmModule
             $t = $d->target;
             if ($t === null || $t->kind !== Node::KIND_LOAD_LOCAL) { continue; }
             $name = $this->asLoadLocalNode($t)->name;
-            if ($name === $moved) { continue; }
+            if ($name === $moved || $this->isForeachTempDrop($d)) { continue; }
             $slot = $this->ownOpSlot($d);
             if ($slot === '') { continue; }
             if (!isset($arms[$name]) || $val === '') {
@@ -3035,11 +3035,26 @@ trait EmitLlvmModule
      */
     private function retLeave(Return_ $r, string $moved, string $val, string $leave): string
     {
-        // Every open IteratorAggregate foreach gives its iterator back first.
-        $aggs = $this->gen->inGenerator ? '' : $this->releaseAggItersLeftBy(0);
-        $out = $this->ehLeaveMark($aggs . $this->ownReturnIr($r, $moved, $r->ownArms, $val), 0) . $leave;
-        // a destructor run here throws out of the frame, past every open try
-        return $this->cf->inTry() ? $this->ehTagInlined($out, 0) : $out;
+        // Every open foreach gives back its iterator / temporary first: php
+        // frees those inside the open trys, so their destructors are catchable.
+        $temps = $this->gen->inGenerator ? '' : $this->releaseAggItersLeftBy(0);
+        foreach ($r->ownDrops as $d) {
+            if (!$this->isForeachTempDrop($d)) { continue; }
+            $slot = $this->ownOpSlot($d);
+            if ($slot !== '') { $temps .= $this->ownDropIr($slot, $d); }
+        }
+        $out = $this->ehLeaveMark($this->ownReturnIr($r, $moved, $r->ownArms, $val), 0) . $leave;
+        // a destructor run by a local's drop throws out of the frame, past every open try
+        if ($this->cf->inTry()) { $out = $this->ehTagInlined($out, 0); }
+        return $this->ehLeaveMark($temps, 0) . $out;
+    }
+
+    /** Is `$d` the drop of the hidden local that holds a foreach's subject? */
+    private function isForeachTempDrop(\Compile\Mir\MemoryOp_ $d): bool
+    {
+        $t = $d->target;
+        return $t !== null && $t->kind === Node::KIND_LOAD_LOCAL
+            && \str_starts_with($this->asLoadLocalNode($t)->name, LowerFromAst::FE_SUBJ_PREFIX);
     }
 
 

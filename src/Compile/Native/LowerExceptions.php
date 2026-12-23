@@ -264,6 +264,21 @@ trait LowerExceptions
         $this->tmpK = \array_slice($this->tmpK, 0, $mark);
     }
 
+    /** Stop holding `$v` alone: it is being released. */
+    private function unholdTmp(int $v): void
+    {
+        $vs = [];
+        $ks = [];
+        foreach ($this->tmpV as $i => $held) {
+            if ($held !== $v) {
+                $vs[] = $held;
+                $ks[] = $this->tmpK[$i];
+            }
+        }
+        $this->tmpV = $vs;
+        $this->tmpK = $ks;
+    }
+
     /** Hold `$v` while later operands run when it is a fresh temp of `$n` (string, array, object). */
     private function holdIfFresh(Node $n, int $v): bool
     {
