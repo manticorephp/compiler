@@ -225,8 +225,20 @@ final class AsmText
                 return "\tcmeq v" . $r[0] . '.2d, v' . $r[1] . '.2d, v' . $r[2] . '.2d';
             case 'vcmeq16b':
             case 'vorr':
+            case 'veor':
             case 'vbsl':
                 return "\t" . \substr($op, 1, 4) . ' v' . $r[0] . '.16b, v' . $r[1] . '.16b, v' . $r[2] . '.16b';
+            case 'vrev64':
+                return "\trev64 v" . $r[0] . '.16b, v' . $r[1] . '.16b';
+            case 'vcmltz16b':
+                return "\tcmlt v" . $r[0] . '.16b, v' . $r[1] . '.16b, #0';
+            case 'vext':
+                return "\text v" . $r[0] . '.16b, v' . $r[1] . '.16b, v' . $r[2] . '.16b, #' . $in->imm;
+            case 'vtbl4':
+                return "\ttbl v" . $r[0] . '.16b, { v' . $r[1] . '.16b, v' . ($r[1] + 1 & 31) . '.16b, v' . ($r[1] + 2 & 31) . '.16b, v'
+                    . ($r[1] + 3 & 31) . '.16b }, v' . $r[2] . '.16b';
+            case 'vmovi16b':
+                return "\tmovi v" . $r[0] . '.16b, #' . $in->imm;
             case 'vaddpd':
                 return "\taddp d" . $r[0] . ', v' . $r[1] . '.2d';
             case 'vaddv16b':

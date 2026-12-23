@@ -621,13 +621,14 @@ function strrev(string $string): string
     $out = \Runtime\Unsafe\str_alloc($n);
     $o = \Runtime\Unsafe\addr($out);
     $i = 0;
-    // eight bytes at a time: swap the bytes of each pair, the pairs of each half, then the halves
-    for (; $i + 8 <= $n; $i = $i + 8) {
-        $v = \Runtime\Unsafe\load_i64($p, $i);
-        $v = (($v & 0x00FF00FF00FF00FF) << 8) | (($v >> 8) & 0x00FF00FF00FF00FF);
-        $v = (($v & 0x0000FFFF0000FFFF) << 16) | (($v >> 16) & 0x0000FFFF0000FFFF);
-        $v = ($v << 32) | (($v >> 32) & 0xFFFFFFFF);
-        \Runtime\Unsafe\store_i64($o, $n - 8 - $i, $v);
+    if ($n >= 16) {
+        for ($w = $n - 16; $w >= 0; $w = $w - 16) {
+            \Runtime\Unsafe\reverse16($o, $p, $w, $i);
+            $i = $i + 16;
+        }
+        // the last 16 bytes once more, overlapping
+        \Runtime\Unsafe\reverse16($o, $p, 0, $n - 16);
+        return $out;
     }
     for (; $i < $n; $i = $i + 1) {
         \Runtime\Unsafe\store_u8($o, $n - 1 - $i, \Runtime\Unsafe\load_u8($p, $i));

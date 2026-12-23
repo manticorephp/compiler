@@ -755,7 +755,7 @@ final class Isel
             $this->writeBack($op->dst, $d);
             return;
         }
-        if ($o === 'veqw' || $o === 'vfindb' || $o === 'vcntb' || $o === 'vrepb') {
+        if ($o === 'veqw' || $o === 'vfindb' || $o === 'vcntb' || $o === 'vrepb' || $o === 'vrev16b' || $o === 'vtbl64b' || $o === 'vtbl128b') {
             $this->vector($op);
             return;
         }
@@ -969,6 +969,46 @@ final class Isel
             $this->i('pandn', [3, 1]);
             $this->i('por', [3, 4]);
             $this->i('movdqu_st', [3, $d], 0);
+            return;
+        }
+        if ($o === 'vrev16b') {
+            $d = $this->src($op->srcs[0], self::R11);
+            $this->i('movdqu_ld', [1, $this->src($op->srcs[1], self::RAX)], 0);
+            // the bytes of each word, the words of each half, the halves (SSE2: no pshufb)
+            $this->i('movaps', [2, 1]);
+            $this->i('psrlwi', [1], 8);
+            $this->i('psllwi', [2], 8);
+            $this->i('por', [1, 2]);
+            $this->i('pshuflw', [1, 1], 0x1B);
+            $this->i('pshufhw', [1, 1], 0x1B);
+            $this->i('pshufd', [1, 1], 0x4E);
+            $this->i('movdqu_st', [1, $d], 0);
+            return;
+        }
+        if ($o === 'vtbl64b' || $o === 'vtbl128b') {
+            // no table lookup in SSE2: byte by byte, unrolled
+            $d = $this->src($op->srcs[0], self::R11);
+            $s = $this->src($op->srcs[1], self::RAX);
+            $t = $this->src($op->srcs[2], self::RDX);
+            if ($o === 'vtbl128b') {
+                $this->i('movdqu_ld', [1, $s], 0);
+            }
+            for ($k = 0; $k < 16; $k++) {
+                $this->i('ldb', [self::RCX, $s], $k);
+                // (vtbl64b: an unspecified entry, but of the table)
+                $this->i('andi', [self::RCX], $o === 'vtbl128b' ? 127 : 63);
+                $this->i('add', [self::RCX, $t]);
+                $this->i('ldb', [self::RCX, self::RCX], 0);
+                $this->i('stb', [self::RCX, $d], $k);
+            }
+            if ($o === 'vtbl128b') {
+                // 0 > byte: 255 where the top bit is set
+                $this->i('pxor', [2, 2]);
+                $this->i('pcmpgtb', [2, 1]);
+                $this->i('movdqu_ld', [3, $d], 0);
+                $this->i('por', [3, 2]);
+                $this->i('movdqu_st', [3, $d], 0);
+            }
             return;
         }
         if ($o === 'veqw') {

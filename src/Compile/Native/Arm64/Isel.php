@@ -848,7 +848,7 @@ final class Isel
             $this->writeBack($op->dst, $d);
             return;
         }
-        if ($o === 'veqw' || $o === 'vfindb' || $o === 'vcntb' || $o === 'vrepb') {
+        if ($o === 'veqw' || $o === 'vfindb' || $o === 'vcntb' || $o === 'vrepb' || $o === 'vrev16b' || $o === 'vtbl64b' || $o === 'vtbl128b') {
             $this->vector($op);
             return;
         }
@@ -1171,6 +1171,36 @@ final class Isel
             // v3 = mask ? to : byte
             $this->i('vbsl', [3, 2, 1]);
             $this->i('vstq', [3, $d], 0);
+            return;
+        }
+        if ($o === 'vrev16b') {
+            $d = $this->src($op->srcs[0], 16);
+            $this->i('vldq', [1, $this->src($op->srcs[1], 17)], 0);
+            // the bytes of each half, then the halves
+            $this->i('vrev64', [1, 1]);
+            $this->i('vext', [1, 1, 1], 8);
+            $this->i('vstq', [1, $d], 0);
+            return;
+        }
+        if ($o === 'vtbl64b' || $o === 'vtbl128b') {
+            $d = $this->src($op->srcs[0], 16);
+            $t = $this->src($op->srcs[2], 8);
+            $this->i('vldq', [1, $this->src($op->srcs[1], 17)], 0);
+            $this->i('vldpq', [4, 5, $t], 0);
+            $this->i('vldpq', [6, 7, $t], 32);
+            $this->i('vtbl4', [2, 4, 1]);
+            if ($o === 'vtbl128b') {
+                // an index past 63 looks up 0: the byte ^ 64 is 0..63 for the table's second half only; 255 where the top bit is set
+                $this->i('vldpq', [4, 5, $t], 64);
+                $this->i('vldpq', [6, 7, $t], 96);
+                $this->i('vmovi16b', [0], 64);
+                $this->i('veor', [0, 0, 1]);
+                $this->i('vtbl4', [0, 4, 0]);
+                $this->i('vorr', [2, 2, 0]);
+                $this->i('vcmltz16b', [1, 1]);
+                $this->i('vorr', [2, 2, 1]);
+            }
+            $this->i('vstq', [2, $d], 0);
             return;
         }
         if ($o === 'veqw') {

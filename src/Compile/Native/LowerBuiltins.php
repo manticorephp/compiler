@@ -2002,6 +2002,20 @@ trait LowerBuiltins
             $this->emit(new LirOp('vrepb', -1, [$this->alu('add', $dst, $off), $this->alu('add', $src, $off), $from, $to]));
             return $this->kInt(0);
         }
+        $mapOp = ['Runtime\\Unsafe\\reverse16' => 'vrev16b', 'Runtime\\Unsafe\\lookup16' => 'vtbl64b', 'Runtime\\Unsafe\\map16' => 'vtbl128b'][$name] ?? '';
+        if ($mapOp !== '' && \count($a) === ($mapOp === 'vrev16b' ? 4 : 5)) {
+            $dst = $this->intVal($a[0]);
+            $src = $this->intVal($a[1]);
+            $do = $this->intVal($a[2]);
+            $so = $this->intVal($a[3]);
+            /** @var int[] $srcs */
+            $srcs = [$this->alu('add', $dst, $do), $this->alu('add', $src, $so)];
+            if ($mapOp !== 'vrev16b') {
+                $srcs[] = $this->intVal($a[4]);
+            }
+            $this->emit(new LirOp($mapOp, -1, $srcs));
+            return $this->kInt(0);
+        }
         if ($name === '__mc_str_cmp_bytes' && \count($a) === 4 && self::kind($a[0]->type) === 's' && self::kind($a[1]->type) === 's') {
             // strcmp & co.: one helper over the two byte buffers (StdRuntime::STR_CMP; the PHP body is the bootstrap twin)
             $mark = \count($this->tmpV);

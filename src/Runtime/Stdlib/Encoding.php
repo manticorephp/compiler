@@ -5,6 +5,19 @@
 
 // ── base64 ─────────────────────────────────────────────────────────────
 
+/** Two groups of three bytes, each as a 32-bit half `b2 b1 b0 b2` (first lowest): eight sextets, one per byte, first lowest. */
+function __mc_b64_split(int $v): int
+{
+    return (($v >> 18) & 0x0000003F0000003F) | (($v >> 4) & 0x00003F0000003F00) | (($v << 10) & 0x003F0000003F0000) | ($v & 0x3F0000003F000000);
+}
+
+/** Eight sextets, one per byte, first lowest: each four of them as one 24-bit number (its first byte highest) in a 32-bit half. */
+function __mc_b64_join(int $v): int
+{
+    $y = (($v & 0x003F003F003F003F) << 6) | (($v >> 8) & 0x003F003F003F003F);
+    return (($y & 0x00000FFF00000FFF) << 12) | (($y >> 16) & 0x00000FFF00000FFF);
+}
+
 /** Native codegen builtin on LLVM; the native backend runs this body. */
 function __mc_b64_enc(string $data): string
 {
@@ -16,6 +29,24 @@ function __mc_b64_enc(string $data): string
     $o = \Runtime\Unsafe\addr($out);
     $w = 0;
     $i = 0;
+    // 24 bytes a step: the 64 bytes ahead are the table of a lookup by position, which puts each group's bytes where
+    // __mc_b64_split wants them; the split, then each sextet's char, in place
+    $positions = "\x02\x01\x00\x02\x05\x04\x03\x05\x08\x07\x06\x08\x0B\x0A\x09\x0B\x0E\x0D\x0C\x0E\x11\x10\x0F\x11\x14\x13\x12\x14\x17\x16\x15\x17";
+    $order = \Runtime\Unsafe\addr($positions);
+    while ($i + 64 <= $n) {
+        $in = \Runtime\Unsafe\offset($p, $i);
+        $to = \Runtime\Unsafe\offset($o, $w);
+        \Runtime\Unsafe\lookup16($to, $order, 0, 0, $in);
+        \Runtime\Unsafe\lookup16($to, $order, 16, 16, $in);
+        \Runtime\Unsafe\store_i64($to, 0, \__mc_b64_split(\Runtime\Unsafe\load_i64($to, 0)));
+        \Runtime\Unsafe\store_i64($to, 8, \__mc_b64_split(\Runtime\Unsafe\load_i64($to, 8)));
+        \Runtime\Unsafe\store_i64($to, 16, \__mc_b64_split(\Runtime\Unsafe\load_i64($to, 16)));
+        \Runtime\Unsafe\store_i64($to, 24, \__mc_b64_split(\Runtime\Unsafe\load_i64($to, 24)));
+        \Runtime\Unsafe\lookup16($to, $to, 0, 0, $t);
+        \Runtime\Unsafe\lookup16($to, $to, 16, 16, $t);
+        $i = $i + 24;
+        $w = $w + 32;
+    }
     while ($i + 2 < $n) {
         $v = (\Runtime\Unsafe\load_u8($p, $i) << 16) | (\Runtime\Unsafe\load_u8($p, $i + 1) << 8) | \Runtime\Unsafe\load_u8($p, $i + 2);
         \Runtime\Unsafe\store_u8($o, $w, \Runtime\Unsafe\load_u8($t, $v >> 18));
@@ -92,6 +123,33 @@ function base64_decode(string $data, bool $strict = false): string|false
     return \__mc_b64_dec($data);
 }
 
+/**
+ * The first `$n` bytes of `$data` through `$table` ({@see __mc_b64_table}) and {@see __mc_b64_join}, 16 at a time (a
+ * scratch buffer: whole blocks, then 16 bytes of check); '' when a byte is no alphabet char, or for under 64 bytes.
+ */
+function __mc_b64_groups(string $data, int $n, string $table): string
+{
+    if ($n < 64) { return ''; }
+    $t = \Runtime\Unsafe\addr($table);
+    $p = \Runtime\Unsafe\addr($data);
+    $out = \Runtime\Unsafe\str_alloc($n + 16);
+    $o = \Runtime\Unsafe\addr($out);
+    $all = 0;
+    for ($i = 0; $i + 16 <= $n; $i = $i + 16) {
+        $to = \Runtime\Unsafe\offset($o, $i);
+        \Runtime\Unsafe\map16($to, $p, 0, $i, $t);
+        $a = \Runtime\Unsafe\load_i64($to, 0) - 0x3030303030303030;
+        $b = \Runtime\Unsafe\load_i64($to, 8) - 0x3030303030303030;
+        \Runtime\Unsafe\store_i64($to, 0, \__mc_b64_join($a));
+        \Runtime\Unsafe\store_i64($to, 8, \__mc_b64_join($b));
+        $all = $all | $a | $b;
+    }
+    \Runtime\Unsafe\map16($o, $p, $n, $n - 16, $t);
+    $all = $all | (\Runtime\Unsafe\load_i64($o, $n) - 0x3030303030303030) | (\Runtime\Unsafe\load_i64($o, $n + 8) - 0x3030303030303030);
+    // bit 6: any table byte past the 64 sextets
+    return ($all & 0x4040404040404040) === 0 ? $out : '';
+}
+
 /** Native codegen builtin on LLVM; the native backend runs this body (loose decode: every other byte is skipped). */
 function __mc_b64_dec(string $data): string
 {
@@ -99,9 +157,14 @@ function __mc_b64_dec(string $data): string
     $t = \Runtime\Unsafe\addr($table);
     $p = \Runtime\Unsafe\addr($data);
     $n = \strlen($data);
-    $cnt = 0;
-    for ($i = 0; $i < $n; $i = $i + 1) {
-        if (\Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $i)) < 112) { $cnt = $cnt + 1; }
+    while ($n > 0 && \Runtime\Unsafe\load_u8($p, $n - 1) === 61) { $n = $n - 1; }
+    $groups = \__mc_b64_groups($data, $n, $table);
+    $clean = $groups !== '';
+    $cnt = $clean ? $n : 0;
+    if (!$clean) {
+        for ($i = 0; $i < $n; $i = $i + 1) {
+            if (\Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $i)) < 112) { $cnt = $cnt + 1; }
+        }
     }
     $out = \Runtime\Unsafe\str_alloc(($cnt * 3) >> 2);
     $o = \Runtime\Unsafe\addr($out);
@@ -109,6 +172,17 @@ function __mc_b64_dec(string $data): string
     $bits = 0;
     $w = 0;
     $i = 0;
+    if ($clean) {
+        // 16 chars → 12 bytes, each group's three in order, and 4 bytes the next step writes again
+        $m = \Runtime\Unsafe\addr($groups);
+        $positions = "\x02\x01\x00\x06\x05\x04\x0A\x09\x08\x0E\x0D\x0C\x12\x11\x10\x16";
+        $order = \Runtime\Unsafe\addr($positions);
+        while ($i + 64 <= $n) {
+            \Runtime\Unsafe\lookup16($o, $order, $w, 0, \Runtime\Unsafe\offset($m, $i));
+            $i = $i + 16;
+            $w = $w + 12;
+        }
+    }
     while ($i < $n) {
         // on a quantum boundary, four alphabet chars at once
         while ($bits === 0 && $i + 3 < $n) {

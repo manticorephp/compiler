@@ -68,7 +68,7 @@ function store_i64(Ptr $p, int $off, int $v): void
     \poke_i64($p, $off, $v);
 }
 
-/** The index 0..15 of the first byte `$byte` (its low 8 bits) in the 16 bytes at `$p + $off`, 16 when none. (Native: one vector op, as the next two.) */
+/** The index 0..15 of the first byte `$byte` (its low 8 bits) in the 16 bytes at `$p + $off`, 16 when none. (Native: one LIR op, as every `…16` below.) */
 function find16(Ptr $p, int $off, int $byte): int
 {
     if (\__unsafe_checked()) {
@@ -109,6 +109,48 @@ function replace16(Ptr $dst, Ptr $src, int $off, int $from, int $to): void
     for ($i = 0; $i < 16; $i = $i + 1) {
         $b = \peek_u8($src, $off + $i);
         \poke_i8($dst, $off + $i, $b === $c ? $to : $b);
+    }
+}
+
+/** The 16 bytes at `$dst + $dstOff` := those at `$src + $srcOff` in reverse order; the two ranges do not overlap. */
+function reverse16(Ptr $dst, Ptr $src, int $dstOff, int $srcOff): void
+{
+    if (\__unsafe_checked()) {
+        check(3, \ptr_to_int($dst), $dstOff, 16);
+        check(2, \ptr_to_int($src), $srcOff, 16);
+    }
+    for ($i = 0; $i < 16; $i = $i + 1) {
+        \poke_i8($dst, $dstOff + 15 - $i, \peek_u8($src, $srcOff + $i));
+    }
+}
+
+/**
+ * Each of the 16 bytes at `$src + $srcOff` (0..63; any other gives an unspecified byte) as its entry in the 64-byte
+ * `$table64`, to `$dst + $dstOff`; the two ranges are one or do not overlap.
+ */
+function lookup16(Ptr $dst, Ptr $src, int $dstOff, int $srcOff, Ptr $table64): void
+{
+    if (\__unsafe_checked()) {
+        check(3, \ptr_to_int($dst), $dstOff, 16);
+        check(2, \ptr_to_int($src), $srcOff, 16);
+        check(2, \ptr_to_int($table64), 0, 64);
+    }
+    for ($i = 0; $i < 16; $i = $i + 1) {
+        \poke_i8($dst, $dstOff + $i, \peek_u8($table64, \peek_u8($src, $srcOff + $i) & 63));
+    }
+}
+
+/** {@see lookup16} for any source byte, through a 128-byte table: a byte past 127 gives 255. */
+function map16(Ptr $dst, Ptr $src, int $dstOff, int $srcOff, Ptr $table128): void
+{
+    if (\__unsafe_checked()) {
+        check(3, \ptr_to_int($dst), $dstOff, 16);
+        check(2, \ptr_to_int($src), $srcOff, 16);
+        check(2, \ptr_to_int($table128), 0, 128);
+    }
+    for ($i = 0; $i < 16; $i = $i + 1) {
+        $b = \peek_u8($src, $srcOff + $i);
+        \poke_i8($dst, $dstOff + $i, $b < 128 ? \peek_u8($table128, $b) : 255);
     }
 }
 
