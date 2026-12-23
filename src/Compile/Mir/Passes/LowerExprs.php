@@ -274,6 +274,7 @@ trait LowerExprs
                 return $chain;
             }
             if ($fn === 'unset') {
+                foreach ($expr->args as $a) { $this->checkConstWrite($a); }
                 // `unset($GLOBALS['x'])` nulls the module cell — Unset_ itself has
                 // no idea what a cell is and silently no-ops on one.
                 $ts = [];
@@ -302,6 +303,11 @@ trait LowerExprs
                 // offsetGet() only when that says yes. Only over a side-effect-free
                 // subscript, which is read twice here.
                 $arg = $expr->args[0];
+                // `empty($o->p)` is `!($o->p ?? false)`: `__isset` before `__get`, the receiver once.
+                if ($arg instanceof \Parser\Ast\PropertyAccess && !$arg->nullsafe) {
+                    return new Not_($this->lowerNullCoalesce(new \Parser\Ast\NullCoalesce($arg,
+                        new \Parser\Ast\BoolLiteral(false, $arg->span), $arg->span)));
+                }
                 // `empty($a[$k]->p)` over a missing element is true, not an Error: a property behind a chain probes the same way.
                 if (($arg->kind === 'ArrayAccess' || ($arg instanceof \Parser\Ast\PropertyAccess && $arg->object->kind !== 'Variable'))
                     && $this->astIsPlainRead($arg)) {

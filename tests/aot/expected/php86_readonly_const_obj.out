@@ -1,0 +1,14 @@
+Cannot modify readonly property R::$a
+object(R)#1 (2) {
+  ["a"]=>
+  int(5)
+  ["b"]=>
+  array(1) {
+    [0]=>
+    int(1)
+  }
+}
+4 {"k":1,"z":3}
+bool(true)
+bool(false)
+{"z":3}

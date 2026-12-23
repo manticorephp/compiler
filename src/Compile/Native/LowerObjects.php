@@ -5023,7 +5023,24 @@ trait LowerObjects
             $mark = \count($this->tmpV);
             $o = $this->expr($t->object);
             $this->holdIfFresh($t->object, $o);
+            // a null receiver is not set, and `__isset` is not asked on it
+            $join = null;
+            $d = -1;
+            if (self::mayBeNull($t->object)) {
+                $d = $this->f->newVreg();
+                $this->emit(new LirOp('const', $d, [], 0));
+                $ask = $this->f->newBlock();
+                $join = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$o], 0, true, '', 'ne', $ask->id, $join->id));
+                $this->start($ask);
+            }
             $r = $this->callMethod($fn, $o, [new \Compile\Mir\StringConst($t->property, Type::string_())], $this->stmtLive);
+            if ($join !== null) {
+                $this->emit(new LirOp('mov', $d, [$r]));
+                $this->br($join);
+                $this->start($join);
+                $r = $d;
+            }
             $this->truncTmp($mark);
             if ($this->freshObj($t->object)) {
                 $this->objRelease($o);
