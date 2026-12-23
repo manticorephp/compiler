@@ -373,6 +373,15 @@ trait LowerPartial
         return (\str_starts_with($type, '?') ? '?' : '') . $class;
     }
 
+    private function partialBuiltinDecl(string $signature): \Parser\Ast\FunctionDecl
+    {
+        $program = \Parser\Parser::parseSource("<?php\nfunction __partial(" . $signature . " {}\n");
+        foreach ($program->statements as $stmt) {
+            if ($stmt->kind === 'Function') { return $stmt->decl; }
+        }
+        throw new \RuntimeException('bad builtin signature: ' . $signature);
+    }
+
     /** `f(?, 1)` on a function by name. */
     private function lowerPartialFunction(\Parser\Ast\CallExpr $expr): Node
     {
@@ -381,7 +390,14 @@ trait LowerPartial
         if ($decl === null) {
             $decl = $this->fnDecls[$this->resolveCallName($name, $expr->qualified)] ?? null;
         }
-        if ($decl === null) { return $this->lowerPartial($expr, null, null, $name); }
+        if ($decl === null) {
+            $bare = \strtolower(\ltrim($name, '\\'));
+            if (!$expr->qualified && \str_contains($bare, '\\')) { $bare = \substr($bare, (int)\strrpos($bare, '\\') + 1); }
+            $sig = PartialBuiltins::SIGNATURES[$bare] ?? '';
+            if ($sig === '') { return $this->lowerPartial($expr, null, null, $name); }
+            $decl = $this->partialBuiltinDecl($sig);
+            return $this->lowerPartial($expr, $decl->params, $decl->returnType, $bare);
+        }
         return $this->lowerPartial($expr, $decl->params, $decl->returnType, $decl->name);
     }
 }
