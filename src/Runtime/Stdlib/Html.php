@@ -650,11 +650,12 @@ function htmlspecialchars_decode(string $string, int $flags = 3): string
 
 /**
  * Encode every character that has an HTML 4.01 named entity. Input is assumed
- * UTF-8 (php's default since 5.4); a byte that starts no known sequence passes
- * through unchanged, which is also php's ENT_SUBSTITUTE-free behaviour for
- * ASCII text.
+ * UTF-8 (php's default since 5.4), validated as htmlspecialchars validates it:
+ * an invalid sequence is dropped (ENT_IGNORE), becomes U+FFFD (ENT_SUBSTITUTE)
+ * or empties the whole result. Under any other encoding the high bytes pass
+ * through and only the ASCII specials are escaped.
  */
-function htmlentities(string $string, int $flags = 3, string $encoding = "UTF-8", bool $double_encode = true): string
+function htmlentities(string $string, int $flags = 11, string $encoding = "UTF-8", bool $double_encode = true): string
 {
     $tab = __McHtmlTables::$enc;
     if ($tab === []) {
@@ -669,6 +670,8 @@ function htmlentities(string $string, int $flags = 3, string $encoding = "UTF-8"
     $t = \Runtime\Unsafe\addr($special);
     $p = \Runtime\Unsafe\addr($string);
     $n = \strlen($string);
+    $utf8 = $encoding === 'UTF-8' || $encoding === '' || \strcasecmp($encoding, 'UTF-8') === 0
+        || \strcasecmp($encoding, 'UTF8') === 0;
     $out = "";
     $from = 0;   // first byte not yet appended
     $i = 0;
@@ -678,26 +681,31 @@ function htmlentities(string $string, int $flags = 3, string $encoding = "UTF-8"
             $i = $i + 1;
             continue;
         }
-        // UTF-8 lead byte → take the whole sequence as the lookup key.
         $len = 1;
-        if ($b >= 240) { $len = 4; }
-        elseif ($b >= 224) { $len = 3; }
-        elseif ($b >= 192) { $len = 2; }
-        if ($i + $len > $n) { $len = 1; }
-        if (!$double_encode && $b === 38) {
-            // Leave an existing entity alone: skip through to its `;`.
-            $semi = \strpos($string, ";", $i);
-            if ($semi !== false && $semi - $i <= 10) {
-                $i = $semi + 1;
+        $rep = "";
+        if ($b >= 128) {
+            if (!$utf8) {
+                $i = $i + 1;
                 continue;
             }
-        }
-        $rep = "";
-        if ($b < 128) {
-            $rep = __mc_hs_entity(\chr($b), $flags);
-        } else {
+            $len = \__mc_utf8_seq_len($string, $i, $n, $b);
+            if ($len < 0) {
+                // Invalid sequence: -$len bytes are consumed, php's own advance.
+                if (($flags & 12) === 0) { return ""; }
+                if ($i > $from) { $out .= \substr($string, $from, $i - $from); }
+                if (($flags & 12) === 8) { $out .= "\xEF\xBF\xBD"; }
+                $i = $i - $len;
+                $from = $i;
+                continue;
+            }
             $ch = \substr($string, $i, $len);
             if (isset($tab[$ch])) { $rep = "&" . $tab[$ch] . ";"; }
+        } else {
+            if ($b === 38 && !$double_encode && \__mc_hs_entity_end($string, $i, $n, $flags & 48) > 0) {
+                $i = $i + 1;
+                continue;
+            }
+            $rep = \__mc_hs_entity(\chr($b), $flags);
         }
         if ($rep !== "") {
             if ($i > $from) { $out .= \substr($string, $from, $i - $from); }

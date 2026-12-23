@@ -739,8 +739,8 @@ function __mc_utf8_lead(int $b): bool
 
 /**
  * Position after the `;` when the `&` at $i opens an entity the doc type
- * accepts (a numeric reference to a code point ≤ U+10FFFF — non-zero outside
- * HTML401 — or a named one from the HTML 4.01 table, plus `apos` outside
+ * accepts (a numeric reference to a code point ≤ U+10FFFF, or a named one
+ * from the HTML 4.01 table, plus `apos` outside
  * HTML401), else 0. The `$double_encode=false` test.
  */
 function __mc_hs_entity_end(string $s, int $i, int $n, int $doc): int
@@ -764,7 +764,7 @@ function __mc_hs_entity_end(string $s, int $i, int $n, int $doc): int
             $j = $j + 1;
         }
         if ($digits === 0 || $j >= $n || \ord($s[$j]) !== 59) { return 0; }
-        if ($cp > 0x10FFFF || ($doc !== 0 && $cp === 0)) { return 0; }
+        if ($cp > 0x10FFFF) { return 0; }
         return $j + 1;
     }
     $k = $j;
