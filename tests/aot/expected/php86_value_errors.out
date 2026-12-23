@@ -32,7 +32,7 @@ number_format+ ! ValueError: number_format(): Argument #2 ($decimals) must be be
 number_format-big ! ValueError: number_format(): Argument #2 ($decimals) must be between -2147483648 and 2147483647
 linkinfo ! ValueError: linkinfo(): Argument #1 ($path) must not be empty
 setlocale_nul ! ValueError: setlocale(): Argument #2 ($locales) must not contain any null bytes
-setlocale_arr = 'C'
+setlocale_arr = true
 [c][a][a][b][c]array_intersect = 2
 ini_get_all = array (
   0 => 'global_value',

@@ -1,0 +1,9 @@
+while: 6
+if: true 0
+array(2) {
+  [0]=>
+  int(7)
+  [1]=>
+  int(0)
+}
+5 0 5 0
