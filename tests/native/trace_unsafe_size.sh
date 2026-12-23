@@ -6,7 +6,7 @@
 set -u
 root=$(cd "$(dirname "$0")/../.." && pwd)
 mc=${MC:-$root/bin/manticore}
-limit=${TRACE_UNSAFE_LIMIT:-24}
+limit=${TRACE_UNSAFE_LIMIT:-6}
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 {
   echo '<?php function g(string $s, int $n): int { $p = \Runtime\Unsafe\addr($s); $t = 0; for ($i = 0; $i < $n; $i += 8) {'

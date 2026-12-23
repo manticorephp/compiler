@@ -4,7 +4,7 @@ namespace Compile\Native;
 
 /**
  * Removes side-effect-free ops whose result nothing reads, to a fixpoint (reverse sweep per round).
- * Loads, stores, calls (refcount, arena, output) and trapping div / mod / fdiv / shl / sar always stay: those four
+ * Loads (but the shadow stack's depth word, marked `bt`), stores, calls (refcount, arena, output) and trapping div / mod / fdiv / shl / sar always stay: those four
  * trap only with `imm` 0 (divisor or amount not proven safe), so with `imm` 1 (and, for shifts, 2) they go like arithmetic.
  */
 final class Dce
@@ -36,7 +36,7 @@ final class Dce
                 for ($i = \count($b->ops) - 1; $i >= 0; $i--) {
                     $op = $b->ops[$i];
                     $dead = $op->dst >= 0 && $uses[$op->dst] === 0
-                        && (isset(self::PURE[$op->op])
+                        && (isset(self::PURE[$op->op]) || ($op->op === 'ld' && $op->sym === 'bt')
                             || (($op->op === 'div' || $op->op === 'mod' || $op->op === 'fdiv') && $op->imm === 1)
                             || (($op->op === 'shl' || $op->op === 'sar') && $op->imm !== 0));
                     if ($dead) {
