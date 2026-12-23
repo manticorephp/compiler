@@ -62,6 +62,8 @@ final class __McPcreCache
 {
     /** @var array<string, int> pattern => compiled code */
     public static array $code = [];
+    /** @var array<int, int> code => 1 when it runs in UTF mode ({@see __preg_next}) */
+    public static array $utf = [];
     /** @var array<int, int> code => its idle match block ({@see __preg_md}) */
     public static array $idle = [];
     /** @var array<int, int> code => 1 when the pattern has named groups, else 0 ({@see __preg_name_map}) */
@@ -115,11 +117,15 @@ function __preg_compile(string $pattern): int
     $errcode = \Runtime\Libc\calloc(8, 1);
     $erroff = \Runtime\Libc\calloc(8, 1);
     $code = \Runtime\Pcre\compile($body, \strlen($body), $opt, $errcode, $erroff, 0);
-    \Runtime\Libc\free($errcode);
     \Runtime\Libc\free($erroff);
     if ($code === 0) {
+        \Runtime\Libc\free($errcode);
         return 0;
     }
+    // PCRE2_INFO_ALLOPTIONS: UTF mode comes from /u or from a (*UTF) verb.
+    \Runtime\Pcre\patternInfo($code, 0, $errcode);
+    __McPcreCache::$utf[$code] = (\peek_u32($errcode, 0) & 0x00080000) !== 0 ? 1 : 0;
+    \Runtime\Libc\free($errcode);
     // JIT like php's pcre.jit=1; a failure just leaves the interpreter.
     \Runtime\Pcre\jitCompile($code, 1);
     if (__McPcreCache::$mctx === 0) {
@@ -375,50 +381,39 @@ function preg_quote(string $str, string $delimiter = ""): string
 // ── shared low-level match + error state ───────────────────────────────────
 
 /**
- * One match of compiled $code against $subject at $offset. Returns [] on
- * no-match, else a flat int vector `[rc, s0, e0, s1, e1, ...]` — pair `i` is
- * group `i`'s byte start/end (PCRE2_UNSET → -1 for an unmatched group).
- * @return int[]
+ * One match of a loop over one unchanged subject: the group count (> 0) with the
+ * groups left in the match block's ovector, 0 on no match or an error (recorded
+ * for preg_last_error).
+ *
+ * `$opt` is 0 for the first call, which makes PCRE2 check the UTF and the
+ * caller's offset. After a match the next call starts at its end with
+ * PCRE2_NO_UTF_CHECK (0x40000000) — without it every call re-checks the rest of
+ * the subject and the loop is quadratic — and after an EMPTY one also with
+ * PCRE2_NOTEMPTY_ATSTART | PCRE2_ANCHORED (0x80000008): php looks for a
+ * non-empty match at the same place and only then steps one character.
  */
-function __preg_match_at(int $code, int $md, string $subject, int $len, int $offset): array
+function __preg_next(int $code, int $md, string $subject, int $len, int $pos, int $opt): int
 {
-    $rc = \Runtime\Pcre\exec($code, $subject, $len, $offset, 0, $md, __McPcreCache::$mctx);
+    // NO_UTF_CHECK inside a character is undefined behaviour (\C can end there).
+    if ($pos < $len && (\ord($subject[$pos]) & 0xC0) === 0x80) { $opt = $opt & ~0x40000000; }
+    $rc = \Runtime\Pcre\exec($code, $subject, $len, $pos, $opt, $md, __McPcreCache::$mctx);
     $rc = $rc & 0xFFFFFFFF;                       // C int in an i64 slot
     if ($rc >= 0x80000000) { $rc = $rc - 0x100000000; }
-    if ($rc <= 0) {
-        \__preg_error(\__preg_errcode($rc));          // <-1 = real error; -1 = nomatch
-        return [];
+    if ($rc === -1 && ($opt & 0x00000008) !== 0 && $pos < $len) {
+        $pos = $pos + 1;
+        if (__McPcreCache::$utf[$code] === 1) {
+            while ($pos < $len && (\ord($subject[$pos]) & 0xC0) === 0x80) { $pos = $pos + 1; }
+        }
+        $rc = \Runtime\Pcre\exec($code, $subject, $len, $pos, 0x40000000, $md, __McPcreCache::$mctx);
+        $rc = $rc & 0xFFFFFFFF;
+        if ($rc >= 0x80000000) { $rc = $rc - 0x100000000; }
     }
-    \__preg_error(0);
-    $ov = \Runtime\Pcre\ovectorPtr($md);
-    $out = [$rc];
-    $pairs = $rc * 2;
-    for ($i = 0; $i < $pairs; $i = $i + 1) { $out[] = \peek_i64($ov, $i * 8); }
-    return $out;
-}
-
-/**
- * One match attempt: the group count (> 0) on a match with the groups left in
- * the match block's ovector, 0 on no match or an error (recorded for
- * preg_last_error). Callers read the ovector themselves — no per-match vector.
- */
-function __preg_exec(int $code, int $md, string $subject, int $len, int $offset): int
-{
-    $rc = \Runtime\Pcre\exec($code, $subject, $len, $offset, 0, $md, __McPcreCache::$mctx);
-    $rc = $rc & 0xFFFFFFFF;
-    if ($rc >= 0x80000000) { $rc = $rc - 0x100000000; }
     if ($rc <= 0) {
-        __McPcreCache::$err = \__preg_errcode($rc);
+        __McPcreCache::$err = \__preg_errcode($rc);   // <-1 = real error; -1 = nomatch
         return 0;
     }
     __McPcreCache::$err = 0;
     return $rc;
-}
-
-/** Step past a match end, forcing progress on an empty match (avoid a loop). */
-function __preg_advance(int $matchStart, int $matchEnd): int
-{
-    return $matchEnd > $matchStart ? $matchEnd : $matchEnd + 1;
 }
 
 /** php's preg_last_error() code for a pcre2_match return `$rc` (<= 0). */
@@ -478,18 +473,14 @@ function preg_match_all(string $pattern, string $subject, #[RefOut] array &$matc
     if (!$offsetCapture && \__preg_name_map($code) === []) {
         $asNull = ($flags & 512) !== 0;               // PREG_UNMATCHED_AS_NULL
         $ov = \Runtime\Pcre\ovectorPtr($md);
-        $err = 0;
+        __McPcreCache::$err = 0;
         $count = 0;
+        $opt = 0;
         /** @var mixed[] $flat */
         $flat = [];
         while ($offset <= $len) {
-            $rc = \Runtime\Pcre\exec($code, $subject, $len, $offset, 0, $md, __McPcreCache::$mctx);
-            $rc = $rc & 0xFFFFFFFF;
-            if ($rc >= 0x80000000) { $rc = $rc - 0x100000000; }
-            if ($rc <= 0) {
-                $err = \__preg_errcode($rc);
-                break;
-            }
+            $rc = \__preg_next($code, $md, $subject, $len, $offset, $opt);
+            if ($rc === 0) { break; }
             $count = $count + 1;
             // pattern order pads every declared group; set order stops at the last participant
             $upto = ($setOrder && !$asNull) ? $rc : $declared;
@@ -505,11 +496,11 @@ function preg_match_all(string $pattern, string $subject, #[RefOut] array &$matc
                 if ($setOrder) { $row[] = $val; } else { $flat[] = $val; }
             }
             if ($setOrder) { $matches[] = $row; }
-            $ms = \peek_i64($ov, 0);
-            $offset = \__preg_advance($ms, \peek_i64($ov, 8));
+            $offset = \peek_i64($ov, 8);
+            $opt = \peek_i64($ov, 0) === $offset ? 0xC0000008 : 0x40000000;
         }
         \__preg_md($code, $md);
-        \__preg_error($err);
+        $err = __McPcreCache::$err;
         if (!$setOrder) {
             if ($declared === 1) {
                 $matches[0] = $flat;
@@ -531,21 +522,23 @@ function preg_match_all(string $pattern, string $subject, #[RefOut] array &$matc
     /** @var array<int, mixed[]> $rows */
     $rows = [];
     $ngroups = 0;
+    $ov = \Runtime\Pcre\ovectorPtr($md);
+    $opt = 0;
     while ($offset <= $len) {
-        $m = \__preg_match_at($code, $md, $subject, $len, $offset);
-        if ($m === []) { break; }
-        $rc = $m[0];
+        $rc = \__preg_next($code, $md, $subject, $len, $offset, $opt);
+        if ($rc === 0) { break; }
         if ($rc > $ngroups) { $ngroups = $rc; }
         /** @var mixed[] $row */
         $row = [];
         for ($i = 0; $i < $rc; $i = $i + 1) {
-            $s = $m[1 + $i * 2];
-            $e = $m[2 + $i * 2];
+            $s = \peek_i64($ov, $i * 16);
+            $e = \peek_i64($ov, $i * 16 + 8);
             $str = $s < 0 ? "" : \substr($subject, $s, $e - $s);
             $row[] = $offsetCapture ? \__mir_to_cell(\__preg_pair($str, $s)) : \__mir_to_cell($str);
         }
         $rows[] = $row;
-        $offset = \__preg_advance($m[1], $m[2]);
+        $offset = \peek_i64($ov, 8);
+        $opt = \peek_i64($ov, 0) === $offset ? 0xC0000008 : 0x40000000;
     }
     \__preg_md($code, $md);
 
@@ -779,13 +772,14 @@ function preg_replace__str(string $pattern, string $replacement, string $subject
     $len = \strlen($subject);
     $md = \__preg_md($code, 0);
     $out = "";
-    $pos = 0;
+    $pos = 0;       // end of the last match: text from here is not copied yet
+    $opt = 0;
     // No `$N` / `\N` in the replacement: it is inserted as written.
     $literal = \strcspn($replacement, '$\\') === \strlen($replacement);
     $ov = \Runtime\Pcre\ovectorPtr($md);
     while ($pos <= $len) {
         if ($limit >= 0 && $count >= $limit) { break; }
-        $rc = \__preg_exec($code, $md, $subject, $len, $pos);
+        $rc = \__preg_next($code, $md, $subject, $len, $pos, $opt);
         if ($rc === 0) {
             if (__McPcreCache::$err !== 0) { \__preg_md($code, $md); return null; }
             break;
@@ -795,9 +789,8 @@ function preg_replace__str(string $pattern, string $replacement, string $subject
         $out .= \substr($subject, $pos, $ms - $pos);         // text before the match
         $out .= $literal ? $replacement : \__preg_expand($replacement, $subject, $ov, $rc);  // the replacement
         $count = $count + 1;
-        $next = \__preg_advance($ms, $me);
-        if ($me === $ms) { $out .= \substr($subject, $ms, 1); }  // empty match: keep the char
-        $pos = $next;
+        $pos = $me;
+        $opt = $ms === $me ? 0xC0000008 : 0x40000000;
     }
     \__preg_md($code, $md);
     if ($count === 0) { return $subject; }
@@ -859,11 +852,12 @@ function preg_replace_callback__str(string $pattern, callable $callback, string 
     $names = \__preg_name_map($code);
     $out = "";
     $pos = 0;
+    $opt = 0;
     $ov = \Runtime\Pcre\ovectorPtr($md);
     $hasNames = $names !== [];
     while ($pos <= $len) {
         if ($limit >= 0 && $count >= $limit) { break; }
-        $rc = \__preg_exec($code, $md, $subject, $len, $pos);
+        $rc = \__preg_next($code, $md, $subject, $len, $pos, $opt);
         if ($rc === 0) {
             if (__McPcreCache::$err !== 0) { \__preg_md($code, $md); return null; }
             break;
@@ -889,9 +883,8 @@ function preg_replace_callback__str(string $pattern, callable $callback, string 
         $out .= \substr($subject, $pos, $ms - $pos);
         $out .= $callback($arg);
         $count = $count + 1;
-        $next = \__preg_advance($ms, $me);
-        if ($me === $ms) { $out .= \substr($subject, $ms, 1); }
-        $pos = $next;
+        $pos = $me;
+        $opt = $ms === $me ? 0xC0000008 : 0x40000000;
     }
     \__preg_md($code, $md);
     if ($pos < $len) { $out .= \substr($subject, $pos, $len - $pos); }
@@ -932,21 +925,19 @@ function preg_split(string $pattern, string $subject, int $limit = -1, int $flag
     $ov = \Runtime\Pcre\ovectorPtr($md);
     $last = 0;
     $pos = 0;
+    $opt = 0;
     $pieces = 0;
     while ($pos <= $len) {
         if ($limit > 0 && $pieces >= $limit - 1) { break; }
-        $rc = \__preg_exec($code, $md, $subject, $len, $pos);
+        $rc = \__preg_next($code, $md, $subject, $len, $pos, $opt);
         if ($rc === 0) {
             if (__McPcreCache::$err !== 0) { \__preg_md($code, $md); return false; }
             break;
         }
         $ms = \peek_i64($ov, 0);
         $me = \peek_i64($ov, 8);
-        if ($me === $ms && $ms === $last) {
-            // empty match at the cursor — advance without splitting
-            $pos = $ms + 1;
-            continue;
-        }
+        $pos = $me;
+        $opt = $ms === $me ? 0xC0000008 : 0x40000000;
         $piece = \substr($subject, $last, $ms - $last);
         if (!$noEmpty || $piece !== "") { $out[] = $offCap ? [$piece, $last] : $piece; $pieces = $pieces + 1; }
         if ($delimCap) {
@@ -957,7 +948,6 @@ function preg_split(string $pattern, string $subject, int $limit = -1, int $flag
             }
         }
         $last = $me;
-        $pos = \__preg_advance($ms, $me);
     }
     \__preg_md($code, $md);
     $tail = \substr($subject, $last, $len - $last);
