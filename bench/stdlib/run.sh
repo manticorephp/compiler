@@ -18,16 +18,16 @@ names=$(php "$root/bench/stdlib/gen.php" --list "$k") || exit
 "$mc" compile --backend=native --no-analyze --quiet bench.php -o bench >&2 || { echo "compile failed" >&2; exit 1; }
 : > "$o"
 val() { awk -F'\t' -v n="$1" '$1 == n { print $2 }'; }
+# php and the native binary both run under the watchdog: its polling costs the same on each side
+printf '#!/bin/sh\nexec php -d xdebug.mode=off -d memory_limit=1G -d display_errors=stderr -d error_reporting=24575 bench.php\n' > php.sh
+chmod +x php.sh
+run() { BENCH_CASE=$2 php "$root/tools/native_watchdog.php" "$1" out err && val "$2" < out; }
 for n in $names; do
-  p=$(BENCH_CASE=$n php -d xdebug.mode=off -d memory_limit=1G -d display_errors=stderr -d error_reporting=24575 bench.php | val "$n")
-  if BENCH_CASE=$n php "$root/tools/native_watchdog.php" ./bench out err; then
-    nat=$(val "$n" < out)
-  else
-    nat=
-  fi
+  p=$(run ./php.sh "$n")
+  nat=$(run ./bench "$n")
   if [[ -z $nat ]]; then
     printf '%s\tCRASH\n' "$n"
   else
-    awk -v n="$n" -v p="${p:-0}" -v v="$nat" 'BEGIN { printf "%s\t%s\t%s\t%s\n", n, p, v, (p > 0 ? sprintf("%.2f", v / p) : "-") }'
+    awk -v n="$n" -v p="$p" -v v="$nat" 'BEGIN { printf "%s\t%s\t%s\t%s\n", n, (p == "" ? "-" : p), v, (p > 0 ? sprintf("%.2f", v / p) : "PHPFAIL") }'
   fi | tee -a "$o"
 done

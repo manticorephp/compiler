@@ -50,7 +50,7 @@ $plain = [
 // name => [expr, setup] over the subject $x (and $y, $n from setup); run as name@s and name@l
 $sized = [
     'strrev' => ['strrev($x)'],
-    'addslashes' => ['addslashes($x)'],
+    'addslashes' => ['addslashes($y)', '$y = str_replace("o", chr(39) . chr(34) . chr(92), $x);'],
     'stripslashes' => ['stripslashes($y)', '$y = addslashes(str_replace(" ", "\' ", $x));'],
     'addcslashes' => ['addcslashes($x, "a..z")'],
     'quotemeta' => ['quotemeta($x)'],
@@ -69,7 +69,7 @@ $sized = [
     'strtr_3' => ['strtr($x, "abc", "xyz")'],
     'strtr_arr' => ['strtr($x, ["quick" => "slow", "dog" => "cat"])'],
     'convert_uuencode' => ['convert_uuencode($x)'],
-    'rtrim' => ['rtrim($y, "g. ")', '$y = $x . "  ...  ";'],
+    'rtrim' => ['rtrim($y, "g. ")', '$y = $x . str_repeat(" .", intdiv(strlen($x), 4));'],
     'ucwords' => ['ucwords($x)'],
     'str_repeat' => ['str_repeat($x, 4)'],
     'str_pad' => ['str_pad($x, $n, "-")', '$n = strlen($x) + 40;'],
@@ -91,7 +91,7 @@ $sized = [
     'mb_strwidth' => ['mb_strwidth($x)'],
     'mb_substr' => ['mb_substr($x, 10, 20)'],
     'mb_strpos' => ['mb_strpos($x, "кінець")'],
-    'mb_substr_count' => ['mb_substr_count($x, "і")'],
+    'mb_substr_count' => ['mb_substr_count($x, "а")'],
     'mb_str_pad' => ['mb_str_pad($x, $n, "·")', '$n = mb_strlen($x) + 40;'],
     'mb_stripos' => ['mb_stripos($x, "КІНЕЦЬ")'],
 ];
@@ -129,8 +129,8 @@ function __fga(){ return func_get_args(); }
 
 P;
 
-// timing loop: at least 15 ms, $k grows by 20 per round
-$loop = fn(string $e, string $label): string => " \$k=0; \$i=0; \$t=hrtime(true);\n do { for(\$j=0;\$j<20;\$j++){ \$i=(\$i+1)&1023; \$r=$e; if(\$r===null){\$k++;} } \$k+=20; \$el=hrtime(true)-\$t; } while(\$el<15000000);\n echo $label, \"\\t\", intdiv(\$el,\$k), \"\\n\";\n}\n";
+// timing loop: best of 5 rounds of at least 15 ms each; $acc keeps every result live
+$loop = fn(string $e, string $label): string => " \$acc=0; \$i=0; \$min=1e18;\n for(\$round=0;\$round<5;\$round++){ \$k=0; \$t=hrtime(true);\n do { for(\$j=0;\$j<20;\$j++){ \$i=(\$i+1)&1023; \$r=$e; \$acc+=\$r?1:0; } \$k+=20; \$el=hrtime(true)-\$t; } while(\$el<15000000);\n \$ns=\$el/\$k; if(\$ns<\$min){\$min=\$ns;} }\n echo $label, \"\\t\", sprintf('%.1f', \$min), \"\\t\", \$acc, \"\\n\";\n}\n";
 foreach ($plain as $n => $e) {
     $out .= "function b_$n(string \$s,string \$l,string \$u,string \$U,array \$a,array \$m,array \$w,array \$rows,string \$js,string \$sr,O \$o,string \$f): void {\n" . $loop($e, "'$n'");
 }
