@@ -1985,10 +1985,22 @@ trait LowerBuiltins
         if ($name === 'ptr_offset' && \count($a) === 2) {
             return $this->alu('add', $this->intVal($a[0]), $this->intVal($a[1]));
         }
-        // the byte scans of the unsafe surface: vector loops (StdRuntime; the PHP bodies are the LLVM path's)
-        if (($name === 'Runtime\\Unsafe\\find_byte' || $name === 'Runtime\\Unsafe\\count_byte') && \count($a) === 3) {
-            return $this->call($name === 'Runtime\\Unsafe\\find_byte' ? StdRuntime::FIND_BYTE : StdRuntime::COUNT_BYTE,
-                [$this->intVal($a[0]), $this->intVal($a[1]), $this->intVal($a[2])], 'i');
+        // the 16-byte block ops of the unsafe surface: one vector LirOp each (the PHP bodies are the LLVM path's)
+        if (($name === 'Runtime\\Unsafe\\find16' || $name === 'Runtime\\Unsafe\\count16') && \count($a) === 3) {
+            $at = $this->alu('add', $this->intVal($a[0]), $this->intVal($a[1]));
+            $c = $this->intVal($a[2]);
+            $d = $this->f->newVreg();
+            $this->emit(new LirOp($name === 'Runtime\\Unsafe\\find16' ? 'vfindb' : 'vcntb', $d, [$at, $c]));
+            return $d;
+        }
+        if ($name === 'Runtime\\Unsafe\\replace16' && \count($a) === 5) {
+            $dst = $this->intVal($a[0]);
+            $src = $this->intVal($a[1]);
+            $off = $this->intVal($a[2]);
+            $from = $this->intVal($a[3]);
+            $to = $this->intVal($a[4]);
+            $this->emit(new LirOp('vrepb', -1, [$this->alu('add', $dst, $off), $this->alu('add', $src, $off), $from, $to]));
+            return $this->kInt(0);
         }
         if ($name === '__mc_str_cmp_bytes' && \count($a) === 4 && self::kind($a[0]->type) === 's' && self::kind($a[1]->type) === 's') {
             // strcmp & co.: one helper over the two byte buffers (StdRuntime::STR_CMP; the PHP body is the bootstrap twin)
@@ -2032,10 +2044,6 @@ trait LowerBuiltins
             // sort() / rsort() of a raw-string list under SORT_STRING [| SORT_FLAG_CASE] (ArrayRuntime::SORT_STR / RSORT_STR)
             $arr = $this->separated($a[0]);
             return $this->call($a[2]->value === 0 ? ArrayRuntime::SORT_STR : ArrayRuntime::RSORT_STR, [$arr, $this->intVal($a[1])], 'i');
-        }
-        if ($name === 'Runtime\\Unsafe\\replace_byte' && \count($a) === 5) {
-            $this->call(StdRuntime::REPLACE_BYTE, [$this->intVal($a[0]), $this->intVal($a[1]), $this->intVal($a[2]), $this->intVal($a[3]), $this->intVal($a[4])], '');
-            return $this->kInt(0);
         }
         if (!\str_starts_with($name, 'peek_') && !\str_starts_with($name, 'poke_')) {
             return -1;

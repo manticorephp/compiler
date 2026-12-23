@@ -68,49 +68,116 @@ function store_i64(Ptr $p, int $off, int $v): void
     \poke_i64($p, $off, $v);
 }
 
+/** The index 0..15 of the first byte `$byte` (its low 8 bits) in the 16 bytes at `$p + $off`, 16 when none. (Native: one vector op, as the next two.) */
+function find16(Ptr $p, int $off, int $byte): int
+{
+    if (\__unsafe_checked()) {
+        check(2, \ptr_to_int($p), $off, 16);
+    }
+    $c = $byte & 255;
+    $i = 0;
+    while ($i < 16 && \peek_u8($p, $off + $i) !== $c) {
+        $i = $i + 1;
+    }
+    return $i;
+}
+
+/** How many of the 16 bytes at `$p + $off` are `$byte` (its low 8 bits). */
+function count16(Ptr $p, int $off, int $byte): int
+{
+    if (\__unsafe_checked()) {
+        check(2, \ptr_to_int($p), $off, 16);
+    }
+    $c = $byte & 255;
+    $k = 0;
+    for ($i = 0; $i < 16; $i = $i + 1) {
+        if (\peek_u8($p, $off + $i) === $c) {
+            $k = $k + 1;
+        }
+    }
+    return $k;
+}
+
+/** The 16 bytes at `$dst + $off` := those at `$src + $off` with every byte `$from` written as `$to` (low 8 bits of each); the two ranges do not overlap. */
+function replace16(Ptr $dst, Ptr $src, int $off, int $from, int $to): void
+{
+    if (\__unsafe_checked()) {
+        check(3, \ptr_to_int($dst), $off, 16);
+        check(2, \ptr_to_int($src), $off, 16);
+    }
+    $c = $from & 255;
+    for ($i = 0; $i < 16; $i = $i + 1) {
+        $b = \peek_u8($src, $off + $i);
+        \poke_i8($dst, $off + $i, $b === $c ? $to : $b);
+    }
+}
+
 /** The offset of the first byte `$byte` in `[$p, $p + $n)`, or -1. */
 function find_byte(Ptr $p, int $n, int $byte): int
 {
-    if ($n <= 0) {
-        return -1;
-    }
-    if (\__unsafe_checked()) {
+    if (\__unsafe_checked() && $n > 0) {
         check(2, \ptr_to_int($p), 0, $n);
     }
-    $r = \ptr_to_int(Libc\memchr($p, $byte, $n));
-    return $r === 0 ? -1 : $r - \ptr_to_int($p);
+    $i = 0;
+    while ($i + 16 <= $n) {
+        if ($i >= 64) {
+            // past 64 bytes without a hit the rest goes to libc (wider loops than one vector per trip)
+            $r = \ptr_to_int(Libc\memchr(offset($p, $i), $byte, $n - $i));
+            return $r === 0 ? -1 : $r - \ptr_to_int($p);
+        }
+        $k = find16($p, $i, $byte);
+        if ($k < 16) {
+            return $i + $k;
+        }
+        $i = $i + 16;
+    }
+    $c = $byte & 255;
+    while ($i < $n) {
+        if (\peek_u8($p, $i) === $c) {
+            return $i;
+        }
+        $i = $i + 1;
+    }
+    return -1;
 }
 
-/** How many bytes of `[$p, $p + $n)` are `$byte`. (Native: a vector loop, StdRuntime::COUNT_BYTE.) */
+/** How many bytes of `[$p, $p + $n)` are `$byte`. */
 function count_byte(Ptr $p, int $n, int $byte): int
 {
     $count = 0;
-    $pos = 0;
-    while (true) {
-        $h = find_byte(offset($p, $pos), $n - $pos, $byte);
-        if ($h < 0) {
-            return $count;
-        }
-        $count = $count + 1;
-        $pos = $pos + $h + 1;
+    $i = 0;
+    while ($i + 16 <= $n) {
+        $count = $count + count16($p, $i, $byte);
+        $i = $i + 16;
     }
+    $c = $byte & 255;
+    while ($i < $n) {
+        if (load_u8($p, $i) === $c) {
+            $count = $count + 1;
+        }
+        $i = $i + 1;
+    }
+    return $count;
 }
 
-/**
- * `[$dst, $dst + $n)` := `[$src, $src + $n)` with every byte `$from` written as `$to`; the two ranges do not overlap.
- * (Native: a vector loop, StdRuntime::REPLACE_BYTE.)
- */
+/** `[$dst, $dst + $n)` := `[$src, $src + $n)` with every byte `$from` written as `$to`; the two ranges do not overlap. */
 function replace_byte(Ptr $dst, Ptr $src, int $n, int $from, int $to): void
 {
-    copy($dst, $src, $n);
-    $pos = 0;
-    while (true) {
-        $h = find_byte(offset($src, $pos), $n - $pos, $from);
-        if ($h < 0) {
-            return;
-        }
-        store_u8($dst, $pos + $h, $to);
-        $pos = $pos + $h + 1;
+    $i = 0;
+    while ($i + 16 <= $n) {
+        replace16($dst, $src, $i, $from, $to);
+        $i = $i + 16;
+    }
+    if ($n >= 16) {
+        // the last 16 bytes once more, overlapping (the source is unchanged, so the bytes rewritten agree)
+        replace16($dst, $src, $n - 16, $from, $to);
+        return;
+    }
+    $c = $from & 255;
+    while ($i < $n) {
+        $b = load_u8($src, $i);
+        store_u8($dst, $i, $b === $c ? $to : $b);
+        $i = $i + 1;
     }
 }
 

@@ -104,7 +104,7 @@ final class Lower
         'floatval' => true, 'spl_object_id' => true, '__mc_obj_addr' => true, '__mc_obj_from_addr' => true, '__mc_weak_arm' => true, '__nat_bt_objs' => true, '__mc_array_id' => true, '__mc_json_walk' => true, '__mc_json_dec' => true, '__mc_json_dec_ok' => true, '__str_byte_at' => true, '__float_bits' => true,
         '__mc_fmt_int' => true, '__mc_fmt_float' => true, '__mc_fmt_str' => true, 'max' => true, 'min' => true,
         '__mc_fast_list' => true, '__mc_fast_cat' => true, '__mc_list_range_into' => true, '__mc_list_cat_into' => true,
-        'exit' => true, 'die' => true, 'cstr_to_str' => true, 'str_from_buffer' => true, '__unsafe_str_alloc' => true, '__unsafe_checked' => true, 'Runtime\\Unsafe\\find_byte' => true, 'Runtime\\Unsafe\\count_byte' => true, 'Runtime\\Unsafe\\replace_byte' => true, '__mc_array_has_refs' => true, '__mc_sort_ints_raw' => true, '__mc_sort_strs_raw' => true, '__mc_crc32b' => true, '__mc_str_cmp_bytes' => true, 'array_pop' => true, 'array_shift' => true, 'array_unshift' => true,
+        'exit' => true, 'die' => true, 'cstr_to_str' => true, 'str_from_buffer' => true, '__unsafe_str_alloc' => true, '__unsafe_checked' => true, 'Runtime\\Unsafe\\find16' => true, 'Runtime\\Unsafe\\count16' => true, 'Runtime\\Unsafe\\replace16' => true, '__mc_array_has_refs' => true, '__mc_sort_ints_raw' => true, '__mc_sort_strs_raw' => true, '__mc_crc32b' => true, '__mc_str_cmp_bytes' => true, 'array_pop' => true, 'array_shift' => true, 'array_unshift' => true,
         'array_key_first' => true, 'array_key_last' => true, 'int_to_ptr' => true, 'ptr_to_int' => true, 'ptr_offset' => true, 'fn_to_ptr' => true, 'current' => true, 'pos' => true, 'key' => true, 'next' => true, 'prev' => true, 'reset' => true, 'end' => true,
         'str_bytes' => true, 'manticore_raw_str_bytes' => true, 'manticore_box_int' => true, 'manticore_unbox_int' => true, 'manticore_tag' => true, 'peek_i64' => true, 'peek_i32' => true, 'peek_u32' => true, 'peek_i16' => true, 'peek_u16' => true,
         'peek_i8' => true, 'peek_u8' => true, 'peek_f64' => true, 'poke_i64' => true, 'poke_i32' => true, 'poke_i16' => true,
@@ -116,10 +116,10 @@ final class Lower
         '__mir_ob_push' => true, '__mir_ob_pop' => true, '__mir_ob_level' => true, '__mir_ob_len' => true, '__mir_ob_peek' => true, '__mir_ob_take' => true,
         '__mir_ob_clean' => true, '__mir_ob_inuse' => true, '__mir_ob_incb' => true, '__mir_ob_implicit' => true];
 
-    /** @var array<string, bool> the builtins above that are hand-written byte kernels: they skip the range check of their PHP bodies */
-    public const UNSAFE_KERNELS = ['Runtime\\Unsafe\\find_byte' => true, 'Runtime\\Unsafe\\count_byte' => true, 'Runtime\\Unsafe\\replace_byte' => true];
+    /** @var array<string, bool> the builtins above that are 16-byte block ops, one LIR op each: they skip the range check of their PHP bodies */
+    public const UNSAFE_KERNELS = ['Runtime\\Unsafe\\find16' => true, 'Runtime\\Unsafe\\count16' => true, 'Runtime\\Unsafe\\replace16' => true];
 
-    /** A byte kernel in a checked build (`__unsafe_checked()`): no builtin then, the call takes the PHP body. */
+    /** A block op in a checked build (`__unsafe_checked()`): no builtin then, the call takes the PHP body. */
     public static function checkedKernel(string $fn): bool
     {
         // (the environment, not Program::$check: the stdlib demand asks before Program::build)

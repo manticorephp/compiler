@@ -49,6 +49,9 @@ $plain = [
 
 // name => [expr, setup] over the subject $x (and $y, $n from setup); run as name@s and name@l
 $sized = [
+    'strpos_1' => ['strpos($x, "#")'],
+    'substr_count_1' => ['substr_count($x, "o")'],
+    'str_replace_1' => ['str_replace("o", "0", $x)'],
     'strrev' => ['strrev($x)'],
     'addslashes' => ['addslashes($y)', '$y = str_replace("o", chr(39) . chr(34) . chr(92), $x);'],
     'stripslashes' => ['stripslashes($y)', '$y = addslashes(str_replace(" ", "\' ", $x));'],
