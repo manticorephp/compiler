@@ -197,9 +197,9 @@ function __mc_dt_from_format(string $format, string $value): int
     $vn = \strlen($value);
     $fn = \strlen($format);
     $m = [];
+    $wd = -1; $trailing = false;
     for ($k = 0; $k < $fn; $k++) {
         $c = $format[$k];
-        $rest = \substr($value, $vp);
         if ($c === '\\') {
             $k = $k + 1;
             if ($k < $fn && ($vp >= $vn || $value[$vp] !== $format[$k])) { return \__mc_dt_fail(); }
@@ -207,67 +207,89 @@ function __mc_dt_from_format(string $format, string $value): int
             continue;
         }
         if ($c === 'd' || $c === 'j') {
-            if (\preg_match('/^(\d{1,2})/', $rest, $m) !== 1) { return \__mc_dt_fail(); }
-            $d = (int)$m[1]; $vp = $vp + \strlen($m[1]); continue;
+            $len = \__mc_dt_digits($value, $vp, 2);
+            if ($len < 1) { return \__mc_dt_fail(); }
+            $d = (int)\substr($value, $vp, $len); $vp = $vp + $len; continue;
         }
         if ($c === 'm' || $c === 'n') {
-            if (\preg_match('/^(\d{1,2})/', $rest, $m) !== 1) { return \__mc_dt_fail(); }
-            $mo = (int)$m[1]; $vp = $vp + \strlen($m[1]); continue;
+            $len = \__mc_dt_digits($value, $vp, 2);
+            if ($len < 1) { return \__mc_dt_fail(); }
+            $mo = (int)\substr($value, $vp, $len); $vp = $vp + $len; continue;
         }
         if ($c === 'Y') {
-            if (\preg_match('/^(\d{4})/', $rest, $m) !== 1) { return \__mc_dt_fail(); }
-            $y = (int)$m[1]; $vp = $vp + 4; continue;
+            $len = \__mc_dt_digits($value, $vp, 4);
+            if ($len < 1) { return \__mc_dt_fail(); }
+            $y = (int)\substr($value, $vp, $len); $vp = $vp + $len; continue;
         }
         if ($c === 'y') {
-            if (\preg_match('/^(\d{2})/', $rest, $m) !== 1) { return \__mc_dt_fail(); }
-            $y = \__mc_dt_y2((int)$m[1]); $vp = $vp + 2; continue;
+            $len = \__mc_dt_digits($value, $vp, 2);
+            if ($len < 1) { return \__mc_dt_fail(); }
+            $y = \__mc_dt_y2((int)\substr($value, $vp, $len)); $vp = $vp + $len; continue;
         }
         if ($c === 'H' || $c === 'G' || $c === 'h' || $c === 'g') {
-            if (\preg_match('/^(\d{1,2})/', $rest, $m) !== 1) { return \__mc_dt_fail(); }
-            $h = (int)$m[1]; $vp = $vp + \strlen($m[1]); continue;
+            $len = \__mc_dt_digits($value, $vp, 2);
+            if ($len < 1) { return \__mc_dt_fail(); }
+            $h = (int)\substr($value, $vp, $len); $vp = $vp + $len; continue;
         }
         if ($c === 'i') {
-            if (\preg_match('/^(\d{1,2})/', $rest, $m) !== 1) { return \__mc_dt_fail(); }
-            $mi = (int)$m[1]; $vp = $vp + \strlen($m[1]); continue;
+            $len = \__mc_dt_digits($value, $vp, 2);
+            if ($len < 2) { return \__mc_dt_fail(); }
+            $mi = (int)\substr($value, $vp, $len); $vp = $vp + $len; continue;
         }
         if ($c === 's') {
-            if (\preg_match('/^(\d{1,2})/', $rest, $m) !== 1) { return \__mc_dt_fail(); }
-            $sec = (int)$m[1]; $vp = $vp + \strlen($m[1]); continue;
+            $len = \__mc_dt_digits($value, $vp, 2);
+            if ($len < 2) { return \__mc_dt_fail(); }
+            $sec = (int)\substr($value, $vp, $len); $vp = $vp + $len; continue;
         }
-        if ($c === 'u' || $c === 'v') {
-            if (\preg_match('/^(\d{1,6})/', $rest, $m) !== 1) { return \__mc_dt_fail(); }
-            $us = (int)\substr($m[1] . '000000', 0, 6); $vp = $vp + \strlen($m[1]); continue;
+        if ($c === 'u') {
+            $len = \__mc_dt_digits($value, $vp, 6);
+            if ($len < 1) { return \__mc_dt_fail(); }
+            $us = (int)\substr(\substr($value, $vp, $len) . '000000', 0, 6); $vp = $vp + $len; continue;
+        }
+        if ($c === 'v') {
+            $len = \__mc_dt_digits($value, $vp, 3);
+            if ($len < 1) { return \__mc_dt_fail(); }
+            $us = (int)\substr(\substr($value, $vp, $len) . '000000', 0, 6); $vp = $vp + $len; continue;
         }
         if ($c === 'M' || $c === 'F') {
+            $rest = \substr($value, $vp);
             if (\preg_match('/^([a-z]+)/i', $rest, $m) !== 1) { return \__mc_dt_fail(); }
             $mo = \__mc_dt_month(\strtolower($m[1]));
             if ($mo === 0) { return \__mc_dt_fail(); }
             $vp = $vp + \strlen($m[1]); continue;
         }
         if ($c === 'D' || $c === 'l') {
+            $rest = \substr($value, $vp);
             if (\preg_match('/^([a-z]+)/i', $rest, $m) !== 1) { return \__mc_dt_fail(); }
+            $wd = \__mc_dt_weekday(\strtolower($m[1]));
+            if ($wd < 0) { return \__mc_dt_fail(); }
             $vp = $vp + \strlen($m[1]); continue;
         }
         if ($c === 'a' || $c === 'A') {
+            $rest = \substr($value, $vp);
             if (\preg_match('/^(am|pm)/i', $rest, $m) !== 1) { return \__mc_dt_fail(); }
             $pm = \strtolower($m[1]) === 'pm' ? 1 : 0;
             $vp = $vp + 2; continue;
         }
         if ($c === 'U') {
-            if (\preg_match('/^(-?\d+)/', $rest, $m) !== 1) { return \__mc_dt_fail(); }
-            $epoch = (int)$m[1]; $vp = $vp + \strlen($m[1]); continue;
+            $sign = $vp < $vn && $value[$vp] === '-' ? 1 : 0;
+            $len = \__mc_dt_digits($value, $vp + $sign, 20);
+            if ($len === 0) { return \__mc_dt_fail(); }
+            $epoch = (int)\substr($value, $vp, $sign + $len); $vp = $vp + $sign + $len; continue;
         }
         if ($c === 'P' || $c === 'O' || $c === 'p') {
             // php reads a `Z` (UTC, ISO 8601) wherever an offset is expected.
             if ($vp < $vn && ($value[$vp] === 'Z' || $value[$vp] === 'z')) {
                 $zoff = 0; $haveZone = 1; $vp = $vp + 1; continue;
             }
+            $rest = \substr($value, $vp);
             if (\preg_match('/^([+-])(\d{2}):?(\d{2})/', $rest, $m) !== 1) { return \__mc_dt_fail(); }
             $o = (int)$m[2] * 3600 + (int)$m[3] * 60;
             $zoff = $m[1] === '-' ? -$o : $o;
             $haveZone = 1;
             $vp = $vp + \strlen($m[0]); continue;
         }
+        if ($c === '+') { $trailing = true; continue; }
         if ($c === '?') { $vp = $vp + 1; continue; }
         if ($c === '*') {
             while ($vp < $vn && \preg_match('/^[a-z0-9]/i', \substr($value, $vp)) === 1) { $vp = $vp + 1; }
@@ -297,6 +319,7 @@ function __mc_dt_from_format(string $format, string $value): int
     // Publish the raw fields for date_parse_from_format, before any default
     // fills them in — one leaf call (see __mc_dt_publish).
     \__mc_dt_publish($y, $mo, $d, $h, $mi, $sec, $us, $zoff, $haveZone);
+    if ($vp < $vn && !$trailing) { return \__mc_dt_fail(); }
     if ($epoch !== -99999) {
         \__mc_dt_us(1, $us);
         return $epoch;
@@ -312,8 +335,32 @@ function __mc_dt_from_format(string $format, string $value): int
     if ($mi === -99999) { $mi = 0; }
     if ($sec === -99999) { $sec = 0; }
     \__mc_dt_us(1, $us);
-    $local = \__mc_days_from_civil($y, $mo, $d) * 86400 + $h * 3600 + $mi * 60 + $sec;
-    return $local - $zoff;
+    $days = \__mc_days_from_civil($y, $mo, $d);
+    // 1970-01-01 was a Thursday (4, Sunday = 0)
+    if ($wd >= 0) { $days = $days + (($wd - (($days % 7 + 11) % 7) + 7) % 7); }
+    return $days * 86400 + $h * 3600 + $mi * 60 + $sec - $zoff;
+}
+
+/** The length of the digit run at `$p`, at most `$max`. */
+function __mc_dt_digits(string $v, int $p, int $max): int
+{
+    $n = \strlen($v);
+    $len = 0;
+    while ($len < $max && $p + $len < $n) {
+        $o = \ord($v[$p + $len]);
+        if ($o < 48 || $o > 57) { break; }
+        $len = $len + 1;
+    }
+    return $len;
+}
+
+/** 0 (Sunday) .. 6 for an English day name or its three-letter form, -1 otherwise. */
+function __mc_dt_weekday(string $name): int
+{
+    foreach (['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'] as $i => $day) {
+        if ($name === $day || $name === \substr($day, 0, 3)) { return $i; }
+    }
+    return -1;
 }
 
 /**
