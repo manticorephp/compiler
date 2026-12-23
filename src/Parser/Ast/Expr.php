@@ -205,6 +205,41 @@ abstract class Expr
         return new Ellipsis($span);
     }
 
+    /**
+     * Whether a call's argument list is a partial application: any `?`, or a trailing `...` after other arguments.
+     * A lone `...` is the first-class callable and answers false.
+     * @param Expr[] $args
+     */
+    public static function isPartial(array $args): bool
+    {
+        foreach ($args as $a) {
+            if ($a->kind === 'Placeholder' || ($a instanceof NamedArg && $a->value->kind === 'Placeholder')) { return true; }
+        }
+        $n = \count($args);
+        return $n > 1 && $args[$n - 1]->kind === 'Ellipsis';
+    }
+
+    /** php's placement rules for a partial application; '' when the list breaks none. @param Expr[] $args */
+    public static function partialOrderError(array $args): string
+    {
+        $last = \count($args) - 1;
+        if ($last < 1) { return ''; }
+        $partial = self::isPartial($args);
+        foreach ($args as $a) { $partial = $partial || $a->kind === 'Ellipsis'; }
+        if (!$partial) { return ''; }
+        $named = false;
+        foreach ($args as $i => $a) {
+            if ($a->kind === 'Ellipsis') {
+                if ($i !== $last) { return 'Variadic placeholder must be last'; }
+            } elseif ($a->kind === 'NamedArg') {
+                $named = true;
+            } elseif ($named) {
+                return 'Cannot use positional argument after named argument';
+            }
+        }
+        return '';
+    }
+
     public static function spread(Expr $value, Span $span): Spread
     {
         return new Spread($value, $span);
@@ -670,6 +705,15 @@ final class NamedArg extends Expr
 }
 
 /** `...` placeholder inside `f(...)` for first-class callable syntax. */
+/** A `?` argument of a partial function application (`name: ?` is a NamedArg over it). */
+final class Placeholder extends Expr
+{
+    public function __construct(Span $span)
+    {
+        parent::__construct('Placeholder', $span);
+    }
+}
+
 final class Ellipsis extends Expr
 {
     public function __construct(Span $span)

@@ -134,7 +134,7 @@ final class ArgCount
     private function countable(array $args): bool
     {
         foreach ($args as $a) {
-            if ($a instanceof NamedArg || $a instanceof Spread || $a instanceof Ellipsis) {
+            if ($a instanceof NamedArg || $a instanceof Spread || $a instanceof Ellipsis || $a->kind === 'Placeholder') {
                 return false;
             }
         }

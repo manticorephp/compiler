@@ -1,0 +1,3 @@
+tests/analyze/cases/partial_errors_new.php:4:14: error: Cannot create Closure for new expression
+
+Found 1 error(s), 0 warning(s).
