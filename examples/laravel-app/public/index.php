@@ -5,6 +5,7 @@ use Http\Response;
 use Http\Server;
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Http\Request as LaravelRequest;
+use Illuminate\Support\Facades\Facade;
 
 require_once dirname(__DIR__).'/vendor/autoload.php';
 
@@ -30,8 +31,8 @@ LaravelRequest::enableHttpMethodParameterOverride();
         fwrite(STDERR, get_class($e) . ': ' . $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine() . "\n" . $e->getTraceAsString() . "\n");
         return (new Response(500))->text("Internal Server Error\n");
     })
-    ->serve(function (Request $req) use ($kernel, $gate): Response {
-        return $gate->withLock(function () use ($kernel): Response {
+    ->serve(function (Request $req) use ($app, $kernel, $gate): Response {
+        return $gate->withLock(function () use ($app, $kernel): Response {
             $request = LaravelRequest::createFromGlobals();
             if ($request->isJson()) {
                 $request->request->replace($request->json()->all());
@@ -40,10 +41,18 @@ LaravelRequest::enableHttpMethodParameterOverride();
             $laravel = $kernel->handle($request);
             $kernel->terminate($request, $laravel);
 
+            // The process outlives the request: drop what belongs to this client, as Octane does between requests.
+            $app['session']->forgetDrivers();
+            $app->forgetInstance('session.store');
+            $app['auth']->forgetGuards();
+            $app['cookie']->flushQueuedCookies();
+            $app->forgetScopedInstances();
+            Facade::clearResolvedInstances();
+
             $response = new Response($laravel->getStatusCode(), $laravel->getContent());
             foreach ($laravel->headers->all() as $name => $values) {
                 foreach ($values as $value) {
-                    $response->header($name, $value);
+                    $response->addHeader($name, $value);
                 }
             }
             return $response;
