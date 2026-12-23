@@ -58,16 +58,6 @@ function str_contains(string $haystack, string $needle): bool
  * Like PHP's `trim`/`ltrim`/`rtrim`. Default mask is " \t\n\r\0\v"
  * — the historic PHP "whitespace + NUL" set.
  */
-/** Internal: true iff byte $b appears in $mask. Linear scan. */
-function __mask_has_byte(string $mask, int $b): bool
-{
-    $mLen = \strlen($mask);
-    for ($j = 0; $j < $mLen; $j = $j + 1) {
-        if (\ord($mask[$j]) === $b) { return true; }
-    }
-    return false;
-}
-
 /**
  * Internal (strspn / strcspn): the first offset in `[$from, $to)` of `$s` whose byte is (`$in` false) or is not
  * (`$in` true) in `$mask`, else `$to`. The mask is a 256-bit set in four words, built once per call; a one-byte
@@ -95,15 +85,8 @@ function __mc_span(string $s, string $mask, int $from, int $to, bool $in): int
             else { $b3 = $b3 | $bit; }
         }
     }
-    $i = $from;
-    while ($i < $to) {
-        $o = \Runtime\Unsafe\load_u8($p, $i);
-        $w = $o >> 6;
-        $set = $w === 0 ? $b0 : ($w === 1 ? $b1 : ($w === 2 ? $b2 : $b3));
-        if ((($set >> ($o & 63)) & 1) === 1 ? !$in : $in) { return $i; }
-        $i++;
-    }
-    return $to;
+    $r = \Runtime\Unsafe\find_set(\Runtime\Unsafe\offset($p, $from), $to - $from, $b0, $b1, $b2, $b3, !$in);
+    return $r < 0 ? $to : $from + $r;
 }
 /**
  * Internal: 256-byte membership table for a trim mask (also `ucwords` separators), php_charmask semantics

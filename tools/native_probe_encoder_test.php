@@ -229,6 +229,7 @@ $cross = [
     i('vcmeq2d', [1, 2, 3]), i('vcmeq16b', [4, 5, 31]), i('vorr', [6, 7, 8]), i('vbsl', [0, 30, 2]),
     i('vaddpd', [1, 2]), i('vaddv16b', [3, 4]), i('vshrn4', [5, 6]), i('rbit', [1, 2]), i('clz', [30, 0]),
     i('vrev64', [1, 30]), i('vext', [1, 2, 31], 8), i('vtbl4', [2, 4, 1]), i('vtbl4', [0, 4, 0]), i('vmovi16b', [3], 64), i('vmovi16b', [31], 192), i('veor', [0, 7, 31]), i('vcmltz16b', [1, 30]), i('vcmhs16b', [3, 1, 30]), i('vand', [3, 31, 4]),
+    i('vtbl2', [3, 1, 3]), i('vtbl2', [0, 30, 31]), i('vushr16b', [3, 0], 3), i('vushr16b', [31, 1], 8), i('vushl16b', [4, 5, 31]), i('vcmtst16b', [3, 31, 4]), i('vins_d1', [1, 30]), i('vins_d1', [31, 0]),
     i('crc32b', [1, 2, 3]), i('crc32h', [30, 0, 17]), i('crc32w', [4, 5, 6]), i('crc32x', [7, 8, 9]), i('crc32x', [0, 31, 30]),
 ];
 $enc = (new Encoder())->encode(InstList::of($cross));

@@ -226,7 +226,7 @@ final class ValueRange
                 if ($d < 0) {
                     continue;
                 }
-                if ($o === 'const' || $o === 'ldb' || $o === 'cset' || $o === 'eqany' || $o === 'andi' || $o === 'lsri' || $o === 'ld' || $o === 'vfindb' || $o === 'vcntb') {
+                if ($o === 'const' || $o === 'ldb' || $o === 'cset' || $o === 'eqany' || $o === 'andi' || $o === 'lsri' || $o === 'ld' || $o === 'vfindb' || $o === 'vcntb' || $o === 'vsetb') {
                     $source[$d] = true;
                 }
                 if ($o === 'mov' || $o === 'add' || $o === 'sub' || $o === 'mul' || $o === 'and' || $o === 'andi' || $o === 'lsri' || $o === 'asri'
@@ -341,7 +341,7 @@ final class ValueRange
             } elseif ($o === 'cset' || $o === 'eqany') {
                 $known = true;
                 $hi = 1;
-            } elseif ($o === 'vfindb' || $o === 'vcntb') {
+            } elseif ($o === 'vfindb' || $o === 'vcntb' || $o === 'vsetb') {
                 $known = true;
                 $hi = 16;
             } elseif ($o === 'andi' || $o === 'and') {

@@ -229,7 +229,10 @@ final class AsmText
             case 'vbsl':
             case 'vand':
             case 'vcmhs16b':
+            case 'vushl16b':
                 return "\t" . \substr($op, 1, 4) . ' v' . $r[0] . '.16b, v' . $r[1] . '.16b, v' . $r[2] . '.16b';
+            case 'vcmtst16b':
+                return "\tcmtst v" . $r[0] . '.16b, v' . $r[1] . '.16b, v' . $r[2] . '.16b';
             case 'vrev64':
                 return "\trev64 v" . $r[0] . '.16b, v' . $r[1] . '.16b';
             case 'vcmltz16b':
@@ -239,6 +242,12 @@ final class AsmText
             case 'vtbl4':
                 return "\ttbl v" . $r[0] . '.16b, { v' . $r[1] . '.16b, v' . ($r[1] + 1 & 31) . '.16b, v' . ($r[1] + 2 & 31) . '.16b, v'
                     . ($r[1] + 3 & 31) . '.16b }, v' . $r[2] . '.16b';
+            case 'vtbl2':
+                return "\ttbl v" . $r[0] . '.16b, { v' . $r[1] . '.16b, v' . ($r[1] + 1 & 31) . '.16b }, v' . $r[2] . '.16b';
+            case 'vushr16b':
+                return "\tushr v" . $r[0] . '.16b, v' . $r[1] . '.16b, #' . $in->imm;
+            case 'vins_d1':
+                return "\tins v" . $r[0] . '.d[1], x' . $r[1];
             case 'vmovi16b':
                 return "\tmovi v" . $r[0] . '.16b, #' . $in->imm;
             case 'vaddpd':

@@ -848,7 +848,7 @@ final class Isel
             $this->writeBack($op->dst, $d);
             return;
         }
-        if ($o === 'veqw' || $o === 'vfindb' || $o === 'vcntb' || $o === 'vrepb' || $o === 'vflipb' || $o === 'vrev16b' || $o === 'vtbl64b' || $o === 'vtbl128b') {
+        if ($o === 'veqw' || $o === 'vfindb' || $o === 'vcntb' || $o === 'vsetb' || $o === 'vrepb' || $o === 'vflipb' || $o === 'vrev16b' || $o === 'vtbl64b' || $o === 'vtbl128b') {
             $this->vector($op);
             return;
         }
@@ -1232,6 +1232,29 @@ final class Isel
             $this->i('vaddpd', [1, 1]);
             $d = $this->dstReg($op->dst);
             $this->i('fmov_xd', [$d, 1]);
+            $this->writeBack($op->dst, $d);
+            return;
+        }
+        if ($o === 'vsetb') {
+            // v1:v2 = the set as a 32-byte table (little endian: byte b is bit b & 7 of table byte b >> 3)
+            for ($k = 0; $k < 2; $k++) {
+                $this->i('fmov_dx', [1 + $k, $this->src($op->srcs[1 + 2 * $k], 16)]);
+                $this->i('vins_d1', [1 + $k, $this->src($op->srcs[2 + 2 * $k], 16)]);
+            }
+            $this->i('vldq', [0, $this->src($op->srcs[0], 16)], 0);
+            $this->i('vushr16b', [3, 0], 3);
+            $this->i('vtbl2', [3, 1, 3]);
+            $this->i('vmovi16b', [4], 7);
+            $this->i('vand', [4, 0, 4]);
+            $this->i('vmovi16b', [5], 1);
+            $this->i('vushl16b', [4, 5, 4]);
+            $this->i('vcmtst16b', [3, 3, 4]);
+            $d = $this->dstReg($op->dst);
+            $this->i('vshrn4', [3, 3]);
+            $this->i('fmov_xd', [$d, 3]);
+            $this->i('rbit', [$d, $d]);
+            $this->i('clz', [$d, $d]);
+            $this->i('lsri', [$d, $d], 2);
             $this->writeBack($op->dst, $d);
             return;
         }

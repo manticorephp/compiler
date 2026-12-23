@@ -1996,6 +1996,15 @@ trait LowerBuiltins
             $this->emit(new LirOp($name === 'Runtime\\Unsafe\\find16' ? 'vfindb' : 'vcntb', $d, [$at, $c]));
             return $d;
         }
+        if ($name === 'Runtime\\Unsafe\\find_set16' && \count($a) === 6) {
+            $srcs = [$this->alu('add', $this->intVal($a[0]), $this->intVal($a[1]))];
+            for ($k = 2; $k < 6; $k++) {
+                $srcs[] = $this->intVal($a[$k]);
+            }
+            $d = $this->f->newVreg();
+            $this->emit(new LirOp('vsetb', $d, $srcs));
+            return $d;
+        }
         if (($name === 'Runtime\\Unsafe\\replace16' || $name === 'Runtime\\Unsafe\\flip16') && \count($a) === 5) {
             $dst = $this->intVal($a[0]);
             $src = $this->intVal($a[1]);

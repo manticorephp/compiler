@@ -88,9 +88,9 @@ scalar PHP body (LLVM, the checked build) and lowers natively to one LIR op that
 | `flip16(dst, src, off, lo, hi)` | a copy with bit 0x20 flipped in the bytes of `[lo, hi]` | `vflipb` |
 | `reverse16(dst, src, dstOff, srcOff)` | the bytes in reverse order | `vrev16b` |
 | `lookup16(dst, src, dstOff, srcOff, table64)` | each byte 0..63 through a table (a checked build fails on another byte) | `vtbl64b` |
-| `map16(dst, src, dstOff, srcOff, table128)` | each byte through a table, 255 past 127 | `vtbl128b` |
+| `map16(dst, src, dstOff, srcOff, table128)` | each byte through a table, 255 past 127 | `vtbl128b` | | `find_set16(p, off, m0, m1, m2, m3)` | index of the first byte in the 256-bit set, 16 when none | `vsetb` (arm64; x86_64 takes the PHP body) |
 
-`find_byte`, `count_byte`, `replace_byte`, `flip_case` (native strtoupper / strtolower), `strrev`, `base64_encode` and `base64_decode` are written on them. The three byte
+`find_byte`, `count_byte`, `replace_byte`, `flip_case` (native strtoupper / strtolower), `strrev`, `base64_encode`, `base64_decode` and `find_set` (strspn, strpbrk, native strcspn) are written on them. The three byte
 scans ask `__native_backend()` (a constant on both backends) and hop by libc `memchr` on LLVM, where a block op is a scalar loop. With the data
 as `table64` and constant positions as `src`, `lookup16` is a byte shuffle (`__mc_b64_enc`); it reads 64 bytes there. x86_64 is
 SSE2 only: the two lookups are 16 scalar loads.

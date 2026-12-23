@@ -212,6 +212,63 @@ function flip_case(Ptr $dst, Ptr $src, int $n, int $lo, int $hi): void
     }
 }
 
+/** The index 0..15 of the first of the 16 bytes at `$p + $off` that is in the 256-bit set `$m0..$m3` (byte `b` is bit `b & 63` of word `b >> 6`), 16 when none. */
+function find_set16(Ptr $p, int $off, int $m0, int $m1, int $m2, int $m3): int
+{
+    if (\__unsafe_checked()) {
+        check(2, \ptr_to_int($p), $off, 16);
+    }
+    for ($i = 0; $i < 16; $i = $i + 1) {
+        $o = \peek_u8($p, $off + $i);
+        $w = $o >> 6;
+        $set = $w === 0 ? $m0 : ($w === 1 ? $m1 : ($w === 2 ? $m2 : $m3));
+        if ((($set >> ($o & 63)) & 1) === 1) {
+            return $i;
+        }
+    }
+    return 16;
+}
+
+/** The offset of the first byte of `[$p, $p + $n)` whose membership in the set `$m0..$m3` ({@see find_set16}) is `$member`, or -1. */
+function find_set(Ptr $p, int $n, int $m0, int $m1, int $m2, int $m3, bool $member): int
+{
+    if (\__unsafe_checked() && $n > 0) {
+        check(2, \ptr_to_int($p), 0, $n);
+    }
+    $i = 0;
+    if (\__native_backend() && $n >= 16) {
+        $x = $member ? 0 : -1;
+        $a = $m0 ^ $x;
+        $b = $m1 ^ $x;
+        $c = $m2 ^ $x;
+        $d = $m3 ^ $x;
+        while ($i + 16 <= $n) {
+            $k = find_set16($p, $i, $a, $b, $c, $d);
+            if ($k < 16) {
+                return $i + $k;
+            }
+            $i = $i + 16;
+        }
+        if ($i === $n) {
+            return -1;
+        }
+        // the last 16 bytes, overlapping: the ones before `$i` already missed
+        $k = find_set16($p, $n - 16, $a, $b, $c, $d);
+        return $k < 16 ? $n - 16 + $k : -1;
+    }
+    $want = $member ? 1 : 0;
+    while ($i < $n) {
+        $o = \peek_u8($p, $i);
+        $w = $o >> 6;
+        $set = $w === 0 ? $m0 : ($w === 1 ? $m1 : ($w === 2 ? $m2 : $m3));
+        if ((($set >> ($o & 63)) & 1) === $want) {
+            return $i;
+        }
+        $i = $i + 1;
+    }
+    return -1;
+}
+
 /** The offset of the first byte `$byte` in `[$p, $p + $n)`, or -1. */
 function find_byte(Ptr $p, int $n, int $byte): int
 {

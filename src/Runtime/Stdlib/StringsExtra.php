@@ -268,13 +268,12 @@ function stristr(string $haystack, string $needle, bool $before_needle = false):
  *  or false when none does (PHP `strpbrk`). */
 function strpbrk(string $string, string $characters): string|false
 {
-    $n = \strlen($string);
-    for ($i = 0; $i < $n; $i = $i + 1) {
-        if (__mask_has_byte($characters, \ord($string[$i]))) {
-            return \substr($string, $i);
-        }
+    if ($characters === '') {
+        throw new \ValueError('strpbrk(): Argument #2 ($characters) must be a non-empty string');
     }
-    return false;
+    $n = \strlen($string);
+    $i = __mc_span($string, $characters, 0, $n, false);
+    return $i < $n ? \substr($string, $i) : false;
 }
 
 /** Length of the initial segment of `$subject` consisting only of bytes in
