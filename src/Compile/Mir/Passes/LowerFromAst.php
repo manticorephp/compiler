@@ -208,6 +208,8 @@ final class LowerFromAst implements Pass
      * resolves rather than collapsing to the erased fallback offset.
      */
     private string $currentDeclNamespace = '';
+    /** @var array<string, string> `use` imports of the file that declares what is being lowered */
+    private array $currentDeclAliases = [];
 
     /** Enclosing class while lowering a method body (self/static resolution). */
     private string $currentLowerClass = '';
@@ -3422,6 +3424,7 @@ final class LowerFromAst implements Pass
         string $fnName,
         string $lexicalClass = '',
     ): FunctionDef {
+        $this->currentDeclAliases = $m->useAliases;
         // `self::` / `parent::` / private access resolve against the class that
         // DECLARED the body — an inherited constructor re-lowered under a
         // subclass still calls ITS parent, not the subclass's.
@@ -5607,6 +5610,7 @@ final class LowerFromAst implements Pass
         }
         $this->currentTypeSubst = $this->memberTypeSubst($decl);
         $this->currentDeclNamespace = $this->nsOf($decl->name);
+        $this->currentDeclAliases = $decl->useAliases;
         $this->currentLowerClass = $decl->name;
         $this->currentStaticClass = $decl->name;
     }
@@ -9470,7 +9474,10 @@ final class LowerFromAst implements Pass
                 foreach ($pd->methods as $pm) {
                     if (\strcasecmp($this->methodDeclName($pm), $method) !== 0) { continue; }
                     if (!$this->isBareArrayHint($pm->returnType)) { return null; }
+                    $saved = $this->currentDeclAliases;
+                    $this->currentDeclAliases = $pm->useAliases;
                     $doc = $this->docTagType($pm->docComment, '@return', '');
+                    $this->currentDeclAliases = $saved;
                     if ($doc !== null && $this->looksLikeArrayElemType($doc)) {
                         // `self[]` names the ancestor that wrote it, not the class that inherits the doc
                         return \preg_replace('/(?<![\\\\\w$])self(?![\w\\\\])/', '\\' . \ltrim($pd->name, '\\'), $doc);

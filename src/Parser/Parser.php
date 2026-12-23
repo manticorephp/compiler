@@ -803,7 +803,7 @@ final class Parser
 
         $this->expect(TokenKind::CloseBrace, "expected '}' to close class body");
 
-        return new ClassDecl(
+        $decl = new ClassDecl(
             $kindKw,
             $name,
             $extends,
@@ -825,6 +825,8 @@ final class Parser
             $acc->errorMembers,
             $this->pos > 0 ? $this->tokens[$this->pos - 1]->line : 0,
         );
+        $decl->useAliases = $this->useAliases;
+        return $decl;
     }
 
     /** Parse one class member into $acc (strict and tolerant share it). */
@@ -1071,6 +1073,7 @@ final class Parser
                 $docComment,
                 $hooks,
             );
+            $out[\count($out) - 1]->useAliases = $this->useAliases;
             if ($last) { return $out; }
             $this->advance(); // ','
         }
@@ -1213,7 +1216,7 @@ final class Parser
         } else {
             $this->expect(TokenKind::Semicolon, "expected ';' on abstract / interface method");
         }
-        return new MethodDecl(
+        $method = new MethodDecl(
             $nameTok->lexeme,
             $modifiers->visibility,
             $modifiers->isStatic,
@@ -1230,6 +1233,8 @@ final class Parser
             $this->pos > 0 ? $this->tokens[$this->pos - 1]->line : 0,
             $this->tokensCountArgs($bodyFrom, $this->pos),
         );
+        $method->useAliases = $this->useAliases;
+        return $method;
     }
 
     /**
@@ -1316,6 +1321,7 @@ final class Parser
             $lazyBody,
             $this->tokensCountArgs($bodyFrom, $this->pos),
         );
+        $decl->useAliases = $this->useAliases;
         return Stmt::function_($decl, $startSpan);
     }
 

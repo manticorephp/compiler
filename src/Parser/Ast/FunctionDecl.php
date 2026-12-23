@@ -14,6 +14,9 @@ final class FunctionDecl
      * @param Param[] $params
      * @param AttributeNode[] $attributes
      */
+    /** @var array<string, string> the file's `use` imports: docblock type names resolve against them */
+    public array $useAliases = [];
+
     public function __construct(
         public readonly string $name,
         public readonly array $params,

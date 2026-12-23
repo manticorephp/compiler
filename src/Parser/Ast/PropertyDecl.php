@@ -15,6 +15,9 @@ final class PropertyDecl
      * @param AttributeNode[] $attributes
      * @param PropertyHook[] $hooks
      */
+    /** @var array<string, string> the file's `use` imports: docblock type names resolve against them */
+    public array $useAliases = [];
+
     public function __construct(
         public readonly string $name,
         public readonly string $visibility,   // 'public' | 'protected' | 'private'

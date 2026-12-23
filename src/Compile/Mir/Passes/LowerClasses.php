@@ -507,6 +507,7 @@ trait LowerClasses
     private function buildClassDef(\Parser\Ast\ClassDecl $decl, int $classId): ClassDef
     {
         $this->currentDeclNamespace = $this->nsOf($decl->name);
+        $this->currentDeclAliases = $decl->useAliases;
         // Set the class context so `self` / `static` / `parent` in a
         // property or promoted-ctor-param type hint resolves to obj<Class>
         // (else lowerTypeHint erases it to unknown → method dispatch on the
@@ -572,6 +573,7 @@ trait LowerClasses
         foreach ($decl->methods as $m) {
             if ($m->name === '__construct') {
                 $ctorSpan = $m->span;
+                $this->currentDeclAliases = $m->useAliases;
                 foreach ($m->params as $p) {
                     if ($p->promoted !== '') {
                         // A promoted param that REDECLARES an inherited property
@@ -601,6 +603,7 @@ trait LowerClasses
                     || ($prop->span->line === $ctorSpan->line && $prop->span->column > $ctorSpan->column))) {
                 $promBefore = $prop->name;
             }
+            $this->currentDeclAliases = $prop->useAliases;
             $vdoc = $this->docTagType($prop->docComment, '@var', '');
             $veff = $this->effectiveHint($prop->typeHint, $vdoc);
             // `@var T[]` erases in the shared body (as it did before generics);
@@ -718,6 +721,7 @@ trait LowerClasses
             foreach ($td->properties as $tprop) {
                 if (!$tprop->isStatic) { continue; }
                 if (isset($this->staticProps[$decl->name . '::' . $tprop->name])) { continue; }
+                $this->currentDeclAliases = $tprop->useAliases;
                 $tvdoc = $this->docTagType($tprop->docComment, '@var', '');
                 $tveff = $this->effectiveHint($tprop->typeHint, $tvdoc);
                 $tpt = $this->lowerTypeHint($tveff)->eraseTypeVars();
@@ -740,6 +744,7 @@ trait LowerClasses
             foreach ($td->properties as $tprop) {
                 if ($tprop->isStatic) { continue; }
                 if (isset($types[$tprop->name])) { continue; }
+                $this->currentDeclAliases = $tprop->useAliases;
                 $tvdoc = $this->docTagType($tprop->docComment, '@var', '');
                 $tveff = $this->effectiveHint($tprop->typeHint, $tvdoc);
                 $names[] = $tprop->name;
@@ -1252,6 +1257,7 @@ trait LowerClasses
     {
         $this->currentLowerClass = $decl->name;
         $this->currentDeclNamespace = $this->nsOf($decl->name);
+        $this->currentDeclAliases = $decl->useAliases;
         $this->currentTypeParams = [];
         $this->currentTypeBounds = [];
         $this->currentTypeSubst = [];
@@ -1347,6 +1353,7 @@ trait LowerClasses
             $this->currentTypeBounds = $this->classTable[$decl->name]->typeParamBounds;
         }
         $this->currentDeclNamespace = $this->nsOf($decl->name);
+        $this->currentDeclAliases = $decl->useAliases;
         // Property-default stores (`public int $c = 7` → `$this->c = 7`),
         // applied at construction before the ctor body. Lowered into a
         // real function body so they pass through InferTypes like any

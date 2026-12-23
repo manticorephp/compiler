@@ -97,6 +97,7 @@ trait LowerFns
             $decl->lazyBody = null;
         }
         $this->currentDeclNamespace = $this->nsOf($decl->name);
+        $this->currentDeclAliases = $decl->useAliases;
         $this->constCallables = [];
         $this->setCurrentLowerParams($decl->params, $decl->returnType, (bool)($decl->returnsByRef ?? false));
         $this->scanStableCallables($decl->body->statements);
@@ -284,6 +285,7 @@ trait LowerFns
     private function lowerFunctionSignature(\Parser\Ast\FunctionDecl $decl): FunctionDef
     {
         $this->currentDeclNamespace = $this->nsOf($decl->name);
+        $this->currentDeclAliases = $decl->useAliases;
         $this->currentLowerClass = '';
         $this->currentTypeParams = [];
         $this->currentLowerFn = $decl->name;
