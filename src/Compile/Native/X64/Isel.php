@@ -798,6 +798,15 @@ final class Isel
             $this->call($op);
             return;
         }
+        if ($o === 'ovf' && $op->hasImm) {
+            $a = $this->src($op->srcs[0], self::RAX);
+            $d = $this->dstReg($op->dst);
+            $this->mov($d, $a);
+            $this->i($op->sym . 'i', [$d], $op->imm);
+            $this->writeBack($op->dst, $d);
+            $this->branch(self::CC['o'], $op->t1, $op->t2, $next);
+            return;
+        }
         if ($o === 'ovf') {
             $x = ['add' => 'add', 'sub' => 'sub', 'mul' => 'imul'][$op->sym];
             $this->bin($op, $x, $op->sym !== 'sub', false);

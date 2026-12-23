@@ -100,7 +100,8 @@ function interp(LirFunc $f): string
                 case 'chkexc': $bi = $x !== 0 ? $op->t1 : $op->t2; continue 3;
                 case 'ret': return 'ret ' . $v(0) . ' x' . $x;
                 case 'ovf':
-                    $w = match ($op->sym) { 'add' => $v(0) + $v(1), 'sub' => $v(0) - $v(1), 'mul' => $v(0) * $v(1) };
+                    $y = $op->hasImm ? $op->imm : $v(1);
+                    $w = match ($op->sym) { 'add' => $v(0) + $y, 'sub' => $v(0) - $y, 'mul' => $v(0) * $y };
                     $r[$op->dst] = $m($w);
                     $bi = $w > 12 || $w < -12 ? $op->t1 : $op->t2;
                     continue 3;

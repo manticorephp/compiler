@@ -217,6 +217,9 @@ final class Gcse
                         }
                     }
                 }
+                if ($op->op === 'ovf' && $op->sym !== 'mul' && !$op->hasImm) {
+                    $op = self::immediate($op, $const);
+                }
                 $ops[] = $op;
                 if ($op->dst >= 0) {
                     for ($e = $ubHead[$op->dst]; $e > 0; $e = $ubNext[$e - 1]) {
@@ -244,6 +247,24 @@ final class Gcse
             $a[] = $v;
         }
         return $a;
+    }
+
+    /**
+     * A checked add / sub of a small constant with the constant as its immediate, like the plain ones from LocalOpt
+     * (here: {@see ValueRange}, before this pass, reads both operands' ranges).
+     * @param array<int, int> $const
+     */
+    private static function immediate(LirOp $op, array $const): LirOp
+    {
+        [$a, $c] = $op->srcs;
+        if ($op->sym === 'add' && !isset($const[$c])) {
+            [$a, $c] = [$c, $a];
+        }
+        $k = $const[$c] ?? 0;
+        if ($k === 0 || $k <= -4096 || $k >= 4096) {
+            return $op;
+        }
+        return (new LirOp('ovf', $op->dst, [$a], $k, true, $op->sym, '', $op->t1, $op->t2))->at($op);
     }
 
     /** @param array<int, int> $const */

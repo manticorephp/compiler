@@ -32,6 +32,7 @@ namespace Compile\Native;
  *           not named (a thunk an inline cache holds); otherwise exactly `call`)
  * terminators: br(t1) cbr(cond, t1 taken, t2 not taken) ret(srcs 0|1) trap
  *      ovf(sym add|sub|mul; srcs [a, b]; dst = a op b wrapped; t1 taken when the signed result overflows, else t2;
+ *      add / sub with hasImm (from Gcse): srcs [a], b = imm, |imm| < 4096;
  *      arm64: `adds` / `subs` + b.vs, mul by `smulh` against the sign of the low word; x86_64: OF of add / sub / imul)
  *      chkexc(t1 landing if the pending-exception register is nonzero, else t2)
  * exception state (the pending Throwable lives in a reserved callee-saved register: x28 / r15, docs/design/native/exceptions.md): setexc(srcs [v]: xexc = v)

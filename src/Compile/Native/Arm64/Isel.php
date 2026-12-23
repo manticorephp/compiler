@@ -865,9 +865,13 @@ final class Isel
         }
         if ($o === 'ovf') {
             $a = $this->src($op->srcs[0], 16);
-            $b = $this->src($op->srcs[1], 17);
+            $b = $op->hasImm ? -1 : $this->src($op->srcs[1], 17);
             $d = $this->dstReg($op->dst);
-            if ($op->sym === 'mul') {
+            if ($op->hasImm) {
+                // `a + -5` overflows exactly when `a - 5` does
+                $this->i(($op->sym === 'add') === ($op->imm > 0) ? 'addsi' : 'subsi', [$d, $a], \abs($op->imm));
+                $c = self::COND['vs'];
+            } elseif ($op->sym === 'mul') {
                 // overflow iff the high word is not the sign of the low word (x8 = hi, x17 = sign)
                 $this->i('smulh', [8, $a, $b]);
                 $this->i('mul', [$d, $a, $b]);
