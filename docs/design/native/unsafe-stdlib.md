@@ -28,7 +28,7 @@ base + offset; the table below is the round 1 int form, the round 2 signatures a
 | `load_u8(int $p): int` | byte at `$p` | `peek_u8`: gep + load i8 + zext | `ldb` |
 | `store_u8(int $p, int $v): void` | low byte of `$v` at `$p` | `poke_i8`: trunc + store | `stb` |
 | `load_i64` / `store_i64` | 8-byte word | `peek_i64` / `poke_i64` | `ld` / `st` |
-| `find_byte(int $p, int $n, int $byte): int` | offset of the first `$byte` in `[p, p+n)`, -1 (§2.2; libc `memchr` past 64 bytes) | the PHP body | the PHP body |
+| `find_byte(int $p, int $n, int $byte): int` | offset of the first `$byte` in `[p, p+n)`, -1 | libc `memchr` (FFI) | a loop over `find16`, `memchr` past 64 bytes (§2.2) |
 | `find(int $p, int $n, int $q, int $m): int` | offset of the first `[q, q+m)` in `[p, p+n)`, -1; `m` = 1 → `find_byte` | libc `memmem` | libc `memmem` |
 | `copy(int $dst, int $src, int $n): void` | `memcpy` (`n` ≤ 0: nothing) | libc `memcpy` | libc `memcpy` |
 | `str_from(int $p, int $n): string` | fresh string, copy of `[p, p+n)` | `str_from_buffer` → `__mir_str_new` | `str_from_buffer` → `__nrt_x_str_from` |
@@ -86,10 +86,11 @@ scalar PHP body (LLVM, the checked build) and lowers natively to one LIR op that
 | `count16(p, off, byte)` | how many are `byte` | `vcntb` |
 | `replace16(dst, src, off, from, to)` | a copy with `from` as `to` | `vrepb` |
 | `reverse16(dst, src, dstOff, srcOff)` | the bytes in reverse order | `vrev16b` |
-| `lookup16(dst, src, dstOff, srcOff, table64)` | each byte 0..63 through a table | `vtbl64b` |
+| `lookup16(dst, src, dstOff, srcOff, table64)` | each byte 0..63 through a table (a checked build fails on another byte) | `vtbl64b` |
 | `map16(dst, src, dstOff, srcOff, table128)` | each byte through a table, 255 past 127 | `vtbl128b` |
 
-`find_byte`, `count_byte`, `replace_byte`, `strrev`, `base64_encode` and `base64_decode` are written on them. With the data
+`find_byte`, `count_byte`, `replace_byte`, `strrev`, `base64_encode` and `base64_decode` are written on them. The three byte
+scans ask `__native_backend()` (a constant on both backends) and hop by libc `memchr` on LLVM, where a block op is a scalar loop. With the data
 as `table64` and constant positions as `src`, `lookup16` is a byte shuffle (`__mc_b64_enc`); it reads 64 bytes there. x86_64 is
 SSE2 only: the two lookups are 16 scalar loads.
 

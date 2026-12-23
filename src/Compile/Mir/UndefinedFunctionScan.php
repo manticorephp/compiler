@@ -303,6 +303,7 @@ final class UndefinedFunctionScan
         'str_from_buffer',
         '__unsafe_str_alloc',
         '__unsafe_checked',
+        '__native_backend',
         'str_repeat',
         'strcspn',
         'stripos',

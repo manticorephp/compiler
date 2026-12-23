@@ -8,7 +8,9 @@ namespace Runtime\Unsafe;
 // `unsafe.outside-runtime`). Every body is one step over a raw-memory builtin both backends and the
 // pinned compiler already lower (str_bytes, peek_*/poke_*, int_to_ptr, ptr_offset, str_from_buffer)
 // or a direct libc call, so each body is its own bootstrap fallback; the new codegen builtins are
-// `__unsafe_str_alloc` and `__unsafe_checked` (each with a twin in Stdlib/BuiltinTwins.php).
+// `__unsafe_str_alloc`, `__unsafe_checked` and `__native_backend` (each with a twin in Stdlib/BuiltinTwins.php).
+// The `…16` ops are one LIR op each natively and scalar loops on LLVM, so a byte scan asks `__native_backend()`:
+// blocks there, libc memchr on LLVM.
 // `MANTICORE_UNSAFE_CHECK=1` turns on the range check of every op ({@see check}).
 
 use Ffi\Ptr;
@@ -125,7 +127,7 @@ function reverse16(Ptr $dst, Ptr $src, int $dstOff, int $srcOff): void
 }
 
 /**
- * Each of the 16 bytes at `$src + $srcOff` (0..63; any other gives an unspecified byte) as its entry in the 64-byte
+ * Each of the 16 bytes at `$src + $srcOff` (0..63; any other gives an unspecified byte, and fails a checked build) as its entry in the 64-byte
  * `$table64`, to `$dst + $dstOff`; the two ranges are one or do not overlap.
  */
 function lookup16(Ptr $dst, Ptr $src, int $dstOff, int $srcOff, Ptr $table64): void
@@ -134,6 +136,12 @@ function lookup16(Ptr $dst, Ptr $src, int $dstOff, int $srcOff, Ptr $table64): v
         check(3, \ptr_to_int($dst), $dstOff, 16);
         check(2, \ptr_to_int($src), $srcOff, 16);
         check(2, \ptr_to_int($table64), 0, 64);
+        for ($i = 0; $i < 16; $i = $i + 1) {
+            $b = \peek_u8($src, $srcOff + $i);
+            if ($b > 63) {
+                fail('lookup16 of byte ' . $b . ', past its 64-byte table');
+            }
+        }
     }
     for ($i = 0; $i < 16; $i = $i + 1) {
         \poke_i8($dst, $dstOff + $i, \peek_u8($table64, \peek_u8($src, $srcOff + $i) & 63));
@@ -159,6 +167,13 @@ function find_byte(Ptr $p, int $n, int $byte): int
 {
     if (\__unsafe_checked() && $n > 0) {
         check(2, \ptr_to_int($p), 0, $n);
+    }
+    if (!\__native_backend()) {
+        if ($n <= 0) {
+            return -1;
+        }
+        $r = \ptr_to_int(Libc\memchr($p, $byte, $n));
+        return $r === 0 ? -1 : $r - \ptr_to_int($p);
     }
     $i = 0;
     while ($i + 16 <= $n) {
@@ -188,6 +203,16 @@ function count_byte(Ptr $p, int $n, int $byte): int
 {
     $count = 0;
     $i = 0;
+    if (!\__native_backend()) {
+        while (true) {
+            $h = find_byte(offset($p, $i), $n - $i, $byte);
+            if ($h < 0) {
+                return $count;
+            }
+            $count = $count + 1;
+            $i = $i + $h + 1;
+        }
+    }
     while ($i + 16 <= $n) {
         $count = $count + count16($p, $i, $byte);
         $i = $i + 16;
@@ -206,6 +231,17 @@ function count_byte(Ptr $p, int $n, int $byte): int
 function replace_byte(Ptr $dst, Ptr $src, int $n, int $from, int $to): void
 {
     $i = 0;
+    if (!\__native_backend()) {
+        copy($dst, $src, $n);
+        while (true) {
+            $h = find_byte(offset($src, $i), $n - $i, $from);
+            if ($h < 0) {
+                return;
+            }
+            store_u8($dst, $i + $h, $to);
+            $i = $i + $h + 1;
+        }
+    }
     while ($i + 16 <= $n) {
         replace16($dst, $src, $i, $from, $to);
         $i = $i + 16;
@@ -324,8 +360,14 @@ function check(int $op, int $p, int $off, int $n): void
             return;
         }
     }
-    $msg = 'UNSAFE CHECK: ' . ($op === 2 ? 'read' : 'write') . ' of ' . $n . ' bytes at 0x' . \dechex($a) . ' is outside every '
-        . ($op === 2 ? '' : 'writable ') . "string range\n";
+    fail(($op === 2 ? 'read' : 'write') . ' of ' . $n . ' bytes at 0x' . \dechex($a) . ' is outside every '
+        . ($op === 2 ? '' : 'writable ') . 'string range');
+}
+
+/** Ends a checked build's program: `UNSAFE CHECK: $what`, exit 134. */
+function fail(string $what): void
+{
+    $msg = 'UNSAFE CHECK: ' . $what . "\n";
     \flush();
     Libc\write(2, $msg, \strlen($msg));
     Libc\sys_exit_raw(134);

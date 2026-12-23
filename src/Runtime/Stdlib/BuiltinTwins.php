@@ -117,6 +117,12 @@ function __unsafe_checked(): bool
     return false;
 }
 
+/** The bootstrap twin of the `__native_backend` builtin: true under `--backend=native`, where the `…16` ops of `Runtime\Unsafe` are vector code. */
+function __native_backend(): bool
+{
+    return false;
+}
+
 
 /** @param \Countable|array<mixed> $value */
 function mctwin_count(mixed $value, int $mode = 0): int
