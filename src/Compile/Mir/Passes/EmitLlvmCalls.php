@@ -4820,6 +4820,8 @@ trait EmitLlvmCalls
      * missing key, and doing that unconditionally would add a key php never
      * creates whenever the mask bit turns out to be 0. A named compile error is
      * the honest answer; a silently mutated array is not.
+     *
+     * @param array<int, array{0: string, 1: string}> $heldArgs [word, release flavor] of temporaries a refused send releases
      */
     private function emitDynByRefArg(Node $a, string $maskReg, int $pi, string $rawMask = '', string $fpReg = '', bool $sendValue = false, array $heldArgs = []): string
     {
