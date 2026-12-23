@@ -4,7 +4,8 @@ Status: **implemented (as of 2026-09-14).** `[&$a]`, `[&$this->p]`,
 `[&$a[$k]]`, `[$v, &$v]`, `$a[$k] = &$v`, cell-alias ownership, `unset` breaking the
 binding and a mutated `mixed` by-ref param all match php; the deepclone witness is
 byte-identical. Still open: the
-static-property source, `R:` in `serialize` and the var_dump `&` marker. `$a = &$b` on two locals
+static-property source, `R:` in `serialize`, the var_dump `&` marker, and the list in
+["Still open"](#still-open-2026-12). `$a = &$b` on two locals
 binds through a shared box (`LocalSlots::aliasBoxNames`), and `...$xs` into a by-ref
 parameter passes references (`LowerFns::lowerRefSpread`) since 2026-10-25.
 The box is counted and a property is promoted in place since 2026-09-23,
@@ -295,3 +296,21 @@ too. Only a call argument does this: `=&`, `[&…]` and a by-reference return ke
 ## `$o->p = &$v` on a typed property
 
 A slot bound by `=&` is a cell whatever its declared type (`InferScans::findRefBoundProps` → `scanRefCellProps`), so an `array` or `?int` property holds `cell(REF, box)` like an untyped one. A by-ref array param the body keeps a reference to rides a cell too, and so does an array property handed to one; a capture does not, it binds an address already. A buffer an element write reallocates goes back through the box (`vecWriteBack`): the binding stays, and the count moved with the buffer, so nothing is dropped. An element argument marked `ArrayAccess_::$refStored` makes its base a cell channel, the same promotion `[&$a[$k]]` makes.
+
+## Still open (2026-12)
+
+A local rebound by `=&` or a by-ref `foreach` on some paths only is boxed from entry; a by-reference scratch copy
+is converted back on the throw edge too. What remains, each with a repro under `tests/aot/repro/`:
+
+| area | issues |
+|---|---|
+| by-ref `foreach`: `array_shift` in the body, old element object never released, `mixed` holding an object | #41, #549, #838 |
+| `unset` of a name later rebound by `=&`; `&$this->data[...][]` appended into another property | #551, #613 |
+| `$r = &f()` compound assign; omitted `= null` by-ref param; `int &$p = null` given a null element | #746, #749, #989 |
+| dynamic / erased calls: `$this` written by ref, int into `array &`, literal to by-ref, returning-call result | #850, #858, #985, #990 |
+| missing `TypeError` for an undefined variable into `string &` / `float &` / `array &` | #988 |
+| typed property: dynamic-name `=&`, erased-receiver write-back leaks and coercion | #975, #976, #977, #979 |
+| direct reference into a null / undefined / false local's element (LLVM) | #999 |
+| `use (&$x)` / `[&$x]` leaks, and the generator string case | #1003, #1006, #1007, #1010 |
+| native: static-property by ref, erased dispatch temporary, `[&$a]` refusals | #994, #1004, #1008, #1009 |
+| `array_merge` argument literal leak; bare `array` static retyped by a whole store | #813, #996 |
