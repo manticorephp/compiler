@@ -60,6 +60,7 @@ $sized = [
     'quoted_printable_encode' => ['quoted_printable_encode($x)'],
     'base64_encode' => ['base64_encode($x)'],
     'base64_decode' => ['base64_decode($y)', '$y = base64_encode($x);'],
+    'base64_decode_strict' => ['base64_decode($y, true)', '$y = base64_encode($x);'],
     'urlencode' => ['urlencode($x)'],
     'rawurlencode' => ['rawurlencode($x)'],
     'urldecode' => ['urldecode($y)', '$y = urlencode($x);'],

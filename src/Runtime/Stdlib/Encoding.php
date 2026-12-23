@@ -117,6 +117,9 @@ function base64_encode(string $data): string
  */
 function base64_decode(string $data, bool $strict = false): string|false
 {
+    if (\__native_backend()) {
+        return \__mc_b64_decode($data, $strict);
+    }
     if ($strict && \__mc_b64_ok($data) === 0) {
         return false;
     }
@@ -150,8 +153,14 @@ function __mc_b64_groups(string $data, int $n, string $table): string
     return ($all & 0x4040404040404040) === 0 ? $out : '';
 }
 
-/** Native codegen builtin on LLVM; the native backend runs this body (loose decode: every other byte is skipped). */
+/** The bootstrap twin of LLVM's loose-decode builtin. */
 function __mc_b64_dec(string $data): string
+{
+    return (string)\__mc_b64_decode($data, false);
+}
+
+/** The native backend's base64_decode: one pass over a clean input both checks and decodes it. */
+function __mc_b64_decode(string $data, bool $strict): string|false
 {
     $table = \__mc_b64_table();
     $t = \Runtime\Unsafe\addr($table);
@@ -160,6 +169,15 @@ function __mc_b64_dec(string $data): string
     while ($n > 0 && \Runtime\Unsafe\load_u8($p, $n - 1) === 61) { $n = $n - 1; }
     $groups = \__mc_b64_groups($data, $n, $table);
     $clean = $groups !== '';
+    if ($strict) {
+        if ($clean) {
+            // {@see __mc_b64_ok}'s rules for `$n` alphabet chars, then only '='
+            $pad = \strlen($data) - $n;
+            if (($n & 3) === 1 || ($pad > 0 && ($pad > 2 || (($n + $pad) & 3) !== 0))) { return false; }
+        } elseif (\__mc_b64_ok($data) === 0) {
+            return false;
+        }
+    }
     $cnt = $clean ? $n : 0;
     if (!$clean) {
         for ($i = 0; $i < $n; $i = $i + 1) {

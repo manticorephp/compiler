@@ -22,12 +22,24 @@ $e = rtrim(base64_encode($bytes), '=');
 echo md5(base64_decode($e)), ' ', md5(strrev($bytes)), ' ', md5(base64_encode($bytes . $bytes)), "\n";
 $all = '';
 foreach (['*', '=', "\n", "\0", "\x80", "\xc1", "\xff", '@', '[', '`', '{', '-', '_'] as $bad) {
-    for ($at = 0; $at < 40; $at++) {
-        $d = substr_replace(substr($e, 0, 39), $bad, $at, 0);
-        $all .= bin2hex(base64_decode($d)) . json_encode(base64_decode($d, true) === false);
+    foreach ([40, 64, 79, 80, 130] as $len) {
+        for ($at = 0; $at < $len; $at++) {
+            $d = substr_replace(substr($e, 0, $len - 1), $bad, $at, 0);
+            $r = base64_decode($d, true);
+            $all .= bin2hex(base64_decode($d)) . ($r === false ? 'false' : bin2hex($r));
+        }
     }
 }
 echo md5($all), "\n";
+// strict length and pad rules
+$all = '';
+for ($len = 60; $len < 84; $len++) {
+    foreach (['', '=', '==', '===', '====', "=\n", "\n=", '=A', '= =', ' '] as $end) {
+        $r = base64_decode(substr($e, 0, $len) . $end, true);
+        $all .= $r === false ? '-' : strlen($r) . ',';
+    }
+}
+echo $all, "\n";
 $long = base64_encode(str_repeat($bytes, 20));
 $before = 0;
 for ($i = 0; $i < 50000; $i++) {
