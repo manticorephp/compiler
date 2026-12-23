@@ -1005,6 +1005,7 @@ trait InferNodes
         // A ref-taken slot is a CELL wherever it is read, including through the
         // reference. Answered here rather than left to localTypes because a
         // store re-derives that map mid-walk.
+        if ($node->arriving) { return $node->type; }
         if (isset($this->refCellLocalsCur[$name])) {
             $node->type = Type::cell();
             return $node->type;
@@ -3479,7 +3480,9 @@ trait InferNodes
             }
             if ($planted) { continue; }
             $cellT = $pt->isAssoc() && $pt->key !== null ? Type::assoc($pt->key, Type::cell()) : Type::vec(Type::cell());
-            $entry = new \Compile\Mir\StoreLocal($p->name, new \Compile\Mir\LoadLocal($p->name, $pt), $cellT);
+            $arg = new \Compile\Mir\LoadLocal($p->name, $pt);
+            $arg->arriving = true;
+            $entry = new \Compile\Mir\StoreLocal($p->name, $arg, $cellT);
             $fn->body->stmts = \array_merge([$entry], $fn->body->stmts);
         }
     }

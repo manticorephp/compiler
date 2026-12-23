@@ -119,7 +119,7 @@ trait EmitLlvmGenerator
         foreach ($fn->params as $p) { $locals[$p->name] = \count($locals); }
         $this->collectGenLocals($fn->body, $locals);
         // a `$v` bound per element is a reference on whichever path reaches the loop, or on none: from creation it
-        // points at a frame word of its own. ponytail: a value left in that word is not released with the frame.
+        // points at a frame word of its own.
         /** @var array<string, \Compile\Mir\Type> $bound */
         $bound = [];
         \Compile\Mir\LocalSlots::boundRefTypes($fn->body, $bound);
@@ -247,7 +247,8 @@ trait EmitLlvmGenerator
         $paramNames = [];
         $paramTypeByName = [];
         $paramByRef = [];
-        foreach ($fn->params as $p) { $paramNames[$p->name] = true; $paramTypeByName[$p->name] = $p->type; $paramByRef[$p->name] = $p->byRef; }
+        $paramArrayHinted = [];
+        foreach ($fn->params as $p) { $paramNames[$p->name] = true; $paramTypeByName[$p->name] = $p->type; $paramByRef[$p->name] = $p->byRef; $paramArrayHinted[$p->name] = $p->arrayHinted; }
         foreach ($locals as $name => $idx) {
             $off = self::GEN_HEADER + 8 * $idx;
             if (isset($capIndex[$name])) {
@@ -288,6 +289,12 @@ trait EmitLlvmGenerator
                     $fl = $pt !== null ? $this->discardReleaseFlavor($pt) : '';
                     if ($fl !== '' && !($paramByRef[$name] ?? false)) {
                         $out .= $this->rcRetainReg('%arg.' . $name, $fl);
+                    } elseif (($paramArrayHinted[$name] ?? false) && isset($bound[$name]) && !($paramByRef[$name] ?? false)) {
+                        // an erased `array` the body rebinds is untracked, and its entry store separates it from the
+                        // caller's buffer only when the frame counts too
+                        $buf = $this->ssa->allocReg();
+                        $out .= '  ' . $buf . ' = and i64 %arg.' . $name . ', ' . (string)\Compile\MemoryAbi::CELL_PAYLOAD_MASK . "\n"
+                            . $this->rcRetainReg($buf, 'vec');
                     }
                 }
             } elseif (isset($genBoxed[$name])) {

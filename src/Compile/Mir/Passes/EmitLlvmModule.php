@@ -1225,6 +1225,8 @@ trait EmitLlvmModule
         $this->frame->isTrampoline = \Compile\Mir\Passes\TrampolineSynth::isSynthReturn($fn->name);
 
         $isMain = $fn->name === '__main';
+        // one context serves the module: the previous generator's rebound words are not this function's
+        $this->gen->unbound = [];
         if ($isMain) {
             // Library build (stdlib.o): no entry point — the program supplies
             // its own `@main`. The bundled stdlib has no top-level code, so
@@ -2280,7 +2282,8 @@ trait EmitLlvmModule
             $out = '  ' . $v . ' = load i64, ptr ' . $this->locals->slots[$name] . "\n";
             // The ARRIVING word's flavor: a slot InferScans retypes to a cell re-boxes it
             // by an entry store, which takes this count over.
-            $flavor = $this->boxValueFlavor($p->type);
+            // An array copied on entry is already the frame's own count, which the box takes over.
+            $flavor = \Compile\Mir\VecCopyOnAssign::paramCopiedOnEntry($fn, $p, false) ? '' : $this->boxValueFlavor($p->type);
             if ($flavor !== '') { $out .= $this->rcRetainReg($v, $flavor); }
             return $out . $this->newOwnedBoxIr($name, $v);
         }

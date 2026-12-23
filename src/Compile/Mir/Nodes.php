@@ -156,6 +156,9 @@ final class LoadLocal extends Node
      *  `own_share` +1 is taken right here, on the word just read. Not a child. */
     public ?MemoryOp_ $ownShare = null;
 
+    /** The read in a param's planted entry store: the word as it arrived, in the param's type. */
+    public bool $arriving = false;
+
     public function accept(EmitVisitor $v): string
     {
         return $v->visitLoadLocal($this);

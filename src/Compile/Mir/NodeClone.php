@@ -83,7 +83,9 @@ final class NodeClone
                 self::$substOn = true;
                 return $out;
             }
-            return new LoadLocal($x->name, $n->type);
+            $load = new LoadLocal($x->name, $n->type);
+            $load->arriving = $x->arriving;
+            return $load;
         }
         if ($k === Node::KIND_CAUGHT_VALUE) { $x = self::asCaughtValue($n); return new \Compile\Mir\CaughtValue_($x->types, $n->type); }
         if ($k === Node::KIND_STATIC_PROP)  { $x = self::asStaticProp($n); return new StaticProp_($x->global, $n->type); }

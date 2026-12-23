@@ -3089,7 +3089,9 @@ trait InferScans
         foreach ($fn->params as $p) {
             if ($p->name === $name) { $pt = $p->type; }
         }
-        $entry = new \Compile\Mir\StoreLocal($name, new \Compile\Mir\LoadLocal($name, $pt), Type::cell());
+        $arg = new \Compile\Mir\LoadLocal($name, $pt);
+        $arg->arriving = true;
+        $entry = new \Compile\Mir\StoreLocal($name, $arg, Type::cell());
         $fn->body->stmts = \array_merge([$entry], $fn->body->stmts);
     }
 
@@ -3734,11 +3736,11 @@ trait InferScans
                     $changed = true;
                     continue;
                 }
-                // An ARRAY param the body rebinds (`$array = &$array[$k]`) names slots of two
+                // An ARRAY or scalar param the body rebinds (`$array = &$array[$k]`) names slots of two
                 // representations — the caller's raw array, then an element cell — and the
                 // emitter types the local once, so the first access wrote a boxed word into
                 // the caller's variable. The cell carries both.
-                if ($p->type->isArray() && $this->refRebindsLocal($fn->body, $p->name)) {
+                if (($p->type->isArray() || $this->isByRefRetypeKind($p->type)) && $this->refRebindsLocal($fn->body, $p->name)) {
                     $this->retypeByRefParamCell($fn, $p);
                     $changed = true;
                     continue;
@@ -3940,6 +3942,28 @@ trait InferScans
      * by its own static types, and widening every such caller is a repr change
      * this scan does not make.
      */
+    /**
+     * A by-value param a conditional `=&` (or by-ref foreach) rebinds to a target of another representation
+     * reads in one representation on both paths: its slot is a cell, the arriving value boxed at entry.
+     *
+     * @param array<string, bool> $names
+     */
+    private function collectReboundRawParams(FunctionDef $fn, array &$names): void
+    {
+        if (\count($fn->params) === 0 || !($this->bodyHas($fn, Node::KIND_REF_ADDR)
+            || $this->bodyHas($fn, Node::KIND_REF_BIND) || $this->bodyHas($fn, Node::KIND_FOREACH))) {
+            return;
+        }
+        /** @var array<string, Type> $bound */
+        $bound = [];
+        \Compile\Mir\LocalSlots::boundRefTypes($fn->body, $bound);
+        foreach ($fn->params as $p) {
+            $bt = $bound[$p->name] ?? null;
+            if ($bt === null || $bt->kind === $p->type->kind || !$this->paramArrivesRaw($fn, $p->name)) { continue; }
+            $names[$p->name] = true;
+        }
+    }
+
     private function scanRefCellArgWiden(Module $module): bool
     {
         $changed = false;
@@ -3968,6 +3992,7 @@ trait InferScans
                         . $fn->name . ':' . $bad);
                 }
             }
+            $this->collectReboundRawParams($fn, $names);
             foreach ($names as $local => $unused) {
                 if (!isset($this->byRefCaptureCellLocals[$fn->name][$local])) {
                     $this->byRefCaptureCellLocals[$fn->name][$local] = true;
