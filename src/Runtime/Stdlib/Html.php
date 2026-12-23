@@ -278,6 +278,8 @@ final class __McHtmlTables
 {
     /** @var array<string, string> */
     public static array $dec = [];
+    /** @var array<string, string> */
+    public static array $enc = [];
 }
 
 /** @return array<string,string> entity NAME => UTF-8 char */
@@ -551,41 +553,98 @@ function __mc_hs_entity(string $ch, int $flags): string
 }
 
 /**
- * Reverse of htmlspecialchars — ONLY the five special entities, never the
- * named/numeric set (that is html_entity_decode's job).
+ * The entity at `$s[$i]` (a `&`) that htmlspecialchars_decode replaces:
+ * `byte << 24 | length`, or 0.
+ */
+function __mc_hsd_entity(string $s, int $i, int $flags): int
+{
+    $n = \strlen($s);
+    $k = $i + 1;
+    if ($k >= $n) { return 0; }
+    $byte = -1;
+    $p = \Runtime\Unsafe\addr($s);
+    $c = \Runtime\Unsafe\load_u8($p, $k);
+    if ($c === 35) {   // &#NN; &#xNN;
+        $k = $k + 1;
+        $base = 10;
+        if ($k < $n && (\Runtime\Unsafe\load_u8($p, $k) | 32) === 120) {
+            $base = 16;
+            $k = $k + 1;
+        }
+        $from = $k;
+        $v = 0;
+        while ($k < $n) {
+            $d = \__mc_unhex(\Runtime\Unsafe\load_u8($p, $k));
+            if ($d < 0 || $d >= $base) { break; }
+            if ($v < 256) { $v = $v * $base + $d; }
+            $k = $k + 1;
+        }
+        if ($k === $from || $k >= $n || \Runtime\Unsafe\load_u8($p, $k) !== 59) { return 0; }
+        $byte = $v;
+        $k = $k + 1;
+    } elseif (($c === 108 || $c === 103) && $k + 2 < $n && \Runtime\Unsafe\load_u8($p, $k + 1) === 116
+        && \Runtime\Unsafe\load_u8($p, $k + 2) === 59) {   // lt; gt;
+        $byte = $c === 108 ? 60 : 62;
+        $k = $k + 3;
+    } elseif ($c === 97 && $k + 3 < $n && \Runtime\Unsafe\load_u8($p, $k + 1) === 109
+        && \Runtime\Unsafe\load_u8($p, $k + 2) === 112 && \Runtime\Unsafe\load_u8($p, $k + 3) === 59) {   // amp;
+        $byte = 38;
+        $k = $k + 4;
+    } elseif ($c === 113 && \substr_compare($s, 'quot;', $k, 5) === 0) {
+        $byte = 34;
+        $k = $k + 5;
+    } elseif ($c === 97 && ($flags & 48) !== 0 && \substr_compare($s, 'apos;', $k, 5) === 0) {   // not in HTML 4.01
+        $byte = 39;
+        $k = $k + 5;
+    }
+    if (($byte === 38 || $byte === 60 || $byte === 62) || ($byte === 34 && ($flags & 2) !== 0)
+        || ($byte === 39 && ($flags & 1) !== 0)) {
+        return ($byte << 24) | ($k - $i);
+    }
+    return 0;
+}
+
+/**
+ * Reverse of htmlspecialchars — ONLY the five special characters, by name or
+ * number, never the rest of the named set (that is html_entity_decode's job).
  */
 function htmlspecialchars_decode(string $string, int $flags = 3): string
 {
-    $out = "";
     $n = \strlen($string);
+    $p = \Runtime\Unsafe\addr($string);
+    $drop = 0;
     $i = 0;
-    while ($i < $n) {
-        if ($string[$i] !== "&") {
-            $out = $out . $string[$i];
+    while (($h = \Runtime\Unsafe\find_byte(\Runtime\Unsafe\offset($p, $i), $n - $i, 38)) >= 0) {
+        $i = $i + $h;
+        $e = \__mc_hsd_entity($string, $i, $flags);
+        if ($e === 0) {
             $i = $i + 1;
-            continue;
+        } else {
+            $drop = $drop + ($e & 0xFFFFFF) - 1;
+            $i = $i + ($e & 0xFFFFFF);
         }
-        $semi = \strpos($string, ";", $i);
-        if ($semi === false || $semi - $i > 8) {
-            $out = $out . "&";
-            $i = $i + 1;
-            continue;
-        }
-        $name = \substr($string, $i + 1, $semi - $i - 1);
-        $rep = "";
-        if ($name === "amp") { $rep = "&"; }
-        elseif ($name === "lt") { $rep = "<"; }
-        elseif ($name === "gt") { $rep = ">"; }
-        elseif ($name === "quot" && ($flags & 2) !== 0) { $rep = "\""; }
-        elseif (($name === "#039" || $name === "#39" || $name === "apos") && ($flags & 1) !== 0) { $rep = "'"; }
-        if ($rep === "") {
-            $out = $out . "&";
-            $i = $i + 1;
-            continue;
-        }
-        $out = $out . $rep;
-        $i = $semi + 1;
     }
+    if ($drop === 0) { return $string; }
+    $out = \Runtime\Unsafe\str_alloc($n - $drop);
+    $o = \Runtime\Unsafe\addr($out);
+    $w = 0;
+    $from = 0;
+    $i = 0;
+    while (($h = \Runtime\Unsafe\find_byte(\Runtime\Unsafe\offset($p, $i), $n - $i, 38)) >= 0) {
+        $i = $i + $h;
+        $e = \__mc_hsd_entity($string, $i, $flags);
+        if ($e === 0) {
+            $i = $i + 1;
+            continue;
+        }
+        \Runtime\Unsafe\copy(\Runtime\Unsafe\offset($o, $w), \Runtime\Unsafe\offset($p, $from), $i - $from);
+        $w = $w + $i - $from;
+        \Runtime\Unsafe\store_u8($o, $w, $e >> 24);
+        $w = $w + 1;
+        $i = $i + ($e & 0xFFFFFF);
+        $from = $i;
+    }
+    \Runtime\Unsafe\copy(\Runtime\Unsafe\offset($o, $w), \Runtime\Unsafe\offset($p, $from), $n - $from);
     return $out;
 }
 
@@ -597,40 +656,58 @@ function htmlspecialchars_decode(string $string, int $flags = 3): string
  */
 function htmlentities(string $string, int $flags = 3, string $encoding = "UTF-8", bool $double_encode = true): string
 {
-    $tab = __mc_html_entities_enc();
-    $out = "";
+    $tab = __McHtmlTables::$enc;
+    if ($tab === []) {
+        $tab = __mc_html_entities_enc();
+        __McHtmlTables::$enc = $tab;
+    }
+    // '1' for " & ' < > and every byte >= 0x80, 16 per row
+    $special = '0000000000000000' . '0000000000000000' . '0010001100000000' . '0000000000001010'
+        . '0000000000000000' . '0000000000000000' . '0000000000000000' . '0000000000000000'
+        . '1111111111111111' . '1111111111111111' . '1111111111111111' . '1111111111111111'
+        . '1111111111111111' . '1111111111111111' . '1111111111111111' . '1111111111111111';
+    $t = \Runtime\Unsafe\addr($special);
+    $p = \Runtime\Unsafe\addr($string);
     $n = \strlen($string);
+    $out = "";
+    $from = 0;   // first byte not yet appended
     $i = 0;
     while ($i < $n) {
-        $b = \ord($string[$i]);
+        $b = \Runtime\Unsafe\load_u8($p, $i);
+        if (\Runtime\Unsafe\load_u8($t, $b) === 48) {
+            $i = $i + 1;
+            continue;
+        }
         // UTF-8 lead byte → take the whole sequence as the lookup key.
         $len = 1;
         if ($b >= 240) { $len = 4; }
         elseif ($b >= 224) { $len = 3; }
         elseif ($b >= 192) { $len = 2; }
         if ($i + $len > $n) { $len = 1; }
-        $ch = \substr($string, $i, $len);
-        if (!$double_encode && $ch === "&") {
-            // Leave an existing entity alone: copy through to its `;`.
+        if (!$double_encode && $b === 38) {
+            // Leave an existing entity alone: skip through to its `;`.
             $semi = \strpos($string, ";", $i);
             if ($semi !== false && $semi - $i <= 10) {
-                $out = $out . \substr($string, $i, $semi - $i + 1);
                 $i = $semi + 1;
                 continue;
             }
         }
-        if ($ch === "\"" || $ch === "'") {
-            $out = $out . __mc_hs_entity($ch, $flags);
-            $i = $i + $len;
-            continue;
-        }
-        if (isset($tab[$ch])) {
-            $out = $out . "&" . $tab[$ch] . ";";
+        $rep = "";
+        if ($b < 128) {
+            $rep = __mc_hs_entity(\chr($b), $flags);
         } else {
-            $out = $out . $ch;
+            $ch = \substr($string, $i, $len);
+            if (isset($tab[$ch])) { $rep = "&" . $tab[$ch] . ";"; }
+        }
+        if ($rep !== "") {
+            if ($i > $from) { $out .= \substr($string, $from, $i - $from); }
+            $out .= $rep;
+            $from = $i + $len;
         }
         $i = $i + $len;
     }
+    if ($from === 0) { return $string; }
+    if ($from < $n) { $out .= \substr($string, $from); }
     return $out;
 }
 

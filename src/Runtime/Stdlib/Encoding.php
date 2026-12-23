@@ -174,30 +174,51 @@ function __mc_unhex(int $c): int
 
 function __mc_url_decode(string $s, bool $raw): string
 {
-    // Nothing to decode (the common case): hand the input back, no copy.
-    if (\strpos($s, '%') === false && ($raw || \strpos($s, '+') === false)) { return $s; }
-    $out = '';
+    // hex digit value + 48 per byte, '@' (16) for a non-digit, 16 per row
+    $hex = '@@@@@@@@@@@@@@@@' . '@@@@@@@@@@@@@@@@' . '@@@@@@@@@@@@@@@@' . '0123456789@@@@@@'
+        . '@:;<=>?@@@@@@@@@' . '@@@@@@@@@@@@@@@@' . '@:;<=>?@@@@@@@@@' . '@@@@@@@@@@@@@@@@'
+        . '@@@@@@@@@@@@@@@@' . '@@@@@@@@@@@@@@@@' . '@@@@@@@@@@@@@@@@' . '@@@@@@@@@@@@@@@@'
+        . '@@@@@@@@@@@@@@@@' . '@@@@@@@@@@@@@@@@' . '@@@@@@@@@@@@@@@@' . '@@@@@@@@@@@@@@@@';
     $n = \strlen($s);
-    $i = 0;
-    while ($i < $n) {
-        $c = \ord($s[$i]);
-        if (!$raw && $c === 43) {   // '+' -> space (form only)
-            $out = $out . ' ';
-            $i = $i + 1;
-        } elseif ($c === 37 && $i + 2 < $n) {   // %XX
-            $hi = \__mc_unhex(\ord($s[$i + 1]));
-            $lo = \__mc_unhex(\ord($s[$i + 2]));
-            if ($hi >= 0 && $lo >= 0) {
-                $out = $out . \chr(($hi << 4) | $lo);
-                $i = $i + 3;
-            } else {
-                $out = $out . $s[$i];
-                $i = $i + 1;
+    $p = \Runtime\Unsafe\addr($s);
+    $t = \Runtime\Unsafe\addr($hex);
+    $plus = $raw ? -1 : 43;
+    $codes = 0;
+    $spaces = 0;
+    for ($i = 0; $i < $n; $i = $i + 1) {
+        $c = \Runtime\Unsafe\load_u8($p, $i);
+        if ($c === 37) {
+            if ($i + 2 < $n
+                && ((\Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $i + 1)) - 48)
+                    | (\Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $i + 2)) - 48)) < 16) {
+                $codes = $codes + 1;
+                $i = $i + 2;
             }
-        } else {
-            $out = $out . $s[$i];
-            $i = $i + 1;
+        } elseif ($c === $plus) {
+            $spaces = $spaces + 1;
         }
+    }
+    // Nothing to decode (the common case): hand the input back, no copy.
+    if ($codes === 0 && $spaces === 0) { return $s; }
+    $out = \Runtime\Unsafe\str_alloc($n - 2 * $codes);
+    $o = \Runtime\Unsafe\addr($out);
+    $w = 0;
+    for ($i = 0; $i < $n; $i = $i + 1) {
+        $c = \Runtime\Unsafe\load_u8($p, $i);
+        if ($c === 37) {
+            if ($i + 2 < $n) {
+                $hi = \Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $i + 1)) - 48;
+                $lo = \Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $i + 2)) - 48;
+                if (($hi | $lo) < 16) {
+                    $c = ($hi << 4) | $lo;
+                    $i = $i + 2;
+                }
+            }
+        } elseif ($c === $plus) {
+            $c = 32;
+        }
+        \Runtime\Unsafe\store_u8($o, $w, $c);
+        $w = $w + 1;
     }
     return $out;
 }
