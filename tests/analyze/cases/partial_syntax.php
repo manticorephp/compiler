@@ -20,3 +20,6 @@ takes((new C())->m(?, 1));
 takes(C::s(1, ?));
 $g = 'f';
 takes($g(?, 1));
+
+function n(string $s): void {}
+n(f(?, 1));

@@ -11,13 +11,13 @@ namespace Parser\Ast;
  */
 final class PropertyDecl
 {
+    /** @var array<string, string> the file's `use` imports: docblock type names resolve against them */
+    public array $useAliases = [];
+
     /**
      * @param AttributeNode[] $attributes
      * @param PropertyHook[] $hooks
      */
-    /** @var array<string, string> the file's `use` imports: docblock type names resolve against them */
-    public array $useAliases = [];
-
     public function __construct(
         public readonly string $name,
         public readonly string $visibility,   // 'public' | 'protected' | 'private'

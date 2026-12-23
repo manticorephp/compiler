@@ -1,4 +1,4 @@
 <?php
 
-$o = null;
+$o = new stdClass();
 $x = $o?->m(?, 1);
