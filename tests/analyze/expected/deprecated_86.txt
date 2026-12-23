@@ -1,0 +1,57 @@
+tests/analyze/cases/deprecated_86.php:3:1: warning: Using "let" as a class name is deprecated
+tests/analyze/cases/deprecated_86.php:4:1: warning: Using "is" as a function name is deprecated since 8.6
+tests/analyze/cases/deprecated_86.php:5:1: warning: Using "_" as a constant name is deprecated since 8.6
+tests/analyze/cases/deprecated_86.php:6:1: warning: Using "_" as a class name is deprecated
+tests/analyze/cases/deprecated_86.php:8:49: warning: Returning from a finally block is deprecated
+tests/analyze/cases/deprecated_86.php:9:53: warning: Returning from a finally block is deprecated
+tests/analyze/cases/deprecated_86.php:10:37: warning: Returning from a finally block is deprecated
+tests/analyze/cases/deprecated_86.php:14:51: warning: Returning a value from a constructor is deprecated
+tests/analyze/cases/deprecated_86.php:15:36: warning: Returning a value from a destructor is deprecated
+tests/analyze/cases/deprecated_86.php:20:37: warning: Making a constructor a Generator is deprecated
+tests/analyze/cases/deprecated_86.php:21:36: warning: Making a destructor a Generator is deprecated
+tests/analyze/cases/deprecated_86.php:27:5: warning: Fine::__debugInfo(): return type is bare `array` — annotate its element type (`@return T[]`)
+tests/analyze/cases/deprecated_86.php:33:13: warning: Dbg::__debugInfo(): return type is bare `array` — annotate its element type (`@return T[]`)
+tests/analyze/cases/deprecated_86.php:33:13: warning: Returning null from Dbg::__debugInfo() is deprecated, make the return type non-nullable and return an empty array instead
+tests/analyze/cases/deprecated_86.php:34:14: warning: Returning null from Dbg2::__debugInfo() is deprecated, make the return type non-nullable and return an empty array instead
+tests/analyze/cases/deprecated_86.php:36:16: warning: Declaring class constant called 'namespace' is deprecated
+tests/analyze/cases/deprecated_86.php:37:21: warning: Declaring interface constant called 'namespace' is deprecated
+tests/analyze/cases/deprecated_86.php:38:16: warning: Declaring enum constant called 'namespace' is deprecated
+tests/analyze/cases/deprecated_86.php:40:1: warning: Calling a function "readonly" is deprecated since 8.6
+tests/analyze/cases/deprecated_86.php:41:1: warning: Calling a function "let" is deprecated since 8.6
+tests/analyze/cases/deprecated_86.php:43:1: warning: Calling a constant "is" is deprecated since 8.6
+tests/analyze/cases/deprecated_86.php:44:1: warning: Calling a constant "let" is deprecated since 8.6
+tests/analyze/cases/deprecated_86.php:45:1: warning: Calling a constant "_" is deprecated since 8.6
+tests/analyze/cases/deprecated_86.php:46:1: warning: define(): Argument #3 ($case_insensitive) is ignored and treated as false since declaration of case-insensitive constants is no longer supported, passing the argument explicitly is unnecessary
+tests/analyze/cases/deprecated_86.php:48:1: warning: Using "is" as a class alias is deprecated since 8.6
+tests/analyze/cases/deprecated_86.php:50:10: warning: Function is_double() is deprecated since 8.6, use is_float() instead
+tests/analyze/cases/deprecated_86.php:50:26: warning: Function is_long() is deprecated since 8.6, use is_int() instead
+tests/analyze/cases/deprecated_86.php:50:38: warning: Function is_integer() is deprecated since 8.6, use is_int() instead
+tests/analyze/cases/deprecated_86.php:50:53: warning: Function doubleval() is deprecated since 8.6, use floatval() instead
+tests/analyze/cases/deprecated_86.php:50:69: warning: Function strcoll() is deprecated since 8.6, use Collator::compare() instead
+tests/analyze/cases/deprecated_86.php:50:88: warning: Function metaphone() is deprecated since 8.6, use a userland phonetic matching library instead
+tests/analyze/cases/deprecated_86.php:51:10: warning: Function spl_object_hash() is deprecated since 8.6, consider using spl_object_id() instead
+tests/analyze/cases/deprecated_86.php:51:39: warning: Function spl_classes() is deprecated since 8.6, use ReflectionExtension::getClassNames() instead
+tests/analyze/cases/deprecated_86.php:53:10: warning: Constant SORT_LOCALE_STRING is deprecated since 8.6, use one of the Collator::*sort*() methods instead
+tests/analyze/cases/deprecated_86.php:55:10: warning: Calling is_a() with a string when $allow_string is false
+tests/analyze/cases/deprecated_86.php:55:32: warning: Calling is_a() with a string when $allow_string is false
+tests/analyze/cases/deprecated_86.php:55:61: warning: Calling is_subclass_of() with a string when $allow_string is false
+tests/analyze/cases/deprecated_86.php:59:1: warning: array_walk(): Passing an object for argument #1 $array to array_walk() is deprecated, call get_object_vars() first instead
+tests/analyze/cases/deprecated_86.php:59:12: error: argument 1 of array_walk(): Fine given, array expected
+tests/analyze/cases/deprecated_86.php:60:1: warning: array_walk_recursive(): Passing an object for argument #1 $array to array_walk_recursive() is deprecated, call get_object_vars() first instead
+tests/analyze/cases/deprecated_86.php:60:22: error: argument 1 of array_walk_recursive(): Fine given, array expected
+tests/analyze/cases/deprecated_86.php:62:1: warning: http_build_query(): Passing an object for argument #1 $data to http_build_query() is deprecated, call get_object_vars() first instead
+tests/analyze/cases/deprecated_86.php:63:1: warning: http_build_query(): object values within argument #1 $data to http_build_query() being interpreted as arrays is deprecated, instead the $data argument should be preprocessed with get_object_vars()
+tests/analyze/cases/deprecated_86.php:69:5: warning: Method ArrayIterator::ksort() is deprecated since 8.6
+tests/analyze/cases/deprecated_86.php:71:4: warning: Method ArrayIterator::asort() is deprecated since 8.6
+tests/analyze/cases/deprecated_86.php:71:18: warning: Method ArrayIterator::natsort() is deprecated since 8.6
+tests/analyze/cases/deprecated_86.php:71:34: warning: Method ArrayIterator::natcasesort() is deprecated since 8.6
+tests/analyze/cases/deprecated_86.php:71:54: warning: Method ArrayIterator::getFlags() is deprecated since 8.6
+tests/analyze/cases/deprecated_86.php:71:71: warning: Method ArrayIterator::setFlags() is deprecated since 8.6
+tests/analyze/cases/deprecated_86.php:72:4: warning: Method ArrayIterator::uasort() is deprecated since 8.6
+tests/analyze/cases/deprecated_86.php:72:34: warning: Method ArrayIterator::uksort() is deprecated since 8.6
+tests/analyze/cases/deprecated_86.php:78:6: warning: Method SplFileObject::fputcsv() is deprecated since 8.6
+tests/analyze/cases/deprecated_86.php:79:6: warning: Method SplFileObject::fgetcsv() is deprecated since 8.6
+tests/analyze/cases/deprecated_86.php:80:6: warning: Method SplFileObject::setCsvControl() is deprecated since 8.6
+tests/analyze/cases/deprecated_86.php:81:6: warning: Method SplFileObject::getCsvControl() is deprecated since 8.6
+
+Found 2 error(s), 53 warning(s).
