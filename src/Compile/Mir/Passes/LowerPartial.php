@@ -36,8 +36,26 @@ trait LowerPartial
      */
     private function lowerPartial(Expr $template, ?array $params, ?string $returnType, string $label, bool $lateBound = false, string $scope = ''): Node
     {
+        // Plain variables and literals need no wrapper: `use` takes them at creation. Anything else is evaluated
+        // once, in the wrapper's argument list, so the plan is made again.
+        $plan = new PartialPlan($template->span, true);
+        [$callee, $member] = $this->partialPlan($template, $params, $label, $lateBound, $plan);
+        if (!$plan->directly()) {
+            $plan = new PartialPlan($template->span, false);
+            [$callee, $member] = $this->partialPlan($template, $params, $label, $lateBound, $plan);
+        }
+        return $this->partialClosure($template, $plan, $callee, $member, $returnType, $scope);
+    }
+
+    /**
+     * Fill `$plan` for one partial site.
+     *
+     * @param ?AstParam[] $params
+     * @return array{?Expr, ?Expr} the callee and member name as the call spells them
+     */
+    private function partialPlan(Expr $template, ?array $params, string $label, bool $lateBound, PartialPlan $plan): array
+    {
         $span = $template->span;
-        $plan = new PartialPlan($span);
         $callee = null;
         $member = null;
         if ($template instanceof \Parser\Ast\Invoke) {
@@ -61,19 +79,26 @@ trait LowerPartial
         } else {
             $this->partialKnown($template->args, $params, $label, $plan);
         }
+        return [$callee, $member];
+    }
 
+    private function partialClosure(Expr $template, PartialPlan $plan, ?Expr $callee, ?Expr $member, ?string $returnType, string $scope): Node
+    {
+        $span = $template->span;
         if ($plan->errorClass !== '') {
             $message = new \Parser\Ast\StringLiteral($plan->errorMessage, $span);
             $body = [new ThrowStmt(Expr::new_($plan->errorClass, [$message], $span), $span)];
         } else {
             $call = $this->partialCall($template, $callee, $member, $plan->forward);
             $uses = [];
-            foreach ($plan->capNames as $n) { $uses[] = new ClosureUse($n, isset($plan->capByRef[$n]), $span); }
+            foreach ($plan->capNames as $n) {
+                if ($n !== 'this') { $uses[] = new ClosureUse($n, isset($plan->capByRef[$n]), $span); }
+            }
             $void = $returnType === 'void' || $returnType === 'never';
             $inner = Expr::closure(false, $plan->params, $uses, $returnType,
                 new AstBlock([$void ? new ExpressionStmt($call, $span) : new ReturnStmt($call, $span)]), $span);
             if ($scope !== '') { $this->partialScopes[\spl_object_id($inner)] = $scope; }
-            if ($plan->capNames === []) { return $this->lowerExpr($inner); }
+            if ($plan->inline || $plan->capNames === []) { return $this->lowerExpr($inner); }
             $body = [new ReturnStmt($inner, $span)];
         }
         $outer = [];
