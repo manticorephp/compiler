@@ -441,19 +441,28 @@ final class Encoder implements CodeEncoder
     }
 
     /**
-     * 64-bit logical-immediate field (N=1, immr, imms) for a single rotated run of ones, or -1.
-     * Element sizes below 64 are not generated.
+     * 64-bit logical-immediate field (N, immr, imms), or -1: a single rotated run of ones in an element of 64, 32, 16,
+     * 8, 4 or 2 bits, repeated (`0x00FF00FF00FF00FF`, `0x3F0000003F`).
      */
     public static function bitmask(int $v): int
     {
         if ($v === 0 || $v === -1) {
             return -1;
         }
+        $e = 64;
+        while ($e > 2) {
+            $h = $e >> 1;
+            $m = (1 << $h) - 1;
+            if ((($v >> $h) & $m) !== ($v & $m)) {
+                break;
+            }
+            $e = $h;
+        }
         $n = 0;
         $s = -1;
-        for ($i = 0; $i < 64; $i++) {
+        for ($i = 0; $i < $e; $i++) {
             $bit = ($v >> $i) & 1;
-            $prev = ($v >> (($i + 63) & 63)) & 1;
+            $prev = ($v >> (($i + $e - 1) & ($e - 1))) & 1;
             $n += $bit;
             if ($bit === 1 && $prev === 0) {
                 if ($s >= 0) {
@@ -462,7 +471,8 @@ final class Encoder implements CodeEncoder
                 $s = $i;
             }
         }
-        return (1 << 22) | (((64 - $s) & 63) << 16) | (($n - 1) << 10);
+        // imms: the element size as leading ones, then the run's length - 1
+        return ($e === 64 ? 1 << 22 : 0) | ((($e - $s) & ($e - 1)) << 16) | (((-2 * $e) & 0x3F | ($n - 1)) << 10);
     }
 
     private function logical(int $imm): int
