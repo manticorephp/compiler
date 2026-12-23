@@ -1583,7 +1583,7 @@ trait InferScans
                 // floored every array parameter of every method once a module had one dynamic method call, and
                 // each direct caller then rebuilt its array as cells per call. A BY-REF parameter still counts:
                 // the callee writes the caller's buffer, which a conformed copy would not carry back.
-                if (!$this->byRefParamKey($key) && $synth) { continue; }
+                if ($synth) { continue; }
                 // A self-recursive / forwarded arg whose OWN element type is
                 // still unknown (a recursive `f($a,...)` passing its own bare
                 // `array` param, or a vec[unknown]) carries NO element info — it
