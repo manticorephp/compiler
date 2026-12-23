@@ -14,6 +14,9 @@ namespace Parser\Ast;
  */
 final class ClassDecl
 {
+    /** @var array<string, string> the file's `use` imports: docblock type names resolve against them */
+    public array $useAliases = [];
+
     /**
      * @param string[]        $implements        FQN list (empty for interface/trait)
      * @param string[]        $extends           FQN list (interfaces extend many, classes at most one)

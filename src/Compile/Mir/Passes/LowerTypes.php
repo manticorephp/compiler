@@ -1071,16 +1071,26 @@ trait LowerTypes
     {
         $t = \Analyze\DocType::tag($doc, $tag, $varName, $unnamedOnly);
         if ($t === null || $doc === null) { return $t; }
-        if ($tag !== '@param' && $tag !== '@param-out' && $tag !== '@return') { return $t; }
-        if (!\str_contains($doc, '@template')) { return $t; }
+        if ($tag !== '@param' && $tag !== '@param-out' && $tag !== '@return') { return $this->importedDocType($t); }
+        if (!\str_contains($doc, '@template')) { return $this->importedDocType($t); }
         $m = [];
-        if (\preg_match_all('/@template\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+of\s+([^\s*]+))?/', $doc, $m) < 1) { return $t; }
+        if (\preg_match_all('/@template\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+of\s+([^\s*]+))?/', $doc, $m) < 1) { return $this->importedDocType($t); }
         foreach ($m[1] as $i => $name) {
             $bound = $m[2][$i] ?? '';
             $sub = $bound !== '' ? $bound : 'mixed';
             $t = \preg_replace('/(?<![A-Za-z0-9_\\\\$])' . $name . '(?![A-Za-z0-9_\\\\])/', $sub, $t) ?? $t;
         }
-        return $t;
+        return $this->importedDocType($t);
+    }
+
+    /** A docblock type with its imported names spelled out, as the parser does for a native hint. */
+    private function importedDocType(string $type): string
+    {
+        foreach ($this->currentDeclAliases as $short => $full) {
+            // not after `\` or `$`, and not a shape key (`array{Name: int}`)
+            $type = \preg_replace('/(?<![A-Za-z0-9_\\\\$-])' . $short . '(?![A-Za-z0-9_-])(?!\??\s*:)/', $full, $type) ?? $type;
+        }
+        return $type;
     }
 
     /**

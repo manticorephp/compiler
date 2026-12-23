@@ -40,6 +40,10 @@ final class Infer
         if ($e instanceof Variable) {
             return $this->scope === null ? Ty::unknown() : $this->scope->typeOf($e->name);
         }
+        // `f(?, 1)` / `f(...)` make a closure, not the call's result
+        if (($e instanceof CallExpr || $e instanceof StaticCall || $e instanceof MethodCallExpr) && self::makesClosure($e->args)) {
+            return new Ty(Ty::KIND_OBJECT, false, 'Closure');
+        }
         if ($e instanceof PropertyAccess) { return $this->propertyTy($e); }
         if ($e instanceof MethodCallExpr) { return $this->methodTy($e); }
         if ($e instanceof IntLiteral) { return new Ty(Ty::KIND_INT); }
@@ -68,6 +72,12 @@ final class Infer
         if ($e instanceof BinaryOp) { return $this->binaryTy($e); }
         if ($e instanceof UnaryOp) { return $this->unaryTy($e); }
         return Ty::unknown();
+    }
+
+    /** @param Expr[] $args */
+    private static function makesClosure(array $args): bool
+    {
+        return Expr::isPartial($args) || (\count($args) === 1 && $args[0] instanceof \Parser\Ast\Ellipsis);
     }
 
     private function propertyTy(PropertyAccess $e): Ty

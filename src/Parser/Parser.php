@@ -803,7 +803,7 @@ final class Parser
 
         $this->expect(TokenKind::CloseBrace, "expected '}' to close class body");
 
-        return new ClassDecl(
+        $decl = new ClassDecl(
             $kindKw,
             $name,
             $extends,
@@ -825,6 +825,8 @@ final class Parser
             $acc->errorMembers,
             $this->pos > 0 ? $this->tokens[$this->pos - 1]->line : 0,
         );
+        $decl->useAliases = $this->useAliases;
+        return $decl;
     }
 
     /** Parse one class member into $acc (strict and tolerant share it). */
@@ -1071,6 +1073,7 @@ final class Parser
                 $docComment,
                 $hooks,
             );
+            $out[\count($out) - 1]->useAliases = $this->useAliases;
             if ($last) { return $out; }
             $this->advance(); // ','
         }
@@ -1213,7 +1216,7 @@ final class Parser
         } else {
             $this->expect(TokenKind::Semicolon, "expected ';' on abstract / interface method");
         }
-        return new MethodDecl(
+        $method = new MethodDecl(
             $nameTok->lexeme,
             $modifiers->visibility,
             $modifiers->isStatic,
@@ -1230,6 +1233,8 @@ final class Parser
             $this->pos > 0 ? $this->tokens[$this->pos - 1]->line : 0,
             $this->tokensCountArgs($bodyFrom, $this->pos),
         );
+        $method->useAliases = $this->useAliases;
+        return $method;
     }
 
     /**
@@ -1316,6 +1321,7 @@ final class Parser
             $lazyBody,
             $this->tokensCountArgs($bodyFrom, $this->pos),
         );
+        $decl->useAliases = $this->useAliases;
         return Stmt::function_($decl, $startSpan);
     }
 
@@ -2807,6 +2813,7 @@ final class Parser
                 if ($this->collectNames === 1) { $this->noteMemberUse($nameTok, $this->check(TokenKind::OpenParen) ? 'method' : 'prop'); }
                 if ($this->check(TokenKind::OpenParen)) {
                     $args = $this->parseArgList();
+                    if ($nullsafe) { $this->refuseClosureOf($args, 'Cannot combine nullsafe operator with Closure creation'); }
                     $left = Expr::methodCall($left, $name, $args, $nullsafe, $this->end($span, $left));
                 } else {
                     $left = Expr::propertyAccess($left, $name, $nullsafe, $this->end($span, $left));
@@ -2904,12 +2911,50 @@ final class Parser
             }
         }
         $this->expect(TokenKind::CloseParen, "expected ')' after arguments");
+        $misplaced = Expr::partialOrderError($args);
+        if ($misplaced !== '') { throw $this->error($misplaced); }
         $spread = false;
         foreach ($args as $a) {
             if ($a->kind === 'Spread') { $spread = true; }
             elseif ($spread && $a->kind === 'NamedArg') { self::$sawNamedSpread = true; }
         }
         return $args;
+    }
+
+    /** A bare `?` or `...` standing as a whole argument. Kept apart from parseArg so nesting costs no extra frame. */
+    private function atPlaceholder(): bool
+    {
+        if (!$this->check(TokenKind::Question) && !$this->check(TokenKind::Ellipsis)) { return false; }
+        $next = $this->tokens[$this->pos + 1] ?? null;
+        return $next !== null && ($next->kind === TokenKind::Comma || $next->kind === TokenKind::CloseParen);
+    }
+
+    private function parsePlaceholder(): Expr
+    {
+        $span = $this->span();
+        $tok = $this->advance();
+        return $tok->kind === TokenKind::Question ? new \Parser\Ast\Placeholder($this->end($span)) : Expr::ellipsis($this->end($span));
+    }
+
+    /** A named argument's value: `name: ?` or an expression. */
+    private function parsePartialValue(): Expr
+    {
+        $next = $this->tokens[$this->pos + 1] ?? null;
+        if ($this->check(TokenKind::Question) && $next !== null
+            && ($next->kind === TokenKind::Comma || $next->kind === TokenKind::CloseParen)) {
+            $span = $this->span();
+            $this->advance();
+            return new \Parser\Ast\Placeholder($this->end($span));
+        }
+        return $this->parseExpression();
+    }
+
+    /** @param Expr[] $args */
+    private function refuseClosureOf(array $args, string $message): void
+    {
+        if (Expr::isPartial($args) || (\count($args) === 1 && $args[0]->kind === 'Ellipsis')) {
+            throw $this->error($message);
+        }
     }
 
     /** A call anywhere in the process names an argument after a spread (`f(...$a, name: v)`):
@@ -2923,6 +2968,7 @@ final class Parser
      */
     private function parseArg(): Expr
     {
+        if ($this->atPlaceholder()) { return $this->parsePlaceholder(); }
         // Argument spread: `f(...$args)`. The `(...)` form for first-
         // class callables is handled separately in parseArgList.
         if ($this->check(TokenKind::Ellipsis)) {
@@ -2942,7 +2988,7 @@ final class Parser
                 $span = $this->span();
                 $name = $this->advance()->lexeme;
                 $this->advance(); // ':'
-                $value = $this->parseExpression();
+                $value = $this->parsePartialValue();
                 return Expr::namedArg($name, $value, $this->end($span));
             }
         }
@@ -3588,6 +3634,7 @@ final class Parser
         if ($this->check(TokenKind::OpenParen)) {
             $args = $this->parseArgList();
         }
+        $this->refuseClosureOf($args, 'Cannot create Closure for new expression');
         return Expr::new_($class, $args, $this->end($span));
     }
 
@@ -4409,7 +4456,7 @@ final class Parser
     }
 
     /** Nesting cap in tolerant mode, one unit per level (a statement, a block-or-statement body, an else-if arm, an expression re-entering the operator ladder, a prefix-operator operand, a DNF group). Deeper input throws ONE ParseError, which unwinds to the nearest statement boundary and is skipped from there. */
-    private const MAX_DEPTH = 1000;
+    private const MAX_DEPTH = 800;
 
     /**
      * Tolerant statement boundary. A ParseError (a construct that cannot recover

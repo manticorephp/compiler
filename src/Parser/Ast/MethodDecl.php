@@ -11,6 +11,9 @@ namespace Parser\Ast;
  */
 final class MethodDecl
 {
+    /** @var array<string, string> the file's `use` imports: docblock type names resolve against them */
+    public array $useAliases = [];
+
     /**
      * @param Param[]         $params
      * @param AttributeNode[] $attributes

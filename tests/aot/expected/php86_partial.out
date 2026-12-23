@@ -1,0 +1,63 @@
+-- eager
+eval x
+made
+f(1,x,c)[] n=2
+f(1,x,c)[] n=2
+(int $a) req=1
+-- rest
+(int $a, $b=5, $c='c', ...$r) req=1
+f(2,3,4)[5] n=4
+($c='c', ...$r) req=0
+f(1,2,3)[4] n=4
+($b, $c) req=2
+f(1,2,3)[] n=3
+193
+19100
+129
+-- named
+($c) req=1
+f(7,5,z)[] n=3
+eval B
+(int $a) req=1
+f(8,B,c)[] n=2
+($c, $b) req=2
+12030
+-- variadic
+($x, $a0, $a1) req=3
+[1,2,3]
+($a0, ...$a) req=1
+[1]
+-- errors
+ArgumentCountError: Partial application of g() expects at most 3 arguments, 5 given
+ArgumentCountError: Partial application of g() expects at least 2 arguments, 1 given
+ArgumentCountError: g(): Argument #2 ($b) not passed
+Error: Unknown named parameter $z
+Error: Named parameter $a overwrites previous placeholder
+-- byref
+(string &$x) req=1
+ab
+ac
+-- void, partial of partial, value callables
+w1
+NULL
+void
+PQ3
+xy3
+1
+eval first
+first/second
+m/n
+-- stdlib
+bonono
+zbc
+Array
+(
+    [0] => aa
+    [1] => bb
+)
+bool(true)
+-- one site, many closures
+0-0
+1-10
+2-20
+180000 flat
