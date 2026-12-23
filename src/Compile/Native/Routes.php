@@ -62,6 +62,9 @@ final class Routes
      */
     public const REACH = [
         'var_dump' => ['__mc_dtoa_core', '__nat_dump_object', self::VAR_DUMP_LIST, '__mir_var_dump'],
+        // LowerExprs: the checked argument of `getenv($name)` / `putenv($assignment)`
+        'getenv' => ['__mc_env_name'],
+        'putenv' => ['__mc_env_assignment'],
         'var_export' => ['__mc_dtoa_core', '__mc_var_export_qstr', '__nat_export_object', '__nat_var_export_dyn'],
         'print_r' => ['__nat_print_r_object', '__nat_print_r_dyn', '__nat_debug_info'],
         'set_exception_handler' => ['__nat_call_dyn', '__nat_xh_dispatch', '__nat_xh_stack'],
