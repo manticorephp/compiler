@@ -67,7 +67,7 @@ final class SensitiveParameterValue
     public function __debugInfo(): array { return []; }
 }
 
-#[Attribute(Attribute::TARGET_METHOD | Attribute::TARGET_PROPERTY)]
+#[Attribute(Attribute::TARGET_METHOD | Attribute::TARGET_PROPERTY | Attribute::TARGET_CLASS_CONSTANT)]
 final class Override
 {
     public function __construct() {}

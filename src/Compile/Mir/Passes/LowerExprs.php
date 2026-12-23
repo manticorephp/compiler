@@ -274,6 +274,7 @@ trait LowerExprs
                 return $chain;
             }
             if ($fn === 'unset') {
+                foreach ($expr->args as $a) { $this->checkConstWrite($a); }
                 // `unset($GLOBALS['x'])` nulls the module cell — Unset_ itself has
                 // no idea what a cell is and silently no-ops on one.
                 $ts = [];
@@ -302,6 +303,11 @@ trait LowerExprs
                 // offsetGet() only when that says yes. Only over a side-effect-free
                 // subscript, which is read twice here.
                 $arg = $expr->args[0];
+                // `empty($o->p)` is `!($o->p ?? false)`: `__isset` before `__get`, the receiver once.
+                if ($arg instanceof \Parser\Ast\PropertyAccess && !$arg->nullsafe) {
+                    return new Not_($this->lowerNullCoalesce(new \Parser\Ast\NullCoalesce($arg,
+                        new \Parser\Ast\BoolLiteral(false, $arg->span), $arg->span)));
+                }
                 // `empty($a[$k]->p)` over a missing element is true, not an Error: a property behind a chain probes the same way.
                 if (($arg->kind === 'ArrayAccess' || ($arg instanceof \Parser\Ast\PropertyAccess && $arg->object->kind !== 'Variable'))
                     && $this->astIsPlainRead($arg)) {
@@ -313,6 +319,14 @@ trait LowerExprs
                     );
                 }
                 return new Not_($this->markProbe($this->lowerExpr($arg)));
+            }
+            // A NUL in the name is php's ValueError; the builtin below would cut the C string there.
+            if (($fnBare === 'getenv' || $fnBare === 'putenv') && \count($expr->args) > 0 && $expr->args[0]->kind !== 'Spread'
+                && ($fn === $fnBare || !$this->declaresFnCi($fn))) {
+                $args = [new Call($fnBare === 'getenv' ? '__mc_env_name' : '__mc_env_assignment',
+                    [$this->lowerExpr($expr->args[0])], Type::string_())];
+                for ($i = 1; $i < \count($expr->args); $i++) { $args[] = $this->lowerExpr($expr->args[$i]); }
+                return new Call($fnBare, $args, Type::unknown());
             }
             // By-ref `sscanf($str, $fmt, $a, $b, …)` — the array-return form
             // (`$r = sscanf($s, $f)`) is a plain stdlib call; the trailing-lvalue

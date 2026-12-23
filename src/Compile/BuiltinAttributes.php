@@ -43,7 +43,8 @@ final class BuiltinAttributes
                                        | self::TARGET_METHOD | self::TARGET_CLASS_CONSTANT
                                        | self::TARGET_CONSTANT,
             'NoDiscard'               => self::TARGET_FUNCTION | self::TARGET_METHOD,
-            'Override'                => self::TARGET_METHOD | self::TARGET_PROPERTY,
+            'Override'                => self::TARGET_METHOD | self::TARGET_PROPERTY
+                                       | self::TARGET_CLASS_CONSTANT,
             'SensitiveParameter'      => self::TARGET_PARAMETER,
             'ReturnTypeWillChange'    => self::TARGET_METHOD,
             'AllowDynamicProperties'  => self::TARGET_CLASS,

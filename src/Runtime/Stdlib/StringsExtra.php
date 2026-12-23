@@ -1569,7 +1569,7 @@ function utf8_encode(string $string): string
 }
 
 /** `chop()` — the alias of rtrim(). */
-function chop(string $string, string $characters = " \n\r\t\v\x00"): string
+function chop(string $string, string $characters = " \f\n\r\t\x0B\0"): string
 {
     return \rtrim($string, $characters);
 }

@@ -1,0 +1,62 @@
+array_filter ! ValueError: array_filter(): Argument #3 ($mode) must be one of ARRAY_FILTER_USE_VALUE, ARRAY_FILTER_USE_KEY, or ARRAY_FILTER_USE_BOTH
+array_change_key_case ! ValueError: array_change_key_case(): Argument #2 ($case) must be either CASE_LOWER or CASE_UPPER
+pathinfo ! ValueError: pathinfo(): Argument #2 ($flags) must be one of the PATHINFO_* constants
+pathinfo0 ! ValueError: pathinfo(): Argument #2 ($flags) must be one of the PATHINFO_* constants
+scandir ! ValueError: scandir(): Argument #2 ($sorting_order) must be one of the SCANDIR_SORT_ASCENDING, SCANDIR_SORT_DESCENDING, or SCANDIR_SORT_NONE constants
+getenv ! ValueError: getenv(): Argument #1 ($name) must not contain any null bytes
+putenv ! ValueError: putenv(): Argument #1 ($assignment) must not contain any null bytes
+parse_str ! ValueError: parse_str(): Argument #1 ($string) must not contain any null bytes
+proc_open ! ValueError: proc_open(): Argument #4 ($cwd) must not contain any null bytes
+openlog ! ValueError: openlog(): Argument #1 ($prefix) must not contain any null bytes
+file_exists ! ValueError: file_exists(): Argument #1 ($filename) must not contain any null bytes
+is_file ! ValueError: is_file(): Argument #1 ($filename) must not contain any null bytes
+is_dir ! ValueError: is_dir(): Argument #1 ($filename) must not contain any null bytes
+is_link ! ValueError: is_link(): Argument #1 ($filename) must not contain any null bytes
+is_readable ! ValueError: is_readable(): Argument #1 ($filename) must not contain any null bytes
+is_writable ! ValueError: is_writable(): Argument #1 ($filename) must not contain any null bytes
+is_writeable ! ValueError: is_writeable(): Argument #1 ($filename) must not contain any null bytes
+is_executable ! ValueError: is_executable(): Argument #1 ($filename) must not contain any null bytes
+filesize ! ValueError: filesize(): Argument #1 ($filename) must not contain any null bytes
+filemtime ! ValueError: filemtime(): Argument #1 ($filename) must not contain any null bytes
+fileatime ! ValueError: fileatime(): Argument #1 ($filename) must not contain any null bytes
+filectime ! ValueError: filectime(): Argument #1 ($filename) must not contain any null bytes
+fileperms ! ValueError: fileperms(): Argument #1 ($filename) must not contain any null bytes
+fileinode ! ValueError: fileinode(): Argument #1 ($filename) must not contain any null bytes
+fileowner ! ValueError: fileowner(): Argument #1 ($filename) must not contain any null bytes
+filegroup ! ValueError: filegroup(): Argument #1 ($filename) must not contain any null bytes
+filetype ! ValueError: filetype(): Argument #1 ($filename) must not contain any null bytes
+stat ! ValueError: stat(): Argument #1 ($filename) must not contain any null bytes
+lstat ! ValueError: lstat(): Argument #1 ($filename) must not contain any null bytes
+number_format- = '0'
+number_format+ ! ValueError: number_format(): Argument #2 ($decimals) must be between -2147483648 and 2147483647
+number_format-big ! ValueError: number_format(): Argument #2 ($decimals) must be between -2147483648 and 2147483647
+linkinfo ! ValueError: linkinfo(): Argument #1 ($path) must not be empty
+setlocale_nul ! ValueError: setlocale(): Argument #2 ($locales) must not contain any null bytes
+setlocale_arr = 'C'
+[c][a][a][b][c]array_intersect = 2
+ini_get_all = array (
+  0 => 'global_value',
+  1 => 'local_value',
+  2 => 'builtin_default_value',
+  3 => 'access',
+)
+pathinfo 3 ! ValueError: pathinfo(): Argument #2 ($flags) must be only one of the PATHINFO_* constants
+pathinfo 5 ! ValueError: pathinfo(): Argument #2 ($flags) must be only one of the PATHINFO_* constants
+pathinfo 16 ! ValueError: pathinfo(): Argument #2 ($flags) must be one of the PATHINFO_* constants
+pathinfo -1 ! ValueError: pathinfo(): Argument #2 ($flags) must be one of the PATHINFO_* constants
+pathinfo 1 = '/a'
+pathinfo 2 = 'b.c'
+pathinfo 4 = 'c'
+pathinfo 8 = 'b'
+filter_nullcb ! ValueError: array_filter(): Argument #3 ($mode) must be one of ARRAY_FILTER_USE_VALUE, ARRAY_FILTER_USE_KEY, or ARRAY_FILTER_USE_BOTH
+sleepbig ! ValueError: sleep(): Argument #1 ($seconds) must be between 0 and 4294967295
+setlocale_emptyarr = false
+ini_precision = array (
+  'global_value' => '14',
+  'local_value' => '14',
+  'builtin_default_value' => '14',
+  'access' => 7,
+)
+file_exists_ok = true
+getenv_ok = '1'
+file_put_full = false

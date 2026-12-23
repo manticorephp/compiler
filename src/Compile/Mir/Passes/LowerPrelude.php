@@ -467,11 +467,19 @@ trait LowerPrelude
         $names = $this->walkableClassesDerivedFirst();
         $body = '';
         $sawDebugInfo = false;
+        foreach ($this->enumTable as $ename => $_ed) {
+            if ($this->declaresMethod($ename, '__debugInfo')) { $sawDebugInfo = true; }
+        }
+        $enumDebug = !$sawDebugInfo ? '' : "if (method_exists(\$v, '__debugInfo')) {\n"
+            . "    \$dd = \$v->__debugInfo();\n"
+            . "    echo 'enum(', \$en, ') (', (string)count(\$dd), \") {\\n\";\n"
+            . "    __mir_dump_debug_body(\$dd, \$indent);\n"
+            . "    echo \$pad, \"}\\n\"; return;\n  } ";
         $dispatch = "function __mir_dump_object(mixed \$v, int \$indent): void {\n"
             . "  \$pad = ''; \$jj = 0; while (\$jj < \$indent) { \$pad = \$pad . '  '; \$jj = \$jj + 1; }\n"
             // An enum-case singleton renders `enum(Enum::Case)` — detected via its
             // class descriptor before the class-id dispatch (enums aren't classes here).
-            . "  \$en = __mir_enum_name(\$v); if (\$en !== '') { echo 'enum(', \$en, \")\\n\"; return; }\n"
+            . "  \$en = __mir_enum_name(\$v); if (\$en !== '') { " . $enumDebug . "echo 'enum(', \$en, \")\\n\"; return; }\n"
             . "  if (\$v instanceof \\Closure) { echo \"object(Closure)#1 (0) {\\n\", \$pad, \"}\\n\"; return; }\n"
             . "  switch (__mir_object_class_id(\$v)) {\n";
         $arm = 0;
@@ -922,6 +930,7 @@ trait LowerPrelude
             . "    \$d = (array)\$v;\n"
             . "    \$head = substr(\$en, 0, (int)strrpos(\$en, '::')) . ' Enum';\n"
             . "    if (array_key_exists('value', \$d)) { \$head = \$head . (is_int(\$d['value']) ? ':int' : ':string'); }\n"
+            . "    if (method_exists(\$v, '__debugInfo')) { \$d = \$v->__debugInfo(); }\n"
             . "    return __mir_print_r_obj_map(\$head, \$d, \$indent, \$pad);\n"
             . "  }\n"
             // A closure carries no property table.

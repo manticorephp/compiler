@@ -265,6 +265,7 @@ function __mc_stat_buf_array(\Ffi\Ptr $buf): array
  */
 function stat(string $filename): array|false
 {
+    __mc_no_nul($filename, 'stat', '#1 ($filename)');
     \__mc_offload_cancel_point();
     $buf = \Runtime\Libc\calloc(\__mc_stat_off(11) + 64, 1);
     if ($buf === null) {
@@ -285,6 +286,7 @@ function stat(string $filename): array|false
  */
 function lstat(string $filename): array|false
 {
+    __mc_no_nul($filename, 'lstat', '#1 ($filename)');
     \__mc_offload_cancel_point();
     $buf = \Runtime\Libc\calloc(\__mc_stat_off(11) + 64, 1);
     if ($buf === null) {
@@ -322,48 +324,56 @@ function fstat(\Resource $stream): array|false
 /** Size of a file in bytes, or false on failure. */
 function filesize(string $filename): int|false
 {
+    __mc_no_nul($filename, 'filesize', '#1 ($filename)');
     return \__mc_stat_at($filename, \__mc_stat_off(10));
 }
 
 /** Last-modification time as a Unix timestamp, or false on failure. */
 function filemtime(string $filename): int|false
 {
+    __mc_no_nul($filename, 'filemtime', '#1 ($filename)');
     return \__mc_stat_at($filename, \__mc_stat_off(8));
 }
 
 /** Last-access time as a Unix timestamp, or false on failure. */
 function fileatime(string $filename): int|false
 {
+    __mc_no_nul($filename, 'fileatime', '#1 ($filename)');
     return \__mc_stat_at($filename, \__mc_stat_off(7));
 }
 
 /** Inode-change time as a Unix timestamp, or false on failure. */
 function filectime(string $filename): int|false
 {
+    __mc_no_nul($filename, 'filectime', '#1 ($filename)');
     return \__mc_stat_at($filename, \__mc_stat_off(9));
 }
 
 /** Owner uid, or false on failure. */
 function fileowner(string $filename): int|false
 {
+    __mc_no_nul($filename, 'fileowner', '#1 ($filename)');
     return \__mc_stat_at($filename, \__mc_stat_off(5), 4);
 }
 
 /** Group gid, or false on failure. */
 function filegroup(string $filename): int|false
 {
+    __mc_no_nul($filename, 'filegroup', '#1 ($filename)');
     return \__mc_stat_at($filename, \__mc_stat_off(6), 4);
 }
 
 /** Inode number, or false on failure. */
 function fileinode(string $filename): int|false
 {
+    __mc_no_nul($filename, 'fileinode', '#1 ($filename)');
     return \__mc_stat_at($filename, \__mc_stat_off(4));
 }
 
 /** Full st_mode (type bits included, as php.net returns), or false on failure. */
 function fileperms(string $filename): int|false
 {
+    __mc_no_nul($filename, 'fileperms', '#1 ($filename)');
     $m = \__mc_stat_mode($filename);
     if ($m < 0) {
         return false;
@@ -374,6 +384,7 @@ function fileperms(string $filename): int|false
 /** Whether $filename is a directory. */
 function is_dir(string $filename): bool
 {
+    __mc_no_nul($filename, 'is_dir', '#1 ($filename)');
     $m = \__mc_stat_mode($filename);
     return $m >= 0 && ($m & 0170000) === 0040000;
 }
@@ -381,6 +392,7 @@ function is_dir(string $filename): bool
 /** Whether $filename is a regular file. */
 function is_file(string $filename): bool
 {
+    __mc_no_nul($filename, 'is_file', '#1 ($filename)');
     $m = \__mc_stat_mode($filename);
     return $m >= 0 && ($m & 0170000) === 0100000;
 }
@@ -388,6 +400,7 @@ function is_file(string $filename): bool
 /** Whether $filename is a symbolic link (lstat: the link itself, not its target). */
 function is_link(string $filename): bool
 {
+    __mc_no_nul($filename, 'is_link', '#1 ($filename)');
     $m = \__mc_stat_mode($filename, true);
     return $m >= 0 && ($m & 0170000) === 0120000;
 }
@@ -395,6 +408,7 @@ function is_link(string $filename): bool
 /** php.net filetype(): fifo/char/dir/block/file/link/socket/unknown, or false. */
 function filetype(string $filename): string|false
 {
+    __mc_no_nul($filename, 'filetype', '#1 ($filename)');
     $m = \__mc_stat_mode($filename, true);
     if ($m < 0) {
         return false;
@@ -649,6 +663,9 @@ function __mc_strcmp_bytes(string $a, string $b): int
  */
 function scandir(string $directory, int $sorting_order = 0, mixed $context = null): array|false
 {
+    if ($sorting_order < 0 || $sorting_order > 2) {
+        throw new \ValueError('scandir(): Argument #2 ($sorting_order) must be one of the SCANDIR_SORT_ASCENDING, SCANDIR_SORT_DESCENDING, or SCANDIR_SORT_NONE constants');
+    }
     if (\__mc_offload_active()) {
         \__mc_offload_cancel_point();
         $slot = \Runtime\Libc\calloc(1, 8);
@@ -702,4 +719,26 @@ function __mc_scandir_sort(array $out, int $sorting_order): array
         });
     }
     return $out;
+}
+
+/** php: a NUL byte in a path or a name is a ValueError, never a silently cut C string. */
+function __mc_no_nul(string $value, string $fn, string $arg): void
+{
+    if (\str_contains($value, "\0")) {
+        throw new \ValueError($fn . '(): Argument ' . $arg . ' must not contain any null bytes');
+    }
+}
+
+/** `getenv($name)`'s argument, checked. */
+function __mc_env_name(string $name): string
+{
+    __mc_no_nul($name, 'getenv', '#1 ($name)');
+    return $name;
+}
+
+/** `putenv($assignment)`'s argument, checked. */
+function __mc_env_assignment(string $assignment): string
+{
+    __mc_no_nul($assignment, 'putenv', '#1 ($assignment)');
+    return $assignment;
 }
