@@ -132,7 +132,8 @@ Compute-heavy code already runs 2–50× faster than php 8.5; associative arrays
 - [x] Ownership redesign: every value has one owner at each program point; generators,
       exceptions and `finally` release correctly
 - [ ] Self-describing values in erased (`mixed`) channels — root of many open bugs
-- [ ] References that agree with their target's representation
+- [ ] References that agree with their target's representation (open list: "Still open" in
+      [`design/reference-cells.md`](design/reference-cells.md#still-open-2026-12))
 - [x] Integer overflow: `+ - *`, `++ --`, unary `-`, `abs()` on `int` throw `ArithmeticError` (a documented difference: php promotes to float; see `docs/differences.md`). Results that feed a float context promote like php. Opt-in wrap: `Manticore\wrapping_*`
 - [ ] `int` overflow that promotes to float in an int context (needs value-range analysis and an `int|float` repr; design: `docs/design/numeric-vra.md`), `**` overflow
 - [ ] Visibility enforcement (`__get` on inaccessible members, `(array)` key mangling)

@@ -3252,6 +3252,30 @@ final class EmitLlvm implements EmitVisitor
      * @var Node[]
      */
     private array $preEvalNodes = [];
+
+    /** @var \Compile\Mir\DynProp_[] `$o->$name` copies owed a store back after the enclosing call */
+    private array $dynBack = [];
+    /** @var string[] their scratch slots */
+    private array $dynBackSlots = [];
+    /** @var string[] state slots: 0 nothing, 1 receiver / name captured, 2 and a copy to store back */
+    private array $dynBackFlags = [];
+    /** @var string[] "the copy was converted for the callee" slots */
+    private array $dynBackConv = [];
+    /** @var string[] the converted scratch ('' = none) */
+    private array $dynBackTmps = [];
+    private int $dynCallDepth = 0;
+    /* By-reference scratch copies of the call being emitted, converted back on its throw edge too
+     * ({@see EmitLlvmLocals::noteThrowBack}). Parallel lists. */
+    /** @var string[] "the scratch is filled" slots */
+    private array $throwBackFlags = [];
+    /** @var string[] slots holding the caller's slot address */
+    private array $throwBackAddrs = [];
+    /** @var string[] the scratch */
+    private array $throwBackTmps = [];
+    /** @var array<int, ?Type> the caller's type: write a cell scratch back into it; null: rebox a raw one */
+    private array $throwBackTypes = [];
+    /** @var string[] slots holding an erased array base ('' = none) */
+    private array $throwBackBases = [];
     /** @var string[] */
     private array $preEvalRegs = [];
     /** @var string[] */
@@ -3288,6 +3312,12 @@ final class EmitLlvm implements EmitVisitor
                 return '';
             }
         }
+        $dynMark = \count($this->dynBack);
+        $throwMark = \count($this->throwBackTmps);
+        $k = $n->kind;
+        $dynCall = $k === Node::KIND_CALL || $k === Node::KIND_METHOD_CALL || $k === Node::KIND_STATIC_CALL
+            || $k === Node::KIND_NEW_OBJ || $k === Node::KIND_INVOKE;
+        if ($dynCall) { $this->dynCallDepth = $this->dynCallDepth + 1; }
         if ($this->ehOn) {
             $out = $this->emitNodeEh($n);
         } elseif ($this->irCensus) {
@@ -3295,6 +3325,12 @@ final class EmitLlvm implements EmitVisitor
         } else {
             $out = $n->accept($this);
             if ($this->cellGuard) { $this->markCellCalleeResult($n); }
+        }
+        if ($dynCall) {
+            $this->dynCallDepth = $this->dynCallDepth - 1;
+            if (\count($this->dynBack) > $dynMark || \count($this->throwBackTmps) > $throwMark) {
+                $out = $this->wrapDynBack($out, $dynMark, $throwMark, $n);
+            }
         }
         foreach ($this->consumedOperands($n) as $op) {
             if ($op instanceof StoreLocal && \str_starts_with($op->name, '__fb_')) {
@@ -5105,17 +5141,22 @@ final class EmitLlvm implements EmitVisitor
             // and so did `static $v = []; fill($v)` and `global $g; fill($g)`,
             // which reached the same by-VALUE path and SIGSEGV'd.
             return isset($this->locals->slots[$a->name])
-                || $this->byRefGlobalCellOf($a->name) !== '';
+                || $this->byRefGlobalCellOf($a->name) !== '' || $this->isBoxedViewArg($a);
         }
         if ($a->kind === Node::KIND_PROPERTY_ACCESS) {
             $pa = $a;
             $cls = $pa->object->type->class ?? '';
-            return $cls !== '' && isset($this->classes[$cls]);
+            return ($cls !== '' && isset($this->classes[$cls])) || $this->erasedPropByRef($pa);
         }
         if ($a->kind === Node::KIND_ARRAY_ACCESS) {
             if ($this->arrayElemAddressable($a)) { return true; }
             // An element a callee keeps a reference to is handed over as its box, whatever the base's static type.
             return $a->refStored && $this->elemRefBoxable($a);
+        }
+        // `$o->$name` as a call argument ({@see EmitLlvmLocals::emitDynPropByRefAddr}); `=&`, `[&…]` and a
+        // by-ref return have no call to store back after, and keep their by-value handling.
+        if ($a->kind === Node::KIND_DYN_PROP) {
+            return $this->dynCallDepth > 0;
         }
         // A static property is an external-linkage global, and
         // {@see EmitLlvmLocals::byRefAddrOf} hands its address over. Not listed
@@ -5125,6 +5166,16 @@ final class EmitLlvm implements EmitVisitor
             return true;
         }
         return false;
+    }
+
+    /** A `$o->p` argument on an erased receiver: it goes as `$o->{'p'}` does ({@see EmitLlvmLocals::
+     *  emitDynPropByRefAddr}), since the holders may keep `$p` in different representations. */
+    private function erasedPropByRef(PropertyAccess_ $pa): bool
+    {
+        $k = $pa->object->type->kind;
+        // a plain local receiver has its own write-back ({@see EmitLlvmCalls::emitRefValueSlot})
+        return $this->dynCallDepth > 0 && $pa->type->kind === Type::KIND_CELL && $pa->object->kind !== Node::KIND_LOAD_LOCAL
+            && ($k === Type::KIND_CELL || $k === Type::KIND_UNKNOWN);
     }
 
     /** Will {@see EmitLlvmObjects::elemRefBoxAddr} answer a box for this element? Its refusals, in its order. */

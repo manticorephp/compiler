@@ -1,0 +1,19 @@
+f(): Argument #1 ($s) must be of type int, null given
+bool(false)
+string(5) "unset"
+C::m(): Argument #1 ($s) must be of type int, null given
+NULL
+C::sm(): Argument #1 ($s) must be of type int, null given
+NULL
+(): Argument #1 ($s) must be of type int, null given
+NULL
+NULL
+int(5)
+TypeError
+NULL
+int(7)
+int(7)
+TypeError
+string(3) "abc"
+TypeError
+string(3) "abc"

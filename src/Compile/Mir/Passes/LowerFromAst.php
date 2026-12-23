@@ -2109,6 +2109,15 @@ final class LowerFromAst implements Pass
             $n->finallyBody = $this->rebindRefTakenList($n->finallyBody, $taken, $fd);
             return;
         }
+        if ($n instanceof \Compile\Mir\Switch_) {
+            // an arm's body is a statement list, not a Block
+            $this->rebindRefTakenForeach($n->subject, $taken, $fd);
+            foreach ($n->arms as $arm) {
+                if ($arm->value !== null) { $this->rebindRefTakenForeach($arm->value, $taken, $fd); }
+                $arm->body = $this->rebindRefTakenList($arm->body, $taken, $fd);
+            }
+            return;
+        }
         foreach (Walk::children($n) as $c) { $this->rebindRefTakenForeach($c, $taken, $fd); }
     }
 
@@ -4816,7 +4825,7 @@ final class LowerFromAst implements Pass
                 [\Parser\Ast\Expr::assign(\Parser\Ast\Expr::variable($tmp, $span), $recvE, $span)], $span);
             $viaClass = new \Parser\Ast\DynamicStaticCall(\Parser\Ast\Expr::variable($tmp, $span), $m, $astArgs, $span);
             $viaObject = \Parser\Ast\Expr::methodCall(\Parser\Ast\Expr::variable($tmp, $span), $m, $astArgs, false, $span);
-            return $this->lowerExpr(\Parser\Ast\Expr::ternary($probe, $viaClass, $viaObject, $span));
+            return $this->desugaredChoice($this->lowerExpr(\Parser\Ast\Expr::ternary($probe, $viaClass, $viaObject, $span)));
         }
         $args = [];
         foreach ($astArgs as $a) { $args[] = $this->lowerExpr($a); }
@@ -8429,7 +8438,7 @@ final class LowerFromAst implements Pass
         $this->dynRefDepth = $this->dynRefDepth + 1;
         $lowered = $this->lowerExpr($chain);
         $this->dynRefDepth = $this->dynRefDepth - 1;
-        return $lowered;
+        return $this->desugaredChoice($lowered);
     }
 
     /**
@@ -8534,7 +8543,7 @@ final class LowerFromAst implements Pass
         $armClasses = [];
         foreach ($names as $cname) { $armClasses[\strtolower(\ltrim($cname, '\\'))] = true; }
         $this->markDynArms($lowered, $armClasses, \strtolower($method));
-        return $lowered;
+        return $this->desugaredChoice($lowered);
     }
 
     /** Flag the per-class arms (`StaticCall_` of a class in `$classes`, method `$lm`) of a lowered `$cls::m()` chain; an arm's arguments are not entered. @param array<string, bool> $classes */
@@ -8899,7 +8908,20 @@ final class LowerFromAst implements Pass
             $then = $this->lowerExprGuarded($expr->then, $this->guardLabel($expr->condition));
             $type = $then->type;
         }
-        return new Ternary($cond, $then, $else, $type);
+        return $this->sourceTernary(new Ternary($cond, $then, $else, $type));
+    }
+
+    /** A choice the front end spelled itself is no source ternary ({@see Ternary::$source}). */
+    private function desugaredChoice(Node $n): Node
+    {
+        if ($n instanceof Ternary) { $n->source = false; }
+        return $n;
+    }
+
+    private function sourceTernary(Ternary $t): Ternary
+    {
+        $t->source = true;
+        return $t;
     }
 
     /**
@@ -8928,13 +8950,13 @@ final class LowerFromAst implements Pass
         if ($left instanceof \Parser\Ast\PropertyAccess && !$left->nullsafe
             && $left->object instanceof \Parser\Ast\Variable && $left->object->name !== 'this') {
             $recv = $this->lowerExpr($left->object);
-            return new Ternary(
+            return $this->sourceTernary(new Ternary(
                 new Cmp($recv, new NullConst(Type::null_()), '==='),
                 $this->lowerExpr($e->right),
                 new NullCoalesce_($this->markProbe($this->lowerExpr($left)), $this->lowerExpr($e->right), Type::unknown()),
                 Type::unknown(),
                 true,
-            );
+            ));
         }
         $elemProp = $e->left->kind === 'PropertyAccess' ? $this->coalesceElementProp($e->left) : null;
         return new NullCoalesce_(
@@ -10255,10 +10277,10 @@ final class LowerFromAst implements Pass
             $right = $rf === self::GUARD_UNKNOWN
                 ? $this->truthy($this->lowerExprGuarded($e->right, $this->guardLabel($e->left)))
                 : new BoolConst($rf === self::GUARD_TRUE, Type::bool_());
-            return new Ternary($left, $right, new BoolConst(false, Type::bool_()), Type::bool_());
+            return $this->sourceTernary(new Ternary($left, $right, new BoolConst(false, Type::bool_()), Type::bool_()));
             // Both arms bool so the Ternary stays bool through InferTypes
             // (a bool/int arm mismatch widens it to unknown → echoes "0").
-            return new Ternary($left, $this->truthy($right), new BoolConst(false, Type::bool_()), Type::bool_());
+            return $this->sourceTernary(new Ternary($left, $this->truthy($right), new BoolConst(false, Type::bool_()), Type::bool_()));
         }
         if ($op === '||' || $op === 'or') {
             $lf = $this->foldGuard($e->left);
@@ -10272,7 +10294,7 @@ final class LowerFromAst implements Pass
             $right = $rf === self::GUARD_UNKNOWN
                 ? $this->truthy($this->lowerExpr($e->right))
                 : new BoolConst($rf === self::GUARD_TRUE, Type::bool_());
-            return new Ternary($left, new BoolConst(true, Type::bool_()), $right, Type::bool_());
+            return $this->sourceTernary(new Ternary($left, new BoolConst(true, Type::bool_()), $right, Type::bool_()));
         }
         return $this->buildBinop($op, $this->lowerExpr($e->left), $this->lowerExpr($e->right));
     }

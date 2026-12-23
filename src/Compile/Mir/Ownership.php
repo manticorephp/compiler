@@ -1305,6 +1305,18 @@ final class Ownership
         return '';
     }
 
+    /**
+     * What a static property store releases the old word by. A buffer-only
+     * flavor comes from a claim the slot need not keep (a bare `array` static
+     * typed `int[]` from its `[1]` default, then holding strings): release by
+     * the buffer's own element hint, which for real scalars frees the same.
+     */
+    public function staticSlotFlavor(Type $t): string
+    {
+        $f = $this->releaseFlavor($t);
+        return $f === 'vecbuf' || $f === 'assocbuf' ? 'vec' : $f;
+    }
+
     // ── container stores: retain, overwrite, unset ─────────────────────────
 
     /**

@@ -926,8 +926,13 @@ trait LowerFns
         return $out;
     }
 
+    /** The invoke being lowered was spelled `call_user_func` ({@see Invoke_::$byValue}). */
+    private bool $invokeByValue = false;
+
     private function lowerInvoke(\Parser\Ast\Invoke $expr): Node
     {
+        $byValue = $this->invokeByValue;
+        $this->invokeByValue = false;
         if (\Parser\Ast\Expr::isPartial($expr->args)) { return $this->lowerPartial($expr, null, null, ''); }
         // `$f($a, ...$b, $c)` / `$f(...$a, ...$b)`: the call paths take ONE trailing spread, so fold the
         // arguments into a single unpacking array literal, `$f(...[$a, ...$b, $c])`.
@@ -1054,6 +1059,7 @@ trait LowerFns
             }
         }
         $inv = new Invoke_($callee, $args, Type::unknown());
+        $inv->byValue = $byValue;
         if ($anyNamed) {
             $inv->argNames = $names;
             $this->module->namedInvokes = true;

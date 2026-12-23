@@ -4189,6 +4189,11 @@ final class UnifiedArrayRuntime
      *   `__mir_ref_release(data)`   unref + drop the value as a CELL + free —
      *                               the REF-cell arm of `__mir_cell_drop`,
      *                               where the value is always a cell.
+     *   `__mir_ref_take(data) -> i1`  a box without a holder (rc 0: a by-ref
+     *                               function's own local, on its way to the
+     *                               caller): freed, its value's count is the
+     *                               taker's; false for anything else;
+     *   `__mir_ref_keep(data)`      such a box gets its first holder.
      * retain / unref / release answer no-op on an address whose `data-8` is
      * not the magic: a REF cell or a by-ref capture may carry a property slot,
      * a static or a caller's slot, and those have no count to touch.
@@ -4288,6 +4293,29 @@ final class UnifiedArrayRuntime
         } else {
             $this->poolFree($e, $b);
             $e->retVoid();
+        }
+
+        foreach (['__mir_ref_take', '__mir_ref_keep'] as $name) {
+            $take = $name === '__mir_ref_take';
+            $fn = $this->module->func($name, $take ? Type::i1() : Type::void());
+            $fn->attrs = 'noinline';
+            $p = $fn->param(Type::ptr(), 'p');
+            $e = $fn->block('entry');
+            $box = $fn->block('box');
+            $free = $fn->block('free');
+            $no = $fn->block('no');
+            $e->brIf($e->call('__mir_ref_is_box', Type::i1(), [$p]), $box, $no);
+            $rcp = $box->gep(Type::i8(), $p, [$rcOff]);
+            $box->brIf($box->icmp('eq', $box->load($i64, $rcp), Value::int($i64, 0)), $free, $no);
+            if ($take) {
+                $free->call('__mir_ref_free', Type::void(), [$p]);
+                $free->ret(Value::int(Type::i1(), 1));
+                $no->ret(Value::int(Type::i1(), 0));
+            } else {
+                $free->store(Value::int($i64, 1), $rcp);
+                $free->br($no);
+                $no->retVoid();
+            }
         }
 
         $fn = $this->module->func('__mir_ref_release', Type::void());
@@ -4495,6 +4523,8 @@ final class UnifiedArrayRuntime
         $have = $fn->block('rb_have');
         $make = $fn->block('rb_make');
         $done = $fn->block('rb_done');
+        $none = $fn->block('rb_none');
+        $viv = $fn->block('rb_viv');
 
         // The slot may hold the array pointer RAW (an `array`-typed local) or
         // NaN-BOXED (a `mixed` one — `$refs = $values` off an untyped param,
@@ -4508,11 +4538,17 @@ final class UnifiedArrayRuntime
         $e->store($e->and_($w0, Value::int(Type::i64(), MemoryAbi::CELL_PAYLOAD_MASK)), $tmp);
         $slotAddr = $e->select($boxed, $tmp, $slotIn);
 
-        // A null array cannot hold a reference: hand back ref_slot's own
-        // scratch answer by going straight to it.
+        // A null slot becomes a fresh array, as php vivifies it (`$n = &$n[$k]` walking down a tree).
+        // Another payload-less word is no container: ref_slot's own scratch answers it.
         $b0i = $e->load(Type::i64(), $slotAddr);
         $b0 = $e->inttoptr($b0i, Type::ptr());
-        $e->brIf($e->icmp('eq', $b0, Value::null()), $locate, $live);
+        $e->brIf($e->icmp('eq', $b0, Value::null()), $none, $live);
+        $isNull = $none->or_($none->icmp('eq', $w0, Value::int(Type::i64(), MemoryAbi::CELL_NULL)),
+            $none->icmp('eq', $w0, Value::int(Type::i64(), 0)));
+        $none->brIf($isNull, $viv, $locate);
+        $na = $viv->call('__mir_array_alloc', Type::ptr(), [Value::int(Type::i64(), 0)]);
+        $viv->store($viv->ptrtoint($na, Type::i64()), $slotAddr);
+        $viv->br($live);
 
         // Absent key → create it as CELL_NULL (php: the variable a reference
         // brought into being reads null), on a COW-detached buffer.
@@ -4521,9 +4557,11 @@ final class UnifiedArrayRuntime
         // registers silently (tools/check_ir_arity.php is the detector).
         $z = Value::int(Type::i64(), 0);
         $issetArgs = $strKey ? [$b0, $key, $z, $z] : [$b0, $key];
+        $cur = $live->inttoptr($live->load(Type::i64(), $slotAddr), Type::ptr());
+        $issetArgs[0] = $cur;
         $present = $live->call($issetFn, Type::i64(), $issetArgs);
         $live->brIf($live->icmp('eq', $present, Value::int(Type::i64(), 0)), $create, $locate);
-        $cow = $create->call('__mir_array_cow', Type::ptr(), [$b0]);
+        $cow = $create->call('__mir_array_cow', Type::ptr(), [$create->inttoptr($create->load(Type::i64(), $slotAddr), Type::ptr())]);
         $nullCell = Value::int(Type::i64(), MemoryAbi::CELL_NULL);
         $setArgs = $strKey ? [$cow, $key, $nullCell, $z, $z] : [$cow, $key, $nullCell];
         $sv = $create->call($setFn, Type::ptr(), $setArgs);
@@ -5943,6 +5981,20 @@ final class UnifiedArrayRuntime
         $asis->ret($asis->call('__mir_deref_cell', Type::i64(), [$v]));
         $bd = $dec->call('__mir_box_by_repr', Type::i64(), [$v, $this->decodeHint($dec, $arr)]);
         $dec->ret($dec->call('__mir_deref_cell', Type::i64(), [$bd]));
+
+        // `__mir_elem_decode_slot(arr, v)`: the word a slot GAVE UP, as the
+        // cell the slot owned — a REF stays the REF, so the drop gives back the
+        // slot's count on the box, never the referenced value (a borrow).
+        $fn = $this->module->func('__mir_elem_decode_slot', Type::i64());
+        $fn->attrs = 'noinline';
+        $arr = $fn->param(Type::ptr(), 'arr');
+        $v = $fn->param(Type::i64(), 'v');
+        $e = $fn->block('entry');
+        $asis = $fn->block('asis');
+        $dec = $fn->block('dec');
+        $e->brIf($e->icmp('eq', $arr, Value::null()), $asis, $dec);
+        $asis->ret($v);
+        $dec->ret($dec->call('__mir_box_by_repr', Type::i64(), [$v, $this->decodeHint($dec, $arr)]));
     }
 
     /**

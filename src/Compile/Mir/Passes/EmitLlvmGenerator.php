@@ -118,6 +118,16 @@ trait EmitLlvmGenerator
         $locals = [];
         foreach ($fn->params as $p) { $locals[$p->name] = \count($locals); }
         $this->collectGenLocals($fn->body, $locals);
+        // a `$v` bound per element is a reference on whichever path reaches the loop, or on none: from creation it
+        // points at a frame word of its own.
+        /** @var array<string, \Compile\Mir\Type> $bound */
+        $bound = [];
+        \Compile\Mir\LocalSlots::boundRefTypes($fn->body, $bound);
+        foreach ($fn->params as $p) { if ($p->byRef) { unset($bound[$p->name]); } }
+        foreach ($bound as $bn => $_) {
+            // a `static` / `global` name points at its own cell until bound ({@see leaveGlobalForRef})
+            $locals[isset($this->locals->globalBacked[$bn]) ? $bn : '@unb.' . $bn] ??= \count($locals);
+        }
         $frameSize = self::GEN_HEADER + 8 * \count($locals);
 
         // THIS function's ownership facts. The emit frame is shared across
@@ -237,7 +247,8 @@ trait EmitLlvmGenerator
         $paramNames = [];
         $paramTypeByName = [];
         $paramByRef = [];
-        foreach ($fn->params as $p) { $paramNames[$p->name] = true; $paramTypeByName[$p->name] = $p->type; $paramByRef[$p->name] = $p->byRef; }
+        $paramArrayHinted = [];
+        foreach ($fn->params as $p) { $paramNames[$p->name] = true; $paramTypeByName[$p->name] = $p->type; $paramByRef[$p->name] = $p->byRef; $paramArrayHinted[$p->name] = $p->arrayHinted; }
         foreach ($locals as $name => $idx) {
             $off = self::GEN_HEADER + 8 * $idx;
             if (isset($capIndex[$name])) {
@@ -278,6 +289,12 @@ trait EmitLlvmGenerator
                     $fl = $pt !== null ? $this->discardReleaseFlavor($pt) : '';
                     if ($fl !== '' && !($paramByRef[$name] ?? false)) {
                         $out .= $this->rcRetainReg('%arg.' . $name, $fl);
+                    } elseif (($paramArrayHinted[$name] ?? false) && isset($bound[$name]) && !($paramByRef[$name] ?? false)) {
+                        // an erased `array` the body rebinds is untracked, and its entry store separates it from the
+                        // caller's buffer only when the frame counts too
+                        $buf = $this->ssa->allocReg();
+                        $out .= '  ' . $buf . ' = and i64 %arg.' . $name . ', ' . (string)\Compile\MemoryAbi::CELL_PAYLOAD_MASK . "\n"
+                            . $this->rcRetainReg($buf, 'vec');
                     }
                 }
             } elseif (isset($genBoxed[$name])) {
@@ -290,6 +307,29 @@ trait EmitLlvmGenerator
             } else {
                 $out .= $this->genStoreAt($fr, $off, '0');
             }
+        }
+        foreach ($bound as $bn => $bt) {
+            if (isset($genBoxed[$bn])) { continue; }
+            $at = $this->ssa->allocReg();
+            $out .= '  ' . $at . ' = getelementptr inbounds i8, ptr ' . $fr . ', i64 ' . (string)(self::GEN_HEADER + 8 * $locals[$bn]) . "\n";
+            if (isset($this->locals->globalBacked[$bn])) {
+                // a `static` / `global` name: unbound, a store through the reference lands in its cell
+                $ga = $this->ssa->allocReg();
+                $out .= '  ' . $ga . ' = ptrtoint ptr ' . $this->locals->globalBacked[$bn] . " to i64\n";
+                $out .= '  store i64 ' . $ga . ', ptr ' . $at . "\n";
+                continue;
+            }
+            $cur = $this->ssa->allocReg();
+            $out .= '  ' . $cur . ' = load i64, ptr ' . $at . "\n";
+            if (!isset($paramNames[$bn]) && ($bt->kind === Type::KIND_CELL || $bt->kind === Type::KIND_UNKNOWN)) {
+                $cur = (string)\Compile\MemoryAbi::CELL_NULL;
+            }
+            $own = $this->ssa->allocReg();
+            $out .= '  ' . $own . ' = getelementptr inbounds i8, ptr ' . $fr . ', i64 ' . (string)(self::GEN_HEADER + 8 * $locals['@unb.' . $bn]) . "\n";
+            $out .= '  store i64 ' . $cur . ', ptr ' . $own . "\n";
+            $oa = $this->ssa->allocReg();
+            $out .= '  ' . $oa . ' = ptrtoint ptr ' . $own . " to i64\n";
+            $out .= '  store i64 ' . $oa . ', ptr ' . $at . "\n";
         }
         $ri = $this->ssa->allocReg();
         $out .= '  ' . $ri . ' = ptrtoint ptr ' . $fr . " to i64\n";
@@ -313,12 +353,26 @@ trait EmitLlvmGenerator
             $this->locals->refLocals[$gbn] = true;
             $this->locals->refParamTypes[$gbn] = Type::cell();
         }
+        foreach ($bound as $bn => $bt) {
+            if (isset($genBoxed[$bn]) || isset($this->locals->globalBacked[$bn])) { continue; }
+            $this->locals->refLocals[$bn] = true;
+            $this->locals->refParamTypes[$bn] = $bt;
+        }
         $this->locals->ownedBoxes = [];
+        // a generator frame owns no element boxes; the previous function's slots are not its own
+        $this->locals->elemRefBoxes = [];
+        $this->locals->elemRefTargets = [];
         $this->locals->aliasLocals = [];
+        // the frame words behind conditionally rebound locals: released wherever the frame lets go of its locals
+        $this->gen->unbound = [];
+        foreach ($bound as $bn => $bt) {
+            if (!isset($genBoxed[$bn]) && !isset($this->locals->globalBacked[$bn])) { $this->gen->unbound[$bn] = $bt; }
+        }
         $this->frame->returnType = $fn->returnType;
         $this->frame->erasedArrayReturn = false;
         $this->frame->erasedCond = null;
         $this->ehBegin($fn, true);
+        $this->ehGenBoxesReady();
         $out .= 'define ' . $defLinkage . 'i64 ' . $resume . '(ptr %frame)' . " {\nentry:\n";
         // Local slots = frame GEPs computed in entry (dominate every block).
         $this->gen->frameSlots = [];
@@ -394,7 +448,7 @@ trait EmitLlvmGenerator
             }
         }
         $out .= '  switch i64 ' . $st . ', label %' . $startLabel . " [\n" . $cases . "  ]\n";
-        $out .= "gen.destroy.0:\n" . $this->genOwnDropsIr($fn->ownGenParams) . "  br label %gen.done\n";
+        $out .= "gen.destroy.0:\n" . $this->genOwnDropsIr($fn->ownGenParams) . $this->genUnboundDropsIr() . "  br label %gen.done\n";
         $out .= "gen.done:\n  ret i64 0\n";
         $out .= $startLabel . ":\n" . $bodyIr;
 
@@ -424,6 +478,22 @@ trait EmitLlvmGenerator
         foreach ($ops as $name => $op) {
             if (isset($this->locals->refLocals[$name]) || !isset($this->locals->slots[$name])) { continue; }
             $out .= $this->ownDropIr($this->locals->slots[$name], $op);
+        }
+        return $out;
+    }
+
+    /** Release what each `@unb.` word holds ({@see \Compile\Mir\LocalSlots::boundRefTypes}): the local's value while
+     *  it was not bound. The word is cleared, since an unwind out of a finishing frame passes here again. */
+    private function genUnboundDropsIr(): string
+    {
+        $out = '';
+        foreach ($this->gen->unbound as $name => $type) {
+            $flavor = $this->boxValueFlavor($type);
+            if ($flavor === '') { continue; }
+            $slot = $this->locals->slots['@unb.' . $name];
+            $v = $this->ssa->allocReg();
+            $out .= '  ' . $v . ' = load i64, ptr ' . $slot . "\n  store i64 0, ptr " . $slot . "\n";
+            $out .= $this->rcReleaseReg($v, $flavor);
         }
         return $out;
     }
@@ -472,7 +542,7 @@ trait EmitLlvmGenerator
     private function genFinishCurrent(): string
     {
         $this->rt->needsTagged = true;
-        $out = $this->genDropCurrent() . $this->genDropKey();
+        $out = $this->genDropCurrent() . $this->genDropKey() . $this->genUnboundDropsIr();
         $bn = $this->ssa->allocReg();
         $out .= '  ' . $bn . " = call i64 @__manticore_box_null()\n";
         $out .= '  store i64 ' . $bn . ', ptr ' . $this->gen->keyPtr . "\n";
@@ -700,6 +770,7 @@ trait EmitLlvmGenerator
         $nFin = $this->cf->finallyCount();
         $out .= $this->emitPendingDiscard() . $this->emitFinallysLeaving($nFin);
         $out .= $this->genOwnDropsIr($nFin > 0 ? $this->cf->finallyOwn(0) : $y->ownLive);
+        $out .= $this->genUnboundDropsIr();
         $out .= $this->releaseFramedAggIters();
         $out .= "  ret i64 0\n";
         $out .= 'gen.resume.' . (string)$k . ":\n";

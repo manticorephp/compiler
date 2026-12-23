@@ -2417,6 +2417,20 @@ trait InferScans
                 $facts[\count($facts) . '|C|' . $rcell] = true;
             }
         }
+        // A by-ref foreach binds `$v` to an element: the name reads in the
+        // ELEMENT's representation from then on, and, the textual binding
+        // being flow-insensitive, before the loop too. The slot agrees.
+        /** @var array<string, Type> $boundTypes */
+        $boundTypes = [];
+        \Compile\Mir\LocalSlots::boundRefTypes($fn->body, $boundTypes);
+        foreach ($boundTypes as $bname => $bt) {
+            $bcell = $cells[$bname] ?? '';
+            if ($bcell === '') { continue; }
+            $bit = $initTypes[$bname] ?? null;
+            if ($bit !== null && $bit->kind === $bt->kind) { continue; }
+            if ($bit === null || $bit->kind === Type::KIND_NULL) { $facts[\count($facts) . '|D|' . $bcell] = true; }
+            $facts[\count($facts) . '|C|' . $bcell] = true;
+        }
         // A static a closure captures by reference is one word shared with
         // the closure's capture param, which the capture-site type does not pin
         // (`use (&$s)` over `static $s = 5` while the body stores a string):
@@ -2651,6 +2665,44 @@ trait InferScans
             || $n === '_COOKIE' || $n === '_FILES' || $n === '_REQUEST' || $n === '_SESSION';
     }
 
+    /**
+     * Globals `__main` assigns before it runs anything that could read them:
+     * the leading run of top-level statements made of constants, array
+     * literals, operators and stores. Anything else ends the run.
+     * ponytail: the first call, echo or `if` ends the run, whatever it does; a global first assigned after it is
+     * treated as readable before its store (a cell). Judge the callee by its global reads if that costs a hot global.
+     * @return array<string, bool>
+     */
+    private function globalsAssignedFirst(Module $module): array
+    {
+        /** @var array<string, bool> $out */
+        $out = [];
+        foreach ($module->functions as $fn) {
+            if ($fn->name !== '__main') { continue; }
+            foreach (Walk::children($fn->body) as $st) {
+                if (!$this->runsNoUserCode($st)) { break; }
+                if ($st->kind === Node::KIND_STORE_LOCAL && $st->value->kind !== Node::KIND_NULL_CONST) { $out[$st->name] = true; }
+            }
+        }
+        return $out;
+    }
+
+    private function runsNoUserCode(Node $n): bool
+    {
+        $k = $n->kind;
+        if ($k !== Node::KIND_STORE_LOCAL && $k !== Node::KIND_STATIC_LOCAL_DECL && $k !== Node::KIND_BLOCK
+            && $k !== Node::KIND_INT_CONST && $k !== Node::KIND_FLOAT_CONST && $k !== Node::KIND_STRING_CONST
+            && $k !== Node::KIND_BOOL_CONST && $k !== Node::KIND_NULL_CONST && $k !== Node::KIND_ARRAY_LIT
+            && $k !== Node::KIND_ADD && $k !== Node::KIND_SUB && $k !== Node::KIND_MUL && $k !== Node::KIND_NEG
+            && $k !== Node::KIND_CONCAT) {
+            return false;
+        }
+        foreach (Walk::children($n) as $c) {
+            if (!$this->runsNoUserCode($c)) { return false; }
+        }
+        return true;
+    }
+
     private function scanGlobalTypes(Module $module): bool
     {
         if (\count($module->globalVarNames) === 0) { return false; }
@@ -2666,7 +2718,7 @@ trait InferScans
     /**
      * What one function says about module globals: `G|name` (a global-backed static decl binds `name`), then the
      * ordered events `N|A|target|source` (a reference alias), `N|L|name` (a store, value = the stored Type; a
-     * self-store or an unknown value is left out), `N|P|name` (`$GLOBALS['name'] = v`), `N|E|k|name` (an element
+     * self-store or an unknown value is left out), `N|P|name` (`$GLOBALS['name'] = v`), `N|B|name` (a by-ref foreach binds `name`, value = the element Type), `N|E|k|name` (an element
      * store, value = its Type; k = `a` append or int key, `s` string key, `b` key that fits neither) and
      * `N|C|name` (a name a closure captures by reference). Which of these names are global HERE is the reduce's
      * call (`__main` binds every `global` name without a decl), so a function without decls yields nothing
@@ -2685,6 +2737,12 @@ trait InferScans
         foreach ($active as $name => $unusedA) { $facts['G|' . $name] = true; }
         if (!$isMain && \count($active) === 0) { return $facts; }
         $this->collectGlobalEvents($fn->body, $facts);
+        /** @var array<string, Type> $boundTypes */
+        $boundTypes = [];
+        \Compile\Mir\LocalSlots::boundRefTypes($fn->body, $boundTypes);
+        foreach ($boundTypes as $bname => $bt) {
+            if ($bt->kind !== Type::KIND_UNKNOWN) { $facts[\count($facts) . '|B|' . $bname] = $bt; }
+        }
         if (!$isMain && $this->bodyHas($fn, Node::KIND_CLOSURE)) { $this->collectRefCapturedEvents($fn->body, $facts); }
         return $facts;
     }
@@ -2808,6 +2866,12 @@ trait InferScans
                         && !$this->sameElemShape($elems[$name], $v)) {
                         $elems[$name] = Type::cell();
                     }
+                } elseif ($code === 'B') {
+                    // A by-ref foreach binding a global reads it in the element's representation: that joins in as a store.
+                    $bname = $parts[2];
+                    if (isset($active[$bname])) {
+                        $observed[$bname] = isset($observed[$bname]) ? $this->unionTypes($observed[$bname], $v) : $v;
+                    }
                 }
             }
             // A `global $x` a closure inside a FUNCTION captures by reference: the capture
@@ -2842,8 +2906,21 @@ trait InferScans
             unset($elems[$gname]);
             $names[$gname] = true;
         }
+        // A read that may precede every assignment answers NULL, which an int /
+        // float / bool word (natively an array word too) cannot hold: such a
+        // global is a cell starting NULL. Strings and objects are a null pointer.
+        $assigned = $this->globalsAssignedFirst($module);
+        foreach ($module->globalVarNames as $gname) {
+            if (!isset($assigned[$gname]) && !self::isSuperglobalVar($gname)) { $names[$gname] = true; }
+        }
         foreach ($names as $name => $_) {
             $t = $observed[$name] ?? null;
+            if (!isset($assigned[$name]) && !self::isSuperglobalVar($name)
+                && ($t === null || $t->isArray() || $t->kind === Type::KIND_INT
+                    || $t->kind === Type::KIND_FLOAT || $t->kind === Type::KIND_BOOL)) {
+                $t = Type::unknown();
+                unset($elems[$name], $elemBad[$name]);
+            }
             // An array global whose element is still erased takes the element
             // joined from its appends — the `$g[] = v` shape carries the only
             // evidence of what the global holds. An append also PROVES the
@@ -4058,13 +4135,15 @@ trait InferScans
         foreach ($fn->body->stmts as $s) {
             if ($s->kind !== Node::KIND_STORE_LOCAL || $s->name !== $name) { continue; }
             $v = $s->value;
-            if ($v->kind === Node::KIND_LOAD_LOCAL && $v->name === $name) { return; }
+            if ($v instanceof \Compile\Mir\LoadLocal && $v->arriving) { return; }
         }
         $pt = Type::cell();
         foreach ($fn->params as $p) {
             if ($p->name === $name) { $pt = $p->type; }
         }
-        $entry = new \Compile\Mir\StoreLocal($name, new \Compile\Mir\LoadLocal($name, $pt), Type::cell());
+        $arg = new \Compile\Mir\LoadLocal($name, $pt);
+        $arg->arriving = true;
+        $entry = new \Compile\Mir\StoreLocal($name, $arg, Type::cell());
         $fn->body->stmts = \array_merge([$entry], $fn->body->stmts);
     }
 
@@ -4852,11 +4931,11 @@ trait InferScans
                     $changed = true;
                     continue;
                 }
-                // An ARRAY param the body rebinds (`$array = &$array[$k]`) names slots of two
+                // An ARRAY or scalar param the body rebinds (`$array = &$array[$k]`) names slots of two
                 // representations — the caller's raw array, then an element cell — and the
                 // emitter types the local once, so the first access wrote a boxed word into
                 // the caller's variable. The cell carries both.
-                if ($p->type->isArray() && isset($facts['B|' . (string)$idx])) {
+                if (($p->type->isArray() || $this->isByRefRetypeKind($p->type)) && isset($facts['B|' . (string)$idx])) {
                     $this->retypeByRefParamCell($fn, $p);
                     $changed = true;
                     continue;
@@ -5021,6 +5100,28 @@ trait InferScans
     }
 
     /**
+     * A by-value param a conditional `=&` (or by-ref foreach) rebinds to a target of another representation
+     * reads in one representation on both paths: its slot is a cell, the arriving value boxed at entry.
+     *
+     * @param array<string, bool> $names
+     */
+    private function collectReboundRawParams(FunctionDef $fn, array &$names): void
+    {
+        if (\count($fn->params) === 0 || !($this->bodyHas($fn, Node::KIND_REF_ADDR)
+            || $this->bodyHas($fn, Node::KIND_REF_BIND) || $this->bodyHas($fn, Node::KIND_FOREACH))) {
+            return;
+        }
+        /** @var array<string, Type> $bound */
+        $bound = [];
+        \Compile\Mir\LocalSlots::boundRefTypes($fn->body, $bound);
+        foreach ($fn->params as $p) {
+            $bt = $bound[$p->name] ?? null;
+            if ($bt === null || $bt->kind === $p->type->kind || !$this->paramArrivesRaw($fn, $p->name)) { continue; }
+            $names[$p->name] = true;
+        }
+    }
+
+    /**
      * A local handed to a BY-REF parameter declared CELL (`mixed &$v`) is one
      * word the callee may rewrite as ANY kind — `retype($a)` turns an int into a
      * string — so the caller's slot has to be a cell for that name, exactly as a
@@ -5099,8 +5200,11 @@ trait InferScans
         $changed = false;
         foreach ($module->functions as $i => $fn) {
             $facts = $factsByFn[$i] ?? [];
-            if ($facts === [] && !$this->scanVerifyOn()) { continue; }
             if ($fn->isPrelude || $fn->isExtern) { continue; }
+            // Needs no call site, so it is asked before the empty-facts skip.
+            $rebound = [];
+            $this->collectReboundRawParams($fn, $rebound);
+            if ($facts === [] && $rebound === [] && !$this->scanVerifyOn()) { continue; }
             $names = [];
             $elems = [];
             $props = [];
@@ -5128,6 +5232,7 @@ trait InferScans
                         . $fn->name . ':' . $bad);
                 }
             }
+            foreach ($rebound as $local => $unused) { $names[$local] = true; }
             foreach ($names as $local => $unused) {
                 if (!isset($this->byRefCaptureCellLocals[$fn->name][$local])) {
                     $this->byRefCaptureCellLocals[$fn->name][$local] = true;

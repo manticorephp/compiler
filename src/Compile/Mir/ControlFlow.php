@@ -282,6 +282,8 @@ final class ControlFlow
         $this->finallyOwn = \array_pop($this->savedOwn);
     }
 
+    public function inTry(): bool { return $this->tryDepth > 0; }
+
     /** Enter a `try` (any kind); its depth, 1 = outermost of the function. */
     public function enterTry(): int
     {

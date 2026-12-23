@@ -3244,9 +3244,11 @@ trait EmitLlvmArrays
         }
         if ($flavor === 'cell') {
             // The slot's word as the buffer's HINT describes it: a raw-hinted
-            // buffer holds untagged payloads a cell drop would misread.
+            // buffer holds untagged payloads a cell drop would misread. A REF
+            // word stays a REF: the slot owned its count on the box, not the
+            // value behind it (a rebinding `$a[$k] = &$v` displaces one).
             $dec = $this->ssa->allocReg();
-            return '  ' . $dec . ' = call i64 @__mir_elem_decode(ptr ' . $arr . ', i64 ' . $word . ")\n"
+            return '  ' . $dec . ' = call i64 @__mir_elem_decode_slot(ptr ' . $arr . ', i64 ' . $word . ")\n"
                 . $this->rcReleaseReg($dec, 'cell');
         }
         return $this->rcReleaseReg($word, $flavor);

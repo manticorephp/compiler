@@ -83,7 +83,9 @@ final class NodeClone
                 self::$substOn = true;
                 return $out;
             }
-            return new LoadLocal($x->name, $n->type);
+            $load = new LoadLocal($x->name, $n->type);
+            $load->arriving = $x->arriving;
+            return $load;
         }
         if ($k === Node::KIND_CAUGHT_VALUE) { $x = self::asCaughtValue($n); return new \Compile\Mir\CaughtValue_($x->types, $n->type); }
         if ($k === Node::KIND_STATIC_PROP)  { $x = self::asStaticProp($n); return new StaticProp_($x->global, $n->type); }
@@ -118,7 +120,7 @@ final class NodeClone
         if ($k === Node::KIND_ECHO)   { $x = self::asEcho($n);   return new Echo_(self::nodes($x->exprs), $n->type); }
         if ($k === Node::KIND_RETURN) { $x = self::asReturn($n); return new Return_($x->value === null ? null : self::node($x->value), $n->type); }
         if ($k === Node::KIND_CALL)   { $x = self::asCall($n);   $c = new Call($x->function, self::nodes($x->args), $n->type); return $c; }
-        if ($k === Node::KIND_INVOKE) { $x = self::asInvoke($n); $c = new Invoke_(self::node($x->callee), self::nodes($x->args), $n->type); return $c; }
+        if ($k === Node::KIND_INVOKE) { $x = self::asInvoke($n); $c = new Invoke_(self::node($x->callee), self::nodes($x->args), $n->type); $c->byValue = $x->byValue; return $c; }
         // Shallow: clones the Closure_ NODE, reusing the underlying `__closure_N`
         // FunctionDef (same `id` / `->class`). Correct when the enclosing clone
         // does NOT need its own closure fn (Phase A callable-dim specialization,
@@ -149,7 +151,9 @@ final class NodeClone
 
         if ($k === Node::KIND_TERNARY) {
             $x = self::asTernary($n);
-            return new Ternary(self::node($x->cond), $x->then === null ? null : self::node($x->then), self::node($x->else_), $n->type);
+            $c = new Ternary(self::node($x->cond), $x->then === null ? null : self::node($x->then), self::node($x->else_), $n->type);
+            $c->source = $x->source;
+            return $c;
         }
         if ($k === Node::KIND_STATIC_LOCAL_DECL) {
             $x = self::asStaticLocalDecl($n);

@@ -1075,12 +1075,9 @@ trait EmitLlvmModule
                 $ic = $this->elementHintCodeForType($el->element);
                 if ($ic !== null && $ic !== \Compile\MemoryAbi::ARRAY_ELEM_HINT_CELL) { $inner = $ic; $want = $el->element; }
             }
-            $slot = $this->locals->slots[$p->name] ?? '';
-            if ($slot === '') { continue; }
-            $w = $this->ssa->allocReg();
-            $out .= '  ' . $w . ' = load i64, ptr ' . $slot . "\n";
+            // the argument itself: a boxed param's slot already holds the box address
             $m = $this->ssa->allocReg();
-            $out .= '  ' . $m . ' = and i64 ' . $w . ', ' . (string)\Compile\MemoryAbi::CELL_PAYLOAD_MASK . "\n";
+            $out .= '  ' . $m . ' = and i64 %arg.' . $p->name . ', ' . (string)\Compile\MemoryAbi::CELL_PAYLOAD_MASK . "\n";
             $pp = $this->ssa->allocReg();
             $out .= '  ' . $pp . ' = inttoptr i64 ' . $m . " to ptr\n";
             $bad = $this->ssa->allocReg();
@@ -1220,11 +1217,14 @@ trait EmitLlvmModule
         $this->frame->returnsByRef = $fn->returnsByRef;
         $this->frame->returnType = $fn->returnType;
         $this->frame->isClosure = false;
+        $this->frame->holdsEnv = false;
         $this->frame->captureNames = [];
         $this->frame->isMain = false;
         $this->frame->isTrampoline = \Compile\Mir\Passes\TrampolineSynth::isSynthReturn($fn->name);
 
         $isMain = $fn->name === '__main';
+        // one context serves the module: the previous generator's rebound words are not this function's
+        $this->gen->unbound = [];
         if ($isMain) {
             // Library build (stdlib.o): no entry point — the program supplies
             // its own `@main`. The bundled stdlib has no top-level code, so
@@ -1244,6 +1244,9 @@ trait EmitLlvmModule
             $this->frame->body = null;
             return $generatorBody;
         }
+        // A by-ref return hands out an address inside the env: its call site holds it ({@see EmitLlvmCalls::invokeHoldsCallee}).
+        $this->frame->holdsEnv = ($this->closureCaptures[$fn->name] ?? -1) > 0 && !$fn->returnsByRef
+            && \Compile\Mir\ClosureEnvHold::needed($fn);
         $this->ehBegin($fn);
 
         // A closure fn takes an env ptr (the closure struct) followed by
@@ -1310,6 +1313,7 @@ trait EmitLlvmModule
             if ($optIdx !== []) {
                 $bodySink->write($this->closureArityPrologue($fn, $capCnt, $optIdx));
             }
+            if ($this->frame->holdsEnv) { $bodySink->write($this->envHoldIr()); }
             for ($pi = 0; $pi < $capCnt; $pi = $pi + 1) {
                 $cn = $fn->params[$pi]->name;
                 if ($fn->params[$pi]->byRef) { $this->locals->captureRefs[$cn] = true; }
@@ -1435,6 +1439,7 @@ trait EmitLlvmModule
         $this->locals->collectUnsetNames($fn->body);
         $this->locals->byRefCaptured = [];
         $this->locals->collectByRefCaptured($fn->body);
+        $this->noteBoundRefLocals($fn->body);
         $refCellNames = [];
         if ($this->locals->byRefCaptured !== [] && !$this->frame->returnsByRef) {
             $this->locals->collectRefCellSet($fn->body);
@@ -1450,10 +1455,23 @@ trait EmitLlvmModule
                 continue;
             }
             if (isset($paramNames[$bname])) {
+                if (isset($refCellNames[$bname])) { continue; }   // boxed as a cell by emitRefCellBoxes
                 $bodySink->write($this->boxByRefCapturedParamIr($fn, $bname));
                 continue;
             }
-            $bodySink->write($this->newOwnedBoxIr($bname, '0'));
+            $bodySink->write($this->newOwnedBoxIr($bname, $this->emptyBoxWord($bname)));
+        }
+        // a `static` / `global` name a by-ref foreach or a conditional `=&` rebinds: its slot points at the cell until then
+        /** @var array<string, Type> $bound */
+        $bound = [];
+        if ($fn->name !== '__main') { LocalSlots::boundRefTypes($fn->body, $bound); }
+        foreach ($bound as $bname => $_) {
+            if (!isset($this->locals->globalBacked[$bname]) || isset($this->locals->slots[$bname])) { continue; }
+            $slot = $this->ssa->allocReg();
+            $ga = $this->ssa->allocReg();
+            $bodySink->write('  ' . $slot . " = alloca i64\n  " . $ga . ' = ptrtoint ptr '
+                . $this->locals->globalBacked[$bname] . " to i64\n  store i64 " . $ga . ', ptr ' . $slot . "\n");
+            $this->locals->slots[$bname] = $slot;
         }
         // One i1 per global-backed name this function unsets: `unset($static)`
         // breaks the BINDING for the rest of this call and leaves the storage
@@ -1466,7 +1484,7 @@ trait EmitLlvmModule
             $bodySink->write('  store i64 1, ptr ' . $fl . "\n");
             $this->locals->unsetBound[$uname] = $fl;
         }
-        $bodySink->write($this->emitRefCellBoxes($fn->body, $paramNames, $paramTypes));
+        $bodySink->write($this->emitRefCellBoxes($fn->body, $paramNames, $fn));
         $bodySink->write($this->emitElemRefBoxSlots($fn->body));
         $this->ehFrameBoxesReady();
         // Stamp the correct backtrace frame name for a method now that the
@@ -1496,13 +1514,13 @@ trait EmitLlvmModule
             for ($stmtIndex = 0; $stmtIndex < $stmtCount; $stmtIndex = $stmtIndex + 1) {
                 $stmt = $fn->body->stmts[$stmtIndex];
                 $bodySink->write($this->ehLower($this->emitNoDiscardWarn($stmt)));
-                $bodySink->write($this->ehLower($this->emitNode($stmt)));
+                $bodySink->write($this->ehLower($this->ehMarkFrame($this->emitNode($stmt))));
                 $bodySink->write($this->ehLower($this->emitDiscardedCallRelease($stmt)));
                 unset($fn->body->stmts[$stmtIndex], $stmt);
             }
             unset($stmtCount, $stmtIndex);
         } else {
-            $bodySink->write($this->ehLower($this->emitNode($fn->body)));
+            $bodySink->write($this->ehLower($this->ehMarkFrame($this->emitNode($fn->body))));
         }
         // Uniform closure ABI: a closure's IMPLICIT return (fall off the end, or a
         // bare `return;`) must be a BOXED null, not raw 0 — a dynamic `callable`
@@ -1961,11 +1979,13 @@ trait EmitLlvmModule
     /**
      * `return $local` of a by-ref function where `$local` is a plain frame slot:
      * its alloca dies with the frame, so the caller would read a dead address.
-     * Hand back the address of a heap box holding a counted copy of the value
-     * instead (the box outlives the call, like the frame boxes of
-     * {@see newOwnedBoxIr}). Null when the slot is not a plain stack local.
+     * Hand back the address of a heap box with a count on the value instead: the
+     * local's own when the return moves it (`$moved`), a new one otherwise. The
+     * box has no holder (rc 0): a value reader takes it over
+     * ({@see EmitLlvmMemory::byRefReturnReadIr}), a `$r = &f()` keeps it.
+     * Null when the slot is not a plain stack local.
      */
-    private function byRefLocalReturnBox(Node $v): ?string
+    private function byRefLocalReturnBox(Node $v, string $moved): ?string
     {
         if ($v->kind !== Node::KIND_LOAD_LOCAL) { return null; }
         $name = $this->asLoadLocalNode($v)->name;
@@ -1973,14 +1993,26 @@ trait EmitLlvmModule
             || $this->byRefGlobalCellOf($name) !== '') { return null; }
         $val = $this->ssa->allocReg();
         $out = '  ' . $val . ' = load i64, ptr ' . $this->locals->slots[$name] . "\n";
-        $out .= $this->byRefValueCopyRetainIr($val);
+        if ($moved !== $name || !isset($this->frame->ownLocals[$name])) { $out .= $this->byRefValueCopyRetainIr($val, $v->type); }
+        $this->rt->needsRefCells = true;
         $box = $this->ssa->allocReg();
         $out .= '  ' . $box . ' = call ptr @__mir_ref_new(i64 ' . $val . ")\n";
+        $rcp = $this->ssa->allocReg();
+        $out .= '  ' . $rcp . ' = getelementptr inbounds i8, ptr ' . $box . ', i64 ' . (string)\Compile\MemoryAbi::REF_RC_OFFSET . "\n";
+        $out .= '  store i64 0, ptr ' . $rcp . "\n";
         $addr = $this->ssa->allocReg();
         $out .= '  ' . $addr . ' = ptrtoint ptr ' . $box . " to i64\n";
         $this->lastValue = $addr;
         $this->lastValueType = 'i64';
         return $out;
+    }
+
+    /** What a box holds before any store: null for a cell, which would read the word 0 as float 0.0. */
+    private function emptyBoxWord(string $name): string
+    {
+        $k = ($this->locals->byRefCaptured[$name] ?? null)?->kind;
+        return isset($this->locals->refCellTargets[$name]) || $k === Type::KIND_CELL || $k === Type::KIND_UNKNOWN
+            ? (string)\Compile\MemoryAbi::CELL_NULL : '0';
     }
 
     /**
@@ -2019,15 +2051,59 @@ trait EmitLlvmModule
     {
         if ($this->gen->inGenerator || $this->frame->returnsByRef) { return ''; }
         $out = $this->byRefParamWriteBackIr();
+        $given = 0;
         foreach ($this->locals->ownedBoxes as $name => $_) {
-            $out .= $this->ownedBoxReleaseIr($name, isset($exempt[$name]));
+            $given = $given + 1;
+            $out .= $this->ehLeaveMark($this->ownedBoxReleaseIr($name, isset($exempt[$name])), $given);
         }
         foreach ($this->locals->elemRefBoxes as $ename => $eo) {
             $eb = $this->ssa->allocReg();
-            $out .= '  ' . $eb . ' = load ptr, ptr ' . $eo . "\n";
-            $out .= '  call void @__mir_ref_release(ptr ' . $eb . ")\n";
+            $given = $given + 1;
+            $out .= $this->ehLeaveMark('  ' . $eb . ' = load ptr, ptr ' . $eo . "\n"
+                . '  call void @__mir_ref_release(ptr ' . $eb . ")\n", $given);
         }
+        if ($this->frame->holdsEnv) { $out .= $this->envReleaseIr(); }
         return $out;
+    }
+
+    /** A closure body's count on its own env ({@see \Compile\Mir\ClosureEnvHold}), inline: it runs on every call. */
+    private function envHoldIr(): string
+    {
+        $this->rt->needsClosureRc = true;
+        $rp = $this->ssa->allocReg();
+        $c = $this->ssa->allocReg();
+        $imm = $this->ssa->allocReg();
+        $c1 = $this->ssa->allocReg();
+        $nc = $this->ssa->allocReg();
+        return '  ' . $rp . ' = getelementptr inbounds i8, ptr %env, i64 ' . (string)\Compile\MemoryAbi::STRING_RC_OFFSET . "\n"
+            . '  ' . $c . ' = load i64, ptr ' . $rp . "\n"
+            . '  ' . $imm . ' = icmp slt i64 ' . $c . ", 0\n"
+            . '  ' . $c1 . ' = add i64 ' . $c . ", 1\n"
+            . '  ' . $nc . ' = select i1 ' . $imm . ', i64 ' . $c . ', i64 ' . $c1 . "\n"
+            . '  store i64 ' . $nc . ', ptr ' . $rp . "\n";
+    }
+
+    /** {@see envHoldIr} given back: only the last count takes the call. */
+    private function envReleaseIr(): string
+    {
+        $rp = $this->ssa->allocReg();
+        $c = $this->ssa->allocReg();
+        $shared = $this->ssa->allocReg();
+        $c1 = $this->ssa->allocReg();
+        $decL = $this->ssa->allocLabel('env.dec');
+        $relL = $this->ssa->allocLabel('env.rel');
+        $endL = $this->ssa->allocLabel('env.end');
+        return '  ' . $rp . ' = getelementptr inbounds i8, ptr %env, i64 ' . (string)\Compile\MemoryAbi::STRING_RC_OFFSET . "\n"
+            . '  ' . $c . ' = load i64, ptr ' . $rp . "\n"
+            . '  ' . $shared . ' = icmp sgt i64 ' . $c . ", 1\n"
+            . '  br i1 ' . $shared . ', label %' . $decL . ', label %' . $relL . "\n"
+            . $decL . ":\n"
+            . '  ' . $c1 . ' = sub i64 ' . $c . ", 1\n"
+            . '  store i64 ' . $c1 . ', ptr ' . $rp . "\n"
+            . '  br label %' . $endL . "\n"
+            . $relL . ":\n  call void @__mir_closure_release(ptr %env)\n"
+            . '  br label %' . $endL . "\n"
+            . $endL . ":\n";
     }
 
     /**
@@ -2179,6 +2255,19 @@ trait EmitLlvmModule
         return $out;
     }
 
+    /** A conditionally rebound local lives in a box from entry, as a by-ref captured one does; a by-ref
+     *  param (already a refLocal) holds the caller's address and stays as it is. */
+    private function noteBoundRefLocals(Node $body): void
+    {
+        /** @var array<string, Type> $bound */
+        $bound = [];
+        LocalSlots::boundRefTypes($body, $bound);
+        foreach ($bound as $name => $type) {
+            if (isset($this->locals->refLocals[$name])) { continue; }
+            $this->locals->noteByRefCaptured($name, $type);
+        }
+    }
+
     /** The flavor the value inside `$name`'s box is released with: a CELL for a
      *  ref-cell target (its slot is retyped), the local's own otherwise. */
     private function ownedBoxFlavor(string $name): string
@@ -2200,8 +2289,16 @@ trait EmitLlvmModule
      * box co-owns (the argument itself stays the caller's). A by-ref parameter
      * already holds the caller's address and is left alone.
      */
-    private function boxRefCellParamIr(string $name, ?Type $pt): string
+    private function boxRefCellParamIr(string $name, ?FunctionDef $fn): string
     {
+        $pt = null;
+        $copied = false;
+        foreach ($fn->params ?? [] as $p) {
+            if ($p->name !== $name) { continue; }
+            $pt = $p->type;
+            // An array copied on entry is already the frame's own count, which the box takes over.
+            $copied = \Compile\Mir\VecCopyOnAssign::paramCopiedOnEntry($fn, $p, $this->frame->isClosure);
+        }
         if ($pt === null || isset($this->locals->refLocals[$name])) { return ''; }
         if (!isset($this->locals->slots[$name])) { return ''; }
         $v = $this->ssa->allocReg();
@@ -2221,7 +2318,7 @@ trait EmitLlvmModule
         $cv = $this->lastValue;
         $this->rt->needsRc = true;
         $this->rt->needsStrRc = true;
-        $out .= '  call void @__mir_cell_retain(i64 ' . $cv . ")\n";
+        if (!$copied) { $out .= '  call void @__mir_cell_retain(i64 ' . $cv . ")\n"; }
         $out .= $this->newOwnedBoxIr($name, $cv);
         $this->locals->refParamTypes[$name] = Type::cell();
         return $out;
@@ -2246,15 +2343,16 @@ trait EmitLlvmModule
             $out = '  ' . $v . ' = load i64, ptr ' . $this->locals->slots[$name] . "\n";
             // The ARRIVING word's flavor: a slot InferScans retypes to a cell re-boxes it
             // by an entry store, which takes this count over.
-            $flavor = $this->boxValueFlavor($p->type);
+            // An array copied on entry is already the frame's own count, which the box takes over.
+            $flavor = \Compile\Mir\VecCopyOnAssign::paramCopiedOnEntry($fn, $p, false) ? '' : $this->boxValueFlavor($p->type);
             if ($flavor !== '') { $out .= $this->rcRetainReg($v, $flavor); }
             return $out . $this->newOwnedBoxIr($name, $v);
         }
         return '';
     }
 
-    /** @param array<string, bool> $paramNames @param array<string, Type> $paramTypes */
-    private function emitRefCellBoxes(Node $body, array $paramNames, array $paramTypes = []): string
+    /** @param array<string, bool> $paramNames */
+    private function emitRefCellBoxes(Node $body, array $paramNames, ?FunctionDef $fn = null): string
     {
         $this->locals->collectRefCellSet($body);
         $out = '';
@@ -2271,7 +2369,7 @@ trait EmitLlvmModule
                 continue;
             }
             if (isset($paramNames[$rname])) {
-                $out .= $this->boxRefCellParamIr($rname, $paramTypes[$rname] ?? null);
+                $out .= $this->boxRefCellParamIr($rname, $fn);
                 continue;
             }
             if (!isset($this->locals->slots[$rname])) { continue; }
@@ -2788,11 +2886,12 @@ trait EmitLlvmModule
         // prologue plants, so a store here releases what it overwrites.
         $this->locals->byRefCaptured = [];
         $this->locals->collectByRefCaptured($fn->body);
+        $this->noteBoundRefLocals($fn->body);
         foreach ($this->locals->byRefCaptured as $bname => $_) {
             if (!isset($this->locals->slots[$bname])) { continue; }
             if (isset($this->locals->refLocals[$bname])) { continue; }
             if (isset($this->locals->globalBacked[$bname])) { continue; }
-            $body .= $this->newOwnedBoxIr($bname, '0');
+            $body .= $this->newOwnedBoxIr($bname, $this->emptyBoxWord($bname));
         }
         // A global cell whose default is not a link-time constant (an array
         // literal on a static property) is built HERE, before any top-level
@@ -2889,7 +2988,7 @@ trait EmitLlvmModule
             $t = $d->target;
             if ($t === null || $t->kind !== Node::KIND_LOAD_LOCAL) { continue; }
             $name = $this->asLoadLocalNode($t)->name;
-            if ($name === $moved) { continue; }
+            if ($name === $moved || $this->isForeachTempDrop($d)) { continue; }
             $slot = $this->ownOpSlot($d);
             if ($slot === '') { continue; }
             if (!isset($arms[$name]) || $val === '') {
@@ -2936,9 +3035,26 @@ trait EmitLlvmModule
      */
     private function retLeave(Return_ $r, string $moved, string $val, string $leave): string
     {
-        // Every open IteratorAggregate foreach gives its iterator back first.
-        $aggs = $this->gen->inGenerator ? '' : $this->releaseAggItersLeftBy(0);
-        return $aggs . $this->ownReturnIr($r, $moved, $r->ownArms, $val) . $leave;
+        // Every open foreach gives back its iterator / temporary first: php
+        // frees those inside the open trys, so their destructors are catchable.
+        $temps = $this->gen->inGenerator ? '' : $this->releaseAggItersLeftBy(0);
+        foreach ($r->ownDrops as $d) {
+            if (!$this->isForeachTempDrop($d)) { continue; }
+            $slot = $this->ownOpSlot($d);
+            if ($slot !== '') { $temps .= $this->ownDropIr($slot, $d); }
+        }
+        $out = $this->ehLeaveMark($this->ownReturnIr($r, $moved, $r->ownArms, $val), 0) . $leave;
+        // a destructor run by a local's drop throws out of the frame, past every open try
+        if ($this->cf->inTry()) { $out = $this->ehTagInlined($out, 0); }
+        return $this->ehLeaveMark($temps, 0) . $out;
+    }
+
+    /** Is `$d` the drop of the hidden local that holds a foreach's subject? */
+    private function isForeachTempDrop(\Compile\Mir\MemoryOp_ $d): bool
+    {
+        $t = $d->target;
+        return $t !== null && $t->kind === Node::KIND_LOAD_LOCAL
+            && \str_starts_with($this->asLoadLocalNode($t)->name, LowerFromAst::FE_SUBJ_PREFIX);
     }
 
 
@@ -3059,6 +3175,8 @@ trait EmitLlvmModule
             $rv = '';
             $moved = $r->ownMove && $v !== null && $v->kind === Node::KIND_LOAD_LOCAL
                 ? $this->asLoadLocalNode($v)->name : '';
+            // an `@unb.` word is released with the frame, so the return takes its own count
+            if (isset($this->gen->unbound[$moved])) { $moved = ''; }
             if ($v !== null) {
                 // `retval`@48 is the frame's own cell: an owned local moves in,
                 // a fresh value's +1 does, a borrow is co-owned.
@@ -3129,7 +3247,7 @@ trait EmitLlvmModule
         // returns its slot address) or `return $this->prop` (GEP to the field
         // slot). An unaddressable value falls through to the normal value path.
         if ($this->frame->returnsByRef) {
-            $addrIr = $this->byRefLocalReturnBox($v) ?? $this->byRefAddrOf($v);
+            $addrIr = $this->byRefLocalReturnBox($v, $ownMoved) ?? $this->byRefAddrOf($v);
             if ($addrIr !== null) {
                 return $this->finishReturn($addrIr, $this->lastValue, $this->retLeave($r, $ownMoved, $this->lastValue, $leave));
             }

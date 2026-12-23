@@ -1,0 +1,25 @@
+-- 0
+inside
+int(2)
+-- 1
+inside
+int(2)
+-- 2
+inside
+int(2)
+-- 3
+outer dtorlocal
+-- 4
+inside
+int(2)
+-- 5
+inside
+int(2)
+fn 688890 x99999z flat
+method 688890 x99999z flat
+static 688890 x99999z flat
+closure 688890 x99999z flat
+fn-prop 4488890 qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq99999 flat
+method-prop 4488890 qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq99999 flat
+static-prop 4488890 qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq99999 flat
+closure-prop 4488890 qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq99999 flat
