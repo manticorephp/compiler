@@ -4084,6 +4084,10 @@ end:
      * birth and leaves it at its free; this pass runs trial deletion over the
      * graph those roots reach.
      *
+     * An env or a box whose count is 0 is being released right now: its captures
+     * or its value are going back and a destructor among them started this pass.
+     * It is no node and no edge leaves it; the release under way frees it.
+     *
      * Nodes are closure envs and reference boxes. An array is a transparent edge
      * while its count is 1 (it is part of its sole holder), exactly as an env is
      * to the object walk; objects are left to the object collector. The trial
@@ -4121,7 +4125,7 @@ end:
             '{TMASK}' => (string)\Compile\MemoryAbi::CELL_TAG_MASK,
             '{TREF}' => (string)\Compile\MemoryAbi::CELL_TAG_REF,
             '{TOBJ}' => (string)\Compile\MemoryAbi::CELL_TAG_OBJ,
-            '{TARR}' => '7',
+            '{TARR}' => (string)\Compile\MemoryAbi::CELL_TAG_ARRAY,
             '{CNULL}' => (string)\Compile\MemoryAbi::CELL_NULL,
             '{RMAGIC}' => (string)\Compile\MemoryAbi::REF_TAG_MAGIC,
             '{RMOFF}' => (string)\Compile\MemoryAbi::REF_MAGIC_OFFSET,
@@ -4476,7 +4480,11 @@ chk:
   %p = inttoptr i64 %v to ptr
   %mp = getelementptr inbounds i8, ptr %p, i64 {RMOFF}
   %m = load i64, ptr %mp
-  %ok = icmp eq i64 %m, {RMAGIC}
+  %okm = icmp eq i64 %m, {RMAGIC}
+  %rcp = getelementptr inbounds i8, ptr %p, i64 {RRC}
+  %rc = load i64, ptr %rcp
+  %alive = icmp sgt i64 %rc, 0
+  %ok = and i1 %okm, %alive
   br i1 %ok, label %go, label %done
 go:
   call void @__cc_cg_node(i64 %v, i64 %k, i64 %mode)
@@ -4513,7 +4521,7 @@ env:
   %ism = icmp eq i64 %mm, {MAGIC}
   br i1 %ism, label %envc, label %done
 envc:
-  %imm = icmp slt i64 %t8, 0
+  %imm = icmp sle i64 %t8, 0
   br i1 %imm, label %done, label %drop
 drop:
   %dp = getelementptr inbounds i8, ptr %p, i64 {DOFF}
@@ -4696,7 +4704,11 @@ rbody:
   %rs = lshr i64 %rsl, {SHIFT}
   %ri1 = add i64 %ri, 1
   %rok2 = icmp eq i64 %rs, %ri1
-  %rok = and i1 %rok1, %rok2
+  %rok3 = and i1 %rok1, %rok2
+  %rcp = getelementptr inbounds i8, ptr %r, i64 -8
+  %rcw = load i64, ptr %rcp
+  %ralive = icmp sgt i64 %rcw, 0
+  %rok = and i1 %rok3, %ralive
   br i1 %rok, label %rgo2, label %rnext
 rgo2:
   %rai = ptrtoint ptr %r to i64
