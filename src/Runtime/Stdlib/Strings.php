@@ -596,11 +596,22 @@ function strrchr(string $haystack, string $needle, bool $before_needle = false):
 /** Reverse a string byte-wise (1:1 with PHP `strrev`). */
 function strrev(string $string): string
 {
-    $i = \strlen($string) - 1;
-    $out = "";
-    while ($i >= 0) {
-        $out = $out . \substr($string, $i, 1);
-        $i = $i - 1;
+    $n = \strlen($string);
+    if ($n < 2) { return $string; }
+    $p = \Runtime\Unsafe\addr($string);
+    $out = \Runtime\Unsafe\str_alloc($n);
+    $o = \Runtime\Unsafe\addr($out);
+    $i = 0;
+    // eight bytes at a time: swap the bytes of each pair, the pairs of each half, then the halves
+    for (; $i + 8 <= $n; $i = $i + 8) {
+        $v = \Runtime\Unsafe\load_i64($p, $i);
+        $v = (($v & 0x00FF00FF00FF00FF) << 8) | (($v >> 8) & 0x00FF00FF00FF00FF);
+        $v = (($v & 0x0000FFFF0000FFFF) << 16) | (($v >> 16) & 0x0000FFFF0000FFFF);
+        $v = ($v << 32) | (($v >> 32) & 0xFFFFFFFF);
+        \Runtime\Unsafe\store_i64($o, $n - 8 - $i, $v);
+    }
+    for (; $i < $n; $i = $i + 1) {
+        \Runtime\Unsafe\store_u8($o, $n - 1 - $i, \Runtime\Unsafe\load_u8($p, $i));
     }
     return $out;
 }

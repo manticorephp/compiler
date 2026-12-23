@@ -5,24 +5,35 @@
 
 // ── base64 ─────────────────────────────────────────────────────────────
 
-/** Native codegen builtin; this body is the bootstrap fallback. */
+/** Native codegen builtin on LLVM; the native backend runs this body. */
 function __mc_b64_enc(string $data): string
 {
     $chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-    $out = '';
     $n = \strlen($data);
+    $p = \Runtime\Unsafe\addr($data);
+    $t = \Runtime\Unsafe\addr($chars);
+    $out = \Runtime\Unsafe\str_alloc(\intdiv($n + 2, 3) * 4);
+    $o = \Runtime\Unsafe\addr($out);
+    $w = 0;
     $i = 0;
-    while ($i < $n) {
-        $b0 = \ord($data[$i]);
-        $has1 = $i + 1 < $n;
-        $has2 = $i + 2 < $n;
-        $b1 = $has1 ? \ord($data[$i + 1]) : 0;
-        $b2 = $has2 ? \ord($data[$i + 2]) : 0;
-        $out = $out . $chars[$b0 >> 2];
-        $out = $out . $chars[(($b0 & 3) << 4) | ($b1 >> 4)];
-        $out = $out . ($has1 ? $chars[(($b1 & 15) << 2) | ($b2 >> 6)] : '=');
-        $out = $out . ($has2 ? $chars[$b2 & 63] : '=');
+    while ($i + 2 < $n) {
+        $v = (\Runtime\Unsafe\load_u8($p, $i) << 16) | (\Runtime\Unsafe\load_u8($p, $i + 1) << 8) | \Runtime\Unsafe\load_u8($p, $i + 2);
+        \Runtime\Unsafe\store_u8($o, $w, \Runtime\Unsafe\load_u8($t, $v >> 18));
+        \Runtime\Unsafe\store_u8($o, $w + 1, \Runtime\Unsafe\load_u8($t, ($v >> 12) & 63));
+        \Runtime\Unsafe\store_u8($o, $w + 2, \Runtime\Unsafe\load_u8($t, ($v >> 6) & 63));
+        \Runtime\Unsafe\store_u8($o, $w + 3, \Runtime\Unsafe\load_u8($t, $v & 63));
         $i = $i + 3;
+        $w = $w + 4;
+    }
+    if ($i < $n) {
+        // one or two bytes left: the missing ones read as 0 and print as '='
+        $two = $i + 1 < $n;
+        $v = \Runtime\Unsafe\load_u8($p, $i) << 16;
+        if ($two) { $v = $v | (\Runtime\Unsafe\load_u8($p, $i + 1) << 8); }
+        \Runtime\Unsafe\store_u8($o, $w, \Runtime\Unsafe\load_u8($t, $v >> 18));
+        \Runtime\Unsafe\store_u8($o, $w + 1, \Runtime\Unsafe\load_u8($t, ($v >> 12) & 63));
+        \Runtime\Unsafe\store_u8($o, $w + 2, $two ? \Runtime\Unsafe\load_u8($t, ($v >> 6) & 63) : 61);
+        \Runtime\Unsafe\store_u8($o, $w + 3, 61);
     }
     return $out;
 }
@@ -95,45 +106,60 @@ function __mc_b64_dec(string $data): string
 
 // ── URL encoding ───────────────────────────────────────────────────────
 
-/** Uppercase hex digit for 0..15. */
-function __mc_hexdig(int $v): string
-{
-    if ($v < 10) { return \chr(48 + $v); }
-    return \chr(55 + $v);   // 'A'..'F'
-}
-
-/** An unreserved char under the form (`urlencode`) or raw (`rawurlencode`) set. */
-function __mc_url_unreserved(int $c, bool $raw): bool
-{
-    if (($c >= 65 && $c <= 90) || ($c >= 97 && $c <= 122) || ($c >= 48 && $c <= 57)) {
-        return true;
-    }
-    if ($c === 45 || $c === 95 || $c === 46) { return true; }   // - _ .
-    if ($raw && $c === 126) { return true; }                    // ~ (raw only)
-    return false;
-}
-
+/**
+ * One digit per byte value, 16 per row: '0' kept as is, '1' written as '+', '2' written as `%XX`. `rawurlencode`
+ * differs in two places: space is `%20`, `~` is kept.
+ */
 function __mc_url_encode(string $s, bool $raw): string
 {
+    $form = '2222222222222222' . '2222222222222222'
+        . '1222222222222002' . '0000000000222222'
+        . '2000000000000000' . '0000000000022220'
+        . '2000000000000000' . '0000000000022222'
+        . '2222222222222222' . '2222222222222222' . '2222222222222222' . '2222222222222222'
+        . '2222222222222222' . '2222222222222222' . '2222222222222222' . '2222222222222222';
+    $rfc = '2222222222222222' . '2222222222222222'
+        . '2222222222222002' . '0000000000222222'
+        . '2000000000000000' . '0000000000022220'
+        . '2000000000000000' . '0000000000022202'
+        . '2222222222222222' . '2222222222222222' . '2222222222222222' . '2222222222222222'
+        . '2222222222222222' . '2222222222222222' . '2222222222222222' . '2222222222222222';
+    $table = $raw ? $rfc : $form;
+    $hex = '0123456789ABCDEF';
     $n = \strlen($s);
+    $p = \Runtime\Unsafe\addr($s);
+    $t = \Runtime\Unsafe\addr($table);
+    $extra = 0;
+    $any = 0;
+    for ($i = 0; $i < $n; $i = $i + 1) {
+        $class = \Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $i)) - 48;
+        $extra = $extra + ($class & 2);
+        $any = $any | $class;
+    }
     // Nothing to escape (the common case): hand the input back, no copy.
-    $i = 0;
-    while ($i < $n && \__mc_url_unreserved(\ord($s[$i]), $raw)) { $i = $i + 1; }
-    if ($i === $n) { return $s; }
-    $out = \substr($s, 0, $i);
-    for (; $i < $n; $i = $i + 1) {
-        $c = \ord($s[$i]);
-        if (\__mc_url_unreserved($c, $raw)) {
-            $out = $out . $s[$i];
-        } elseif (!$raw && $c === 32) {
-            $out = $out . '+';   // form encoding: space -> '+'
+    if ($any === 0) { return $s; }
+    $out = \Runtime\Unsafe\str_alloc($n + $extra);
+    $o = \Runtime\Unsafe\addr($out);
+    $h = \Runtime\Unsafe\addr($hex);
+    $w = 0;
+    for ($i = 0; $i < $n; $i = $i + 1) {
+        $c = \Runtime\Unsafe\load_u8($p, $i);
+        $class = \Runtime\Unsafe\load_u8($t, $c);
+        if ($class === 48) {
+            \Runtime\Unsafe\store_u8($o, $w, $c);
+            $w = $w + 1;
+        } elseif ($class === 49) {
+            \Runtime\Unsafe\store_u8($o, $w, 43);
+            $w = $w + 1;
         } else {
-            $out = $out . '%' . \__mc_hexdig($c >> 4) . \__mc_hexdig($c & 15);
+            \Runtime\Unsafe\store_u8($o, $w, 37);
+            \Runtime\Unsafe\store_u8($o, $w + 1, \Runtime\Unsafe\load_u8($h, $c >> 4));
+            \Runtime\Unsafe\store_u8($o, $w + 2, \Runtime\Unsafe\load_u8($h, $c & 15));
+            $w = $w + 3;
         }
     }
     return $out;
 }
-
 function urlencode(string $string): string { return \__mc_url_encode($string, false); }
 function rawurlencode(string $string): string { return \__mc_url_encode($string, true); }
 
