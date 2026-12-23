@@ -4227,7 +4227,7 @@ final class LowerFromAst implements Pass
         $this->currentArrayCaps = $savedArrayCaps;
         $this->currentRefParamNames = $savedRefParams;
         return $this->finishClosure($capNames, $expr->params, $body, $expr->returnType, $capByRef, $isGen,
-            (bool)($expr->returnsByRef ?? false), $clUsesFa, null, false, $expr->isStatic);
+            (bool)($expr->returnsByRef ?? false), $clUsesFa, $this->partialScopes[\spl_object_id($expr)] ?? null, false, $expr->isStatic);
     }
 
     /** The class a by-value param of the scope being lowered is declared as, '' when it is no plain class. */

@@ -24,12 +24,17 @@ use Parser\Ast\ThrowStmt;
  */
 trait LowerPartial
 {
+    /** @var array<int, string>  inner closure (object id) → the class its parameter defaults resolve in */
+    private array $partialScopes = [];
+    /** Set by {@see partialMethodDecl}: the class whose body declares the method it found. */
+    private string $partialDeclClass = '';
+
     /**
      * `$template` is the partial call itself; `$params` the callee's parameters, null when lowering cannot know them
      * (the closure then has positional parameters only). `$label` names the callee in php's messages.
      * @param AstParam[]|null $params
      */
-    private function lowerPartial(Expr $template, ?array $params, ?string $returnType, string $label, bool $lateBound = false): Node
+    private function lowerPartial(Expr $template, ?array $params, ?string $returnType, string $label, bool $lateBound = false, string $scope = ''): Node
     {
         $span = $template->span;
         $plan = new PartialPlan($span);
@@ -67,6 +72,7 @@ trait LowerPartial
             $void = $returnType === 'void' || $returnType === 'never';
             $inner = Expr::closure(false, $plan->params, $uses, $returnType,
                 new AstBlock([$void ? new ExpressionStmt($call, $span) : new ReturnStmt($call, $span)]), $span);
+            if ($scope !== '') { $this->partialScopes[\spl_object_id($inner)] = $scope; }
             if ($plan->capNames === []) { return $this->lowerExpr($inner); }
             $body = [new ReturnStmt($inner, $span)];
         }
@@ -199,9 +205,17 @@ trait LowerPartial
         // func_num_args() counts them).
         $last = -1;
         for ($i = 0; $i < $fixed; $i = $i + 1) { if (isset($given[$i])) { $last = $i; } }
+        $gap = false;
         for ($i = 0; $i <= $last; $i = $i + 1) {
-            $value = $given[$i] ?? $params[$i]->default;
-            if ($value !== null) { $plan->forward[] = $value; }
+            if (isset($given[$i])) {
+                $plan->forward[] = $gap ? new NamedArg($params[$i]->name, $given[$i], $span) : $given[$i];
+                continue;
+            }
+            // A literal means the same here as in the callee; anything else is left to the callee, past which the
+            // rest is passed by name.
+            $default = $params[$i]->default;
+            if (!$gap && $default !== null && $this->partialIsLiteral($default)) { $plan->forward[] = $default; }
+            else { $gap = true; }
         }
         foreach ($extra as $e) { $plan->forward[] = $e; }
         foreach ($extraNamed as $e) { $plan->forward[] = $e; }
@@ -214,10 +228,22 @@ trait LowerPartial
         return $k === 'Variable' || $k === 'ArrayAccess' || $k === 'PropertyAccess' || $k === 'StaticAccess';
     }
 
+    private function partialIsLiteral(Expr $e): bool
+    {
+        $k = $e->kind;
+        return $k === 'IntLiteral' || $k === 'FloatLiteral' || $k === 'StringLiteral' || $k === 'BoolLiteral' || $k === 'NullLiteral';
+    }
+
     /** The closure's copy of a callee parameter: a `?` is required, a `...` one keeps its default. */
     private function partialParam(AstParam $p, string $name, bool $keepDefault): AstParam
     {
-        return new AstParam($name, $p->typeHint, $keepDefault ? $p->default : null, $p->byRef, false, '', false, [], $p->span);
+        // `int $n = null` is nullable by its default, which a `?` drops
+        $type = $p->typeHint;
+        if ($type !== null && $p->default !== null && $p->default->kind === 'NullLiteral'
+            && !\str_starts_with($type, '?') && $type !== 'mixed' && !\str_contains(\strtolower($type), 'null')) {
+            $type = \str_contains($type, '|') ? $type . '|null' : '?' . $type;
+        }
+        return new AstParam($name, $type, $keepDefault ? $p->default : null, $p->byRef, false, '', false, [], $p->span);
     }
 
     /** `$template` again, over the forwarded arguments and the captured callee / receiver. @param Expr[] $args */
@@ -250,6 +276,7 @@ trait LowerPartial
     {
         $obj = $expr->object;
         $class = $this->receiverClassHint($obj);
+        if ($class === '' && $obj instanceof \Parser\Ast\PropertyAccess) { $class = $this->partialPropertyClass($obj); }
         // at top level the parameter hints are the last function's, not this scope's
         if ($class === '' && $obj->kind === 'Variable' && !$this->lowerInMain) { $class = $this->paramClassHint($this->varName($obj)); }
         if ($class === '' && $obj->kind === 'Call') {
@@ -275,6 +302,11 @@ trait LowerPartial
             $class = $cd !== null ? $cd->parent : '';
         }
         $decl = $class === '' ? null : $this->partialMethodDecl($class, $expr->method);
+        // `static::m(?)` on an instance method is `$this->m(?)`: the runtime class's method
+        if ($low === 'static' && $decl !== null && !$decl->isStatic && !$this->lowerInMain && $this->currentLowerFnHasThis) {
+            $self = Expr::variable('this', $expr->span);
+            return $this->lowerPartialMethod(new \Parser\Ast\MethodCallExpr($self, $expr->method, $expr->args, false, $expr->span));
+        }
         return $this->lowerPartialMember($expr, $class, $expr->method, $low === 'static' && $decl !== null && $decl->isStatic);
     }
 
@@ -284,28 +316,63 @@ trait LowerPartial
         if ($decl === null || $this->partialOverrideDiffers($class, $method, $decl)) {
             return $this->lowerPartial($expr, null, null, '', $lateBound);
         }
+        $owner = $this->partialDeclClass;
         $params = [];
-        foreach ($decl->params as $p) { $params[] = $this->partialOwnParam($p, $class); }
-        return $this->lowerPartial($expr, $params, $this->partialOwnType($decl->returnType, $class), $class . '::' . $decl->name, $lateBound);
+        foreach ($decl->params as $p) { $params[] = $this->partialOwnParam($p, $owner); }
+        return $this->lowerPartial($expr, $params, $this->partialOwnType($decl->returnType, $owner), $owner . '::' . $decl->name, $lateBound, $owner);
     }
 
-    private function partialMethodDecl(string $class, string $method): ?\Parser\Ast\MethodDecl
+    /** The declared class of `$x->prop`, when `$x`'s class is known. */
+    private function partialPropertyClass(\Parser\Ast\PropertyAccess $access): string
     {
-        $c = $class;
+        $object = $access->object;
+        $c = $this->receiverClassHint($object);
+        if ($c === '' && $object->kind === 'Variable' && !$this->lowerInMain) { $c = $this->paramClassHint($this->varName($object)); }
         while ($c !== '' && isset($this->classDecls[$c])) {
             $cd = $this->classDecls[$c];
-            foreach ($this->classDeclMethods($cd) as $m) {
-                if (\strcasecmp($this->methodDeclName($m), $method) === 0) { return $m; }
+            foreach ($this->classDeclProperties($cd) as $prop) {
+                if ($prop->name !== $access->property) { continue; }
+                $type = \ltrim((string)$prop->typeHint, '?\\');
+                return isset($this->classDecls[$type]) ? $type : '';
             }
-            foreach ($this->usedTraitsFlat($cd) as $tname) {
-                $td = $this->traitTable[\ltrim($tname, '\\')] ?? null;
-                if ($td === null) { continue; }
-                foreach ($this->classDeclMethods($td) as $m) {
-                    if (\strcasecmp($this->methodDeclName($m), $method) === 0) { return $m; }
+            foreach ($this->classDeclMethods($cd) as $m) {
+                if ($this->methodDeclName($m) !== '__construct') { continue; }
+                foreach ($this->methodDeclParams($m) as $p) {
+                    if ($p->promoted === '' || $p->name !== $access->property) { continue; }
+                    $type = \ltrim((string)$p->typeHint, '?\\');
+                    return isset($this->classDecls[$type]) ? $type : '';
                 }
             }
             $ext = $this->classDeclExtends($cd);
             $c = ($ext !== []) ? $ext[0] : '';
+        }
+        return '';
+    }
+
+    private function partialMethodDecl(string $class, string $method, int $depth = 0): ?\Parser\Ast\MethodDecl
+    {
+        if ($depth > 50 || !isset($this->classDecls[$class])) { return null; }
+        $cd = $this->classDecls[$class];
+        $bodies = [$cd];
+        foreach ($this->usedTraitsFlat($cd) as $tname) {
+            $td = $this->traitTable[\ltrim($tname, '\\')] ?? null;
+            if ($td !== null) { $bodies[] = $td; }
+        }
+        foreach ($bodies as $body) {
+            foreach ($this->classDeclMethods($body) as $m) {
+                if (\strcasecmp($this->methodDeclName($m), $method) !== 0) { continue; }
+                $this->partialDeclClass = $class;
+                return $m;
+            }
+        }
+        // the parent chain first, then every interface an abstract class leaves the method to
+        foreach ($this->classDeclExtends($cd) as $p) {
+            $m = $this->partialMethodDecl(\ltrim($p, '\\'), $method, $depth + 1);
+            if ($m !== null) { return $m; }
+        }
+        foreach ($this->classDeclImplements($cd) as $i) {
+            $m = $this->partialMethodDecl(\ltrim($i, '\\'), $method, $depth + 1);
+            if ($m !== null) { return $m; }
         }
         return null;
     }
@@ -314,12 +381,15 @@ trait LowerPartial
     private function partialOverrideDiffers(string $class, string $method, \Parser\Ast\MethodDecl $base): bool
     {
         $want = $this->partialSignature($base);
+        $owner = $this->partialDeclClass;
+        $differs = false;
         foreach ($this->classDecls as $name => $cd) {
             if ($name === $class || !$this->partialDescends($name, $class, 0)) { continue; }
             $m = $this->partialMethodDecl($name, $method);
-            if ($m !== null && $this->partialSignature($m) !== $want) { return true; }
+            if ($m !== null && $this->partialSignature($m) !== $want) { $differs = true; break; }
         }
-        return false;
+        $this->partialDeclClass = $owner;
+        return $differs;
     }
 
     private function partialDescends(string $name, string $ancestor, int $depth): bool
@@ -348,21 +418,20 @@ trait LowerPartial
 
     private function partialDefaultKey(Expr $e): string
     {
-        if ($e instanceof \Parser\Ast\IntLiteral || $e instanceof \Parser\Ast\StringLiteral) { return (string)$e->value; }
-        return $e->kind;
+        if ($e instanceof \Parser\Ast\IntLiteral || $e instanceof \Parser\Ast\StringLiteral
+            || $e instanceof \Parser\Ast\FloatLiteral) { return $e->kind . (string)$e->value; }
+        if ($e instanceof \Parser\Ast\BoolLiteral) { return $e->value ? 'true' : 'false'; }
+        if ($e->kind === 'NullLiteral') { return 'null'; }
+        if ($e instanceof \Parser\Ast\UnaryOp) { return $e->op . $this->partialDefaultKey($e->operand); }
+        if ($e instanceof \Parser\Ast\ArrayLit && $e->elements === []) { return '[]'; }
+        // anything else is the same only as the same declaration
+        return $e->kind . '@' . (string)$e->span->line . ':' . (string)$e->span->column;
     }
 
-    /** `self` / `static` in a parameter's type or default name the callee's class, not the caller's. */
+    /** `self` / `static` in a parameter's type name the callee's class (defaults resolve via `partialScopes`). */
     private function partialOwnParam(AstParam $p, string $class): AstParam
     {
-        $default = $p->default;
-        if ($default instanceof \Parser\Ast\StaticAccess) {
-            $low = \strtolower($default->class);
-            if ($low === 'self' || $low === 'static') {
-                $default = new \Parser\Ast\StaticAccess($class, $default->name, $default->span);
-            }
-        }
-        return new AstParam($p->name, $this->partialOwnType($p->typeHint, $class), $default, $p->byRef, $p->variadic, '', false, [], $p->span);
+        return new AstParam($p->name, $this->partialOwnType($p->typeHint, $class), $p->default, $p->byRef, $p->variadic, '', false, [], $p->span);
     }
 
     private function partialOwnType(?string $type, string $class): ?string
