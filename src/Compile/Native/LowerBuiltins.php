@@ -896,11 +896,8 @@ trait LowerBuiltins
             $this->start($this->f->newBlock());
             return $this->nullStr();
         }
-        if ($name === '__unsafe_checked' && $argc === 0) {
-            return $this->kInt(\Compile\Debug::$unsafeCheck || Program::$check ? 1 : 0);
-        }
-        if ($name === '__native_backend' && $argc === 0) {
-            return $this->kInt(1);
+        if (($name === '__unsafe_checked' || $name === '__native_backend') && $argc === 0) {
+            return $this->kInt(self::backendTruth($n) === true ? 1 : 0);
         }
         if ($name === '__unsafe_str_alloc' && $argc === 1) {
             $this->intLike($a[0]);

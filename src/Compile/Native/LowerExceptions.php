@@ -1081,6 +1081,15 @@ trait LowerExceptions
                 || $x instanceof \Compile\Mir\NewObj || $x instanceof \Compile\Mir\NewDynObj) {
                 return false;
             }
+            $live = $x instanceof \Compile\Mir\If_ ? self::backendTruth($x->cond) : null;
+            if ($live !== null) {
+                // (an arm the backend knows dead is not lowered)
+                $arm = $live ? $x->then : $x->else;
+                if ($arm !== null) {
+                    $work[] = $arm;
+                }
+                continue;
+            }
             foreach (\Compile\Mir\Walk::children($x) as $c) {
                 $work[] = $c;
             }

@@ -2247,10 +2247,14 @@ final class Lower
             $this->memoryOp($n);
             return;
         }
-        if ($n instanceof If_ && $this->neverInstance($n->cond)) {
+        if ($n instanceof If_ && ($this->neverInstance($n->cond) || self::backendTruth($n->cond) === false)) {
             if ($n->else !== null) {
                 $this->stmt($n->else);
             }
+            return;
+        }
+        if ($n instanceof If_ && self::backendTruth($n->cond) === true) {
+            $this->stmt($n->then);
             return;
         }
         if ($n instanceof If_) {
@@ -3184,6 +3188,35 @@ final class Lower
     }
 
     // ── conditions: branch, never materialize ─────────────────────────
+
+    /**
+     * The value of a condition the backend itself decides: `__unsafe_checked()`, `__native_backend()`, and `!` / `&&` / `||` over
+     * them; null for any other. The dead arm is not lowered: its calls would keep the trace protocol in a body that makes none
+     * at run time ({@see traceExit}, {@see leafBody}), the ops of `Runtime\Unsafe` first of all.
+     */
+    private static function backendTruth(Node $n): ?bool
+    {
+        if ($n instanceof Call && \count($n->args) === 0) {
+            if ($n->function === '__unsafe_checked') {
+                return \Compile\Debug::$unsafeCheck || Program::$check;
+            }
+            return $n->function === '__native_backend' ? true : null;
+        }
+        if ($n instanceof Not_) {
+            $v = self::backendTruth($n->operand);
+            return $v === null ? null : !$v;
+        }
+        if ($n instanceof Ternary && $n->then !== null) {
+            // `a && b` is `a ? b : false`, `a || b` is `a ? true : b`
+            $c = self::backendTruth($n->cond);
+            if ($c === null) {
+                return null;
+            }
+            $arm = $c ? $n->then : $n->else_;
+            return $arm instanceof BoolConst ? $arm->value : self::backendTruth($arm);
+        }
+        return null;
+    }
 
     private function cond(Node $n, LirBlock $t, LirBlock $f): void
     {
