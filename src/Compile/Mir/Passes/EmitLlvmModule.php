@@ -1075,12 +1075,9 @@ trait EmitLlvmModule
                 $ic = $this->elementHintCodeForType($el->element);
                 if ($ic !== null && $ic !== \Compile\MemoryAbi::ARRAY_ELEM_HINT_CELL) { $inner = $ic; $want = $el->element; }
             }
-            $slot = $this->locals->slots[$p->name] ?? '';
-            if ($slot === '') { continue; }
-            $w = $this->ssa->allocReg();
-            $out .= '  ' . $w . ' = load i64, ptr ' . $slot . "\n";
+            // the argument itself: a boxed param's slot already holds the box address
             $m = $this->ssa->allocReg();
-            $out .= '  ' . $m . ' = and i64 ' . $w . ', ' . (string)\Compile\MemoryAbi::CELL_PAYLOAD_MASK . "\n";
+            $out .= '  ' . $m . ' = and i64 %arg.' . $p->name . ', ' . (string)\Compile\MemoryAbi::CELL_PAYLOAD_MASK . "\n";
             $pp = $this->ssa->allocReg();
             $out .= '  ' . $pp . ' = inttoptr i64 ' . $m . " to ptr\n";
             $bad = $this->ssa->allocReg();
@@ -1453,6 +1450,7 @@ trait EmitLlvmModule
                 continue;
             }
             if (isset($paramNames[$bname])) {
+                if (isset($refCellNames[$bname])) { continue; }   // boxed as a cell by emitRefCellBoxes
                 $bodySink->write($this->boxByRefCapturedParamIr($fn, $bname));
                 continue;
             }
@@ -1481,7 +1479,7 @@ trait EmitLlvmModule
             $bodySink->write('  store i64 1, ptr ' . $fl . "\n");
             $this->locals->unsetBound[$uname] = $fl;
         }
-        $bodySink->write($this->emitRefCellBoxes($fn->body, $paramNames, $paramTypes));
+        $bodySink->write($this->emitRefCellBoxes($fn->body, $paramNames, $fn));
         $bodySink->write($this->emitElemRefBoxSlots($fn->body));
         $this->ehFrameBoxesReady();
         // Stamp the correct backtrace frame name for a method now that the
@@ -2236,8 +2234,16 @@ trait EmitLlvmModule
      * box co-owns (the argument itself stays the caller's). A by-ref parameter
      * already holds the caller's address and is left alone.
      */
-    private function boxRefCellParamIr(string $name, ?Type $pt): string
+    private function boxRefCellParamIr(string $name, ?FunctionDef $fn): string
     {
+        $pt = null;
+        $copied = false;
+        foreach ($fn->params ?? [] as $p) {
+            if ($p->name !== $name) { continue; }
+            $pt = $p->type;
+            // An array copied on entry is already the frame's own count, which the box takes over.
+            $copied = \Compile\Mir\VecCopyOnAssign::paramCopiedOnEntry($fn, $p, $this->frame->isClosure);
+        }
         if ($pt === null || isset($this->locals->refLocals[$name])) { return ''; }
         if (!isset($this->locals->slots[$name])) { return ''; }
         $v = $this->ssa->allocReg();
@@ -2257,7 +2263,7 @@ trait EmitLlvmModule
         $cv = $this->lastValue;
         $this->rt->needsRc = true;
         $this->rt->needsStrRc = true;
-        $out .= '  call void @__mir_cell_retain(i64 ' . $cv . ")\n";
+        if (!$copied) { $out .= '  call void @__mir_cell_retain(i64 ' . $cv . ")\n"; }
         $out .= $this->newOwnedBoxIr($name, $cv);
         $this->locals->refParamTypes[$name] = Type::cell();
         return $out;
@@ -2290,8 +2296,8 @@ trait EmitLlvmModule
         return '';
     }
 
-    /** @param array<string, bool> $paramNames @param array<string, Type> $paramTypes */
-    private function emitRefCellBoxes(Node $body, array $paramNames, array $paramTypes = []): string
+    /** @param array<string, bool> $paramNames */
+    private function emitRefCellBoxes(Node $body, array $paramNames, ?FunctionDef $fn = null): string
     {
         $this->locals->collectRefCellSet($body);
         $out = '';
@@ -2308,7 +2314,7 @@ trait EmitLlvmModule
                 continue;
             }
             if (isset($paramNames[$rname])) {
-                $out .= $this->boxRefCellParamIr($rname, $paramTypes[$rname] ?? null);
+                $out .= $this->boxRefCellParamIr($rname, $fn);
                 continue;
             }
             if (!isset($this->locals->slots[$rname])) { continue; }

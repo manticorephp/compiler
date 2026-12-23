@@ -798,6 +798,9 @@ trait LowerRefs
         $fl = $this->own->boxValueFlavor($t);
         if ($fl === 'closure') {
             $fl = $k === 'o' ? 'obj' : ($k === 'c' ? 'cell' : $fl);
+        } elseif ($fl === 'cell' && $k === 'a') {
+            // an erased binding whose class is an array holds the raw buffer: a cell drop reads it as a number and leaks it
+            $fl = 'vec';
         }
         return RefRuntime::relFor($fl);
     }
@@ -895,6 +898,9 @@ trait LowerRefs
             $this->trefCheck($this->boxAt($name), $v);
         }
         $drop = $this->own->refSlotDropFlavor($this->rp->binding[$name] ?? $n->type, isset($this->rp->cell[$name]));
+        if ($k === 'a' && ($drop === '' || $drop === 'cell') && isset($this->refOwn[$name]) && !isset($this->rp->cell[$name])) {
+            $drop = 'vec';
+        }
         $old = $drop !== '' ? $this->ldw($this->boxAt($name), 0) : -1;
         $this->refPut($name, $v);
         if ($old >= 0) {

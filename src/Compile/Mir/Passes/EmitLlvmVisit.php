@@ -157,22 +157,21 @@ trait EmitLlvmVisit
 
     public function visitStoreLocal(StoreLocal $n): string
     {
+        $v = $n->value;
+        if ($v instanceof LoadLocal && $v->arriving
+            && isset($this->locals->refCellTargets[$n->name], $this->locals->ownedBoxes[$n->name])) {
+            // a `[&$x]` param: the prologue already boxed it into a cell ({@see EmitLlvmModule::boxRefCellParamIr})
+            return '';
+        }
         // A generator's frame word arrives holding the raw param and the creator's count on it; the entry store
-        // that boxes it takes its own, so that one is given back. A by-ref captured param's box instead releases
-        // its old value on the store — here the very word being stored, so it is counted once more first.
+        // that boxes it takes its own, so that one is given back.
         $raw = '';
         $flavor = '';
-        $boxFlavor = '';
-        $v = $n->value;
-        if ($v instanceof LoadLocal && $v->arriving) {
-            if (isset($this->gen->unbound[$n->name])) {
-                $flavor = $this->discardReleaseFlavor($v->type);
-            } elseif (isset($this->locals->ownedBoxes[$n->name])) {
-                $boxFlavor = $this->ownedBoxFlavor($n->name);
-            }
+        if ($v instanceof LoadLocal && $v->arriving && isset($this->gen->unbound[$n->name])) {
+            $flavor = $this->discardReleaseFlavor($v->type);
         }
         $out = '';
-        if ($flavor !== '' || $boxFlavor !== '') {
+        if ($flavor !== '') {
             $word = $this->ssa->allocReg();
             $at = $this->ssa->allocReg();
             $raw = $this->ssa->allocReg();
@@ -180,7 +179,6 @@ trait EmitLlvmVisit
                 . '  ' . $at . ' = inttoptr i64 ' . $word . " to ptr\n"
                 . '  ' . $raw . ' = load i64, ptr ' . $at . "\n";
         }
-        if ($boxFlavor !== '') { $out .= $this->rcRetainReg($raw, $boxFlavor); }
         $out .= $this->emitStoreLocal($n);
         if ($flavor !== '') { $out .= $this->rcReleaseReg($raw, $flavor); }
         // A MIXED slot records which representation this store left in it —

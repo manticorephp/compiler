@@ -911,9 +911,9 @@ trait EmitLlvmLocals
                     // new one is already co-owned above).
                     $oldC = $this->ssa->allocReg();
                     $out .= '  ' . $oldC . ' = load i64, ptr ' . $p . "\n";
-                    $out .= $this->rcReleaseReg($oldC, 'cell');
+                    $out .= $selfBox ? $this->releaseUnlessMovedIr($oldC, $boxed, 'cell') : $this->rcReleaseReg($oldC, 'cell');
                 } else {
-                    $out .= $this->ownedBoxOverwriteIr($sl->name, $addr);
+                    $out .= $this->ownedBoxOverwriteIr($sl->name, $addr, $selfBox ? $sl->value : null, $boxed);
                 }
                 $out .= '  store i64 ' . $boxed . ', ptr ' . $p . "\n";
                 $this->lastValue = $boxed;
@@ -1124,7 +1124,7 @@ trait EmitLlvmLocals
             $out .= '  ' . $addr . ' = load i64, ptr ' . $this->locals->slots[$sl->name] . "\n";
             $p = $this->ssa->allocReg();
             $out .= '  ' . $p . ' = inttoptr i64 ' . $addr . " to ptr\n";
-            $out .= $this->ownedBoxOverwriteIr($sl->name, $addr);
+            $out .= $this->ownedBoxOverwriteIr($sl->name, $addr, $sl->value, $dv);
             $out .= $this->refParamOverwriteIr($sl->name, $p, $dv);
             $out .= '  store i64 ' . $dv . ', ptr ' . $p . "\n";
             $this->lastValue = $dv;
@@ -1356,7 +1356,7 @@ trait EmitLlvmLocals
             $out .= '  ' . $addr . ' = load i64, ptr ' . $this->locals->slots[$sl->name] . "\n";
             $p = $this->ssa->allocReg();
             $out .= '  ' . $p . ' = inttoptr i64 ' . $addr . " to ptr\n";
-            $out .= $this->ownedBoxOverwriteIr($sl->name, $addr);
+            $out .= $this->ownedBoxOverwriteIr($sl->name, $addr, $selfCopy ? $v : null, $val);
             $sv = $sl->value;
             $out .= $this->refParamOverwriteIr($sl->name, $p, $val,
                 $sv instanceof \Compile\Mir\LoadLocal && $sv->name === $sl->name, $sl->type);
@@ -1457,27 +1457,45 @@ trait EmitLlvmLocals
             // skipped, that store leaked the whole array once per call.
             return $out . $this->rcReleaseReg($old, $flavor);
         }
-        $diff = $this->ssa->allocReg();
-        $out .= '  ' . $diff . ' = icmp ne i64 ' . $old . ', ' . $val . "\n";
-        $relL = $this->ssa->allocLabel('refp.ow');
-        $contL = $this->ssa->allocLabel('refp.ow.cont');
-        $out .= '  br i1 ' . $diff . ', label %' . $relL . ', label %' . $contL . "\n";
-        $out .= $relL . ":\n";
-        $out .= $this->rcReleaseReg($old, $flavor);
-        $out .= '  br label %' . $contL . "\n";
-        $out .= $contL . ":\n";
-        return $out;
+        return $out . $this->releaseUnlessMovedIr($old, $val, $flavor);
     }
 
-    private function ownedBoxOverwriteIr(string $name, string $addrI64): string
+    /** Release a slot's old word unless the stored word is the same payload, tagged or not: a value read out of
+     *  the slot and put back took no count, so the slot's one count moves with it. */
+    private function releaseUnlessMovedIr(string $old, string $val, string $flavor): string
+    {
+        $x = $this->ssa->allocReg();
+        $pay = $this->ssa->allocReg();
+        $moved = $this->ssa->allocReg();
+        $relL = $this->ssa->allocLabel('refp.ow');
+        $contL = $this->ssa->allocLabel('refp.ow.cont');
+        return '  ' . $x . ' = xor i64 ' . $old . ', ' . $val . "\n"
+            . '  ' . $pay . ' = and i64 ' . $x . ', ' . (string)\Compile\MemoryAbi::CELL_PAYLOAD_MASK . "\n"
+            . '  ' . $moved . ' = icmp eq i64 ' . $pay . ", 0\n"
+            . '  br i1 ' . $moved . ', label %' . $contL . ', label %' . $relL . "\n"
+            . $relL . ":\n"
+            . $this->rcReleaseReg($old, $flavor)
+            . '  br label %' . $contL . "\n"
+            . $contL . ":\n";
+    }
+
+    /**
+     * `$from` + `$val`: the store's source node and word, given by a path that took NO count on `$val`. When the
+     * source is the slot itself (`$a = $a`, a param's entry store) the count moves unless the store rebuilt the
+     * value; an entry store finds the word as it arrived, so the arriving type names its release.
+     */
+    private function ownedBoxOverwriteIr(string $name, string $addrI64, ?Node $from = null, string $val = ''): string
     {
         if (!isset($this->locals->ownedBoxes[$name])) { return ''; }
+        $self = $from instanceof \Compile\Mir\LoadLocal && $from->name === $name;
         $flavor = $this->ownedBoxFlavor($name);
+        $raw = $self && $from->arriving;
+        if ($raw) { $flavor = $this->boxValueFlavor($from->type); }
         if ($flavor === '') { return ''; }
         $bp = $this->ssa->allocReg();
         $out = '  ' . $bp . ' = inttoptr i64 ' . $addrI64 . " to ptr\n";
         $same = $this->ssa->allocReg();
-        if ($flavor === 'cell') {
+        if ($flavor === 'cell' && !$raw) {
             // A ref-cell name may have been aliased onto another ref-cell name's
             // box (`$o = &$x`, both boxed — LocalSlots::closeRefCellsOverAliases);
             // every box holds a cell it owns, so any box will do. The magic tells
@@ -1495,7 +1513,7 @@ trait EmitLlvmLocals
         $out .= $relL . ":\n";
         $old = $this->ssa->allocReg();
         $out .= '  ' . $old . ' = load i64, ptr ' . $bp . "\n";
-        $out .= $this->rcReleaseReg($old, $flavor);
+        $out .= $self ? $this->releaseUnlessMovedIr($old, $val, $flavor) : $this->rcReleaseReg($old, $flavor);
         $out .= '  br label %' . $contL . "\n";
         $out .= $contL . ":\n";
         return $out;

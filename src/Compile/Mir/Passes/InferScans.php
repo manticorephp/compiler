@@ -3083,7 +3083,7 @@ trait InferScans
         foreach ($fn->body->stmts as $s) {
             if ($s->kind !== Node::KIND_STORE_LOCAL || $s->name !== $name) { continue; }
             $v = $s->value;
-            if ($v->kind === Node::KIND_LOAD_LOCAL && $v->name === $name) { return; }
+            if ($v instanceof \Compile\Mir\LoadLocal && $v->arriving) { return; }
         }
         $pt = Type::cell();
         foreach ($fn->params as $p) {

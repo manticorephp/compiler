@@ -3476,7 +3476,7 @@ trait InferNodes
             foreach ($fn->body->stmts as $st) {
                 if ($st->kind !== Node::KIND_STORE_LOCAL || $st->name !== $p->name) { continue; }
                 $v = $st->value;
-                if ($v->kind === Node::KIND_LOAD_LOCAL && $v->name === $p->name) { $planted = true; }
+                if ($v instanceof \Compile\Mir\LoadLocal && $v->arriving) { $planted = true; }
             }
             if ($planted) { continue; }
             $cellT = $pt->isAssoc() && $pt->key !== null ? Type::assoc($pt->key, Type::cell()) : Type::vec(Type::cell());
