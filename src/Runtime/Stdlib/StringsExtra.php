@@ -208,36 +208,41 @@ function __mir_similar_text(string $string1, string $string2): int
 }
 
 /** Levenshtein edit distance between `$string1` and `$string2`, each insertion, replacement and
- *  deletion priced by its cost. One DP row in a malloc'd int64 buffer, updated in place
- *  (`$diag` carries the cell up-left of `$j`): raw loads and stores, no array. */
+ *  deletion priced by its cost. One DP row in an int64 scratch buffer, updated in place
+ *  (`$diag` carries the up-left cell): raw loads and stores, no array. */
 function levenshtein(string $string1, string $string2, int $insertion_cost = 1, int $replacement_cost = 1, int $deletion_cost = 1): int
 {
     $la = \strlen($string1);
     $lb = \strlen($string2);
     if ($la === 0) { return $lb * $insertion_cost; }
     if ($lb === 0) { return $la * $deletion_cost; }
-    $row = \Runtime\Libc\malloc(($lb + 1) * 8);
-    for ($j = 0; $j <= $lb; $j = $j + 1) { \poke_i64($row, $j * 8, $j * $insertion_cost); }
+    $buf = \Runtime\Unsafe\str_alloc(($lb + 1) * 8);
+    $row = \Runtime\Unsafe\addr($buf);
+    $p = \Runtime\Unsafe\addr($string1);
+    $q = \Runtime\Unsafe\addr($string2);
+    for ($j = 0; $j <= $lb; $j = $j + 1) { \Runtime\Unsafe\store_i64($row, $j * 8, $j * $insertion_cost); }
+    $left = 0;
+    $end = $lb * 8;
     for ($i = 0; $i < $la; $i = $i + 1) {
-        $c = \ord($string1[$i]);
-        $diag = \peek_i64($row, 0);
+        $c = \Runtime\Unsafe\load_u8($p, $i);
+        $diag = \Runtime\Unsafe\load_i64($row, 0);
         $left = $diag + $deletion_cost;
-        \poke_i64($row, 0, $left);
-        for ($j = 1; $j <= $lb; $j = $j + 1) {
-            $up = \peek_i64($row, $j * 8);
-            $m = $diag + (\ord($string2[$j - 1]) === $c ? 0 : $replacement_cost);
+        \Runtime\Unsafe\store_i64($row, 0, $left);
+        // $o is the cell's byte offset in the row: one induction value, no index arithmetic per load and store
+        for ($o = 8; $o <= $end; $o = $o + 8) {
+            $up = \Runtime\Unsafe\load_i64($row, $o);
+            $m = $diag;
+            if (\Runtime\Unsafe\load_u8($q, ($o >> 3) - 1) !== $c) { $m = $m + $replacement_cost; }
             $d = $up + $deletion_cost;
             if ($d < $m) { $m = $d; }
             $d = $left + $insertion_cost;
             if ($d < $m) { $m = $d; }
-            \poke_i64($row, $j * 8, $m);
+            \Runtime\Unsafe\store_i64($row, $o, $m);
             $left = $m;
             $diag = $up;
         }
     }
-    $r = \peek_i64($row, $lb * 8);
-    \Runtime\Libc\free($row);
-    return $r;
+    return $left;
 }
 
 /** Case-insensitive {@see strrpos}. */
@@ -317,13 +322,22 @@ function substr_replace(string $string, string $replace, int $offset, int $lengt
  *  (PHP `chunk_split`). */
 function chunk_split(string $string, int $length = 76, string $separator = "\r\n"): string
 {
-    if ($length < 1) { $length = 1; }
+    if ($length < 1) {
+        throw new \ValueError('chunk_split(): Argument #2 ($length) must be greater than 0');
+    }
     $n = \strlen($string);
-    $out = "";
-    $i = 0;
-    while ($i < $n) {
-        $out = $out . \substr($string, $i, $length) . $separator;
-        $i = $i + $length;
+    if ($length > $n) { return $string . $separator; }
+    $sl = \strlen($separator);
+    $out = \Runtime\Unsafe\str_alloc($n + \intdiv($n + $length - 1, $length) * $sl);
+    $o = \Runtime\Unsafe\addr($out);
+    $p = \Runtime\Unsafe\addr($string);
+    $q = \Runtime\Unsafe\addr($separator);
+    $w = 0;
+    for ($i = 0; $i < $n; $i = $i + $length) {
+        $k = $n - $i < $length ? $n - $i : $length;
+        \Runtime\Unsafe\copy(\Runtime\Unsafe\offset($o, $w), \Runtime\Unsafe\offset($p, $i), $k);
+        \Runtime\Unsafe\copy(\Runtime\Unsafe\offset($o, $w + $k), $q, $sl);
+        $w = $w + $k + $sl;
     }
     return $out;
 }
@@ -1229,33 +1243,64 @@ function version_compare(string $version1, string $version2, ?string $operator =
  */
 function count_chars(string $string, int $mode = 0): array|string
 {
-    $counts = [];
-    for ($i = 0; $i < 256; $i = $i + 1) { $counts[$i] = 0; }
-    $len = \strlen($string);
-    for ($i = 0; $i < $len; $i = $i + 1) {
-        $b = \ord($string[$i]);
-        $counts[$b] = $counts[$b] + 1;
+    if ($mode < 0 || $mode > 4) {
+        throw new \ValueError('count_chars(): Argument #2 ($mode) must be between 0 and 4 (inclusive)');
     }
-    if ($mode === 0) { return $counts; }
-    if ($mode === 1 || $mode === 2) {
-        $out = [];
-        for ($i = 0; $i < 256; $i = $i + 1) {
-            $hit = $counts[$i] > 0;
-            if ($mode === 1 ? $hit : !$hit) { $out[$i] = $counts[$i]; }
-        }
-        return $out;
-    }
-    if ($mode === 3 || $mode === 4) {
-        $out = '';
-        for ($i = 0; $i < 256; $i = $i + 1) {
-            $hit = $counts[$i] > 0;
-            if ($mode === 3 ? $hit : !$hit) { $out = $out . \chr($i); }
-        }
-        return $out;
-    }
-    throw new \ValueError('count_chars(): Argument #2 ($mode) must be between 0 and 4 (inclusive)');
+    if ($mode < 3) { return \__mc_count_chars_map($string, $mode); }
+    return \__mc_count_chars_set($string, $mode);
 }
 
+/** 256 native ints: how often each byte value occurs in `$string`. */
+function __mc_byte_counts(string $string): string
+{
+    $buf = \Runtime\Unsafe\str_alloc(2048);
+    $t = \Runtime\Unsafe\addr($buf);
+    for ($i = 0; $i < 2048; $i = $i + 8) { \Runtime\Unsafe\store_i64($t, $i, 0); }
+    $p = \Runtime\Unsafe\addr($string);
+    $n = \strlen($string);
+    for ($i = 0; $i < $n; $i = $i + 1) {
+        $o = \Runtime\Unsafe\load_u8($p, $i) << 3;
+        \Runtime\Unsafe\store_i64($t, $o, \Runtime\Unsafe\load_i64($t, $o) + 1);
+    }
+    return $buf;
+}
+
+/**
+ * count_chars modes 0-2: every byte, the used ones, the unused ones.
+ * @return array<int,int>
+ */
+function __mc_count_chars_map(string $string, int $mode): array
+{
+    $buf = \__mc_byte_counts($string);
+    $t = \Runtime\Unsafe\addr($buf);
+    $out = [];
+    for ($i = 0; $i < 256; $i = $i + 1) {
+        $c = \Runtime\Unsafe\load_i64($t, $i << 3);
+        if ($mode === 0 || ($mode === 1 ? $c > 0 : $c === 0)) { $out[$i] = $c; }
+    }
+    return $out;
+}
+
+/** count_chars modes 3 and 4: the used / unused bytes as a string. */
+function __mc_count_chars_set(string $string, int $mode): string
+{
+    $buf = \__mc_byte_counts($string);
+    $t = \Runtime\Unsafe\addr($buf);
+    $used = 0;
+    for ($i = 0; $i < 2048; $i = $i + 8) {
+        if (\Runtime\Unsafe\load_i64($t, $i) !== 0) { $used = $used + 1; }
+    }
+    $out = \Runtime\Unsafe\str_alloc($mode === 3 ? $used : 256 - $used);
+    $o = \Runtime\Unsafe\addr($out);
+    $w = 0;
+    for ($i = 0; $i < 256; $i = $i + 1) {
+        if ((\Runtime\Unsafe\load_i64($t, $i << 3) !== 0) === ($mode === 3)) {
+            \Runtime\Unsafe\store_u8($o, $w, $i);
+            $w = $w + 1;
+        }
+    }
+    return $out;
+}
 /**
  * `strtok()` — php's stateful tokenizer, both forms. The two-argument call sets
  * the string and takes the first token; the one-argument call continues from
