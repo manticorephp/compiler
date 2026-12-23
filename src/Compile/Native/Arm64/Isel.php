@@ -848,7 +848,7 @@ final class Isel
             $this->writeBack($op->dst, $d);
             return;
         }
-        if ($o === 'veqw' || $o === 'vfindb' || $o === 'vcntb' || $o === 'vsetb' || $o === 'vrepb' || $o === 'vflipb' || $o === 'vrev16b' || $o === 'vtbl64b' || $o === 'vtbl128b') {
+        if ($o === 'veqw' || $o === 'vfindb' || $o === 'vhighb' || $o === 'vcntb' || $o === 'vsetb' || $o === 'vrepb' || $o === 'vflipb' || $o === 'vrev16b' || $o === 'vtbl64b' || $o === 'vtbl128b') {
             $this->vector($op);
             return;
         }
@@ -1259,11 +1259,16 @@ final class Isel
             return;
         }
         $p = $this->src($op->srcs[0], 16);
-        $this->i('vdup16b', [0, $this->src($op->srcs[1], 17)]);
-        $this->i('vldq', [1, $p], 0);
-        $this->i('vcmeq16b', [1, 1, 0]);
+        if ($o === 'vhighb') {
+            $this->i('vldq', [1, $p], 0);
+            $this->i('vcmltz16b', [1, 1]);
+        } else {
+            $this->i('vdup16b', [0, $this->src($op->srcs[1], 17)]);
+            $this->i('vldq', [1, $p], 0);
+            $this->i('vcmeq16b', [1, 1, 0]);
+        }
         $d = $this->dstReg($op->dst);
-        if ($o === 'vfindb') {
+        if ($o === 'vfindb' || $o === 'vhighb') {
             // four mask bits per byte: the first set bit / 4 (no bit: clz 64 → 16)
             $this->i('vshrn4', [1, 1]);
             $this->i('fmov_xd', [$d, 1]);

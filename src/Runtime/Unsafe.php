@@ -275,6 +275,48 @@ function find_set(Ptr $p, int $n, int $m0, int $m1, int $m2, int $m3, bool $memb
     return -1;
 }
 
+/** The index 0..15 of the first of the 16 bytes at `$p + $off` that is >= 0x80, 16 when none. */
+function find_high16(Ptr $p, int $off): int
+{
+    if (\__unsafe_checked()) {
+        check(2, \ptr_to_int($p), $off, 16);
+    }
+    $i = 0;
+    while ($i < 16 && \peek_u8($p, $off + $i) < 0x80) {
+        $i = $i + 1;
+    }
+    return $i;
+}
+
+/** How many leading bytes of `[$p, $p + $n)` are < 0x80. */
+function ascii_len(Ptr $p, int $n): int
+{
+    if (\__unsafe_checked() && $n > 0) {
+        check(2, \ptr_to_int($p), 0, $n);
+    }
+    $i = 0;
+    while ($i + 16 <= $n) {
+        $k = find_high16($p, $i);
+        if ($k < 16) {
+            return $i + $k;
+        }
+        $i = $i + 16;
+    }
+    if ($i < $n && $n >= 16) {
+        // the last 16 bytes, overlapping: the ones before `$i` are ASCII
+        $k = find_high16($p, $n - 16);
+        return $k < 16 ? $n - 16 + $k : $n;
+    }
+    // `& ~0x7F…` keeps the top bit of each of the 8 bytes
+    while ($i + 8 <= $n && (load_i64($p, $i) & ~0x7F7F7F7F7F7F7F7F) === 0) {
+        $i = $i + 8;
+    }
+    while ($i < $n && load_u8($p, $i) < 0x80) {
+        $i = $i + 1;
+    }
+    return $i;
+}
+
 /** The offset of the first byte `$byte` in `[$p, $p + $n)`, or -1. */
 function find_byte(Ptr $p, int $n, int $byte): int
 {

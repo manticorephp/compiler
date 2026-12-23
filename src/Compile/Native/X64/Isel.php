@@ -755,7 +755,7 @@ final class Isel
             $this->writeBack($op->dst, $d);
             return;
         }
-        if ($o === 'veqw' || $o === 'vfindb' || $o === 'vcntb' || $o === 'vrepb' || $o === 'vflipb' || $o === 'vrev16b' || $o === 'vtbl64b' || $o === 'vtbl128b') {
+        if ($o === 'veqw' || $o === 'vfindb' || $o === 'vhighb' || $o === 'vcntb' || $o === 'vrepb' || $o === 'vflipb' || $o === 'vrev16b' || $o === 'vtbl64b' || $o === 'vtbl128b') {
             $this->vector($op);
             return;
         }
@@ -1051,11 +1051,16 @@ final class Isel
             return;
         }
         $p = $this->src($op->srcs[0], self::RAX);
-        $this->bcastByte(0, $this->src($op->srcs[1], self::RCX));
+        if ($o !== 'vhighb') {
+            $this->bcastByte(0, $this->src($op->srcs[1], self::RCX));
+        }
         $this->i('movdqu_ld', [1, $p], 0);
-        $this->i('pcmpeqb', [1, 0]);
+        if ($o !== 'vhighb') {
+            // vhighb: pmovmskb takes the top bits themselves
+            $this->i('pcmpeqb', [1, 0]);
+        }
         $d = $this->dstReg($op->dst);
-        if ($o === 'vfindb') {
+        if ($o === 'vfindb' || $o === 'vhighb') {
             // bit 16 set: no match answers 16
             $this->i('pmovmskb', [self::RCX, 1]);
             $this->i('ori', [self::RCX], 0x10000);

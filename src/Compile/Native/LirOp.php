@@ -14,6 +14,7 @@ namespace Compile\Native;
  *      vector scans (arm64 NEON / x86_64 SSE2 inside the op; v0–v7 / xmm0–xmm7 scratch, no vector vregs), unaligned:
  *      veqw(srcs [x, p]: dst ≠ 0 when one of the 8 words at [p, p + 64) is x, else 0)
  *      vfindb(srcs [p, c]: dst = offset of the first byte c (low 8 bits) in [p, p + 16), 16 when none)
+ *      vhighb(srcs [p]: dst = offset of the first byte >= 0x80 in [p, p + 16), 16 when none)
  *      vcntb(srcs [p, c]: dst = how many bytes of [p, p + 16) are c)
  *      vrepb(srcs [d, s, c, r]: the 16 bytes at [d] := those at [s] with every byte c replaced by r; no dst)
  *      vsetb(srcs [p, m0, m1, m2, m3]: dst = offset of the first byte of [p, p + 16) in the 256-bit set m0..m3, 16 when none; arm64 only)

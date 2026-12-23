@@ -84,6 +84,7 @@ scalar PHP body (LLVM, the checked build) and lowers natively to one LIR op that
 |---|---|---|
 | `find16(p, off, byte)` | index of the first `byte`, 16 when none | `vfindb` |
 | `count16(p, off, byte)` | how many are `byte` | `vcntb` |
+| `find_high16(p, off)` | index of the first byte >= 0x80, 16 when none (`ascii_len`: the UTF-8 walks, mbstring validation) | `vhighb` |
 | `replace16(dst, src, off, from, to)` | a copy with `from` as `to` | `vrepb` |
 | `flip16(dst, src, off, lo, hi)` | a copy with bit 0x20 flipped in the bytes of `[lo, hi]` | `vflipb` |
 | `reverse16(dst, src, dstOff, srcOff)` | the bytes in reverse order | `vrev16b` |

@@ -176,7 +176,7 @@ final class PartCache
         'lsri' => 'lsri', 'asri' => 'asri', 'andi' => 'andi', 'orri' => 'orri', 'eori' => 'eori', 'smulh' => 'smulh',
         'umulh' => 'umulh', 'msub' => 'msub', 'shr' => 'shr', 'smod2' => 'smod2', 'shl' => 'shl', 'sar' => 'sar',
         'div' => 'div', 'mod' => 'mod', 'neg' => 'neg', 'not' => 'not', 'bnot' => 'bnot', 'cset' => 'cset', 'eqany' => 'eqany',
-        'veqw' => 'veqw', 'vfindb' => 'vfindb', 'vcntb' => 'vcntb', 'vsetb' => 'vsetb', 'vrepb' => 'vrepb', 'vflipb' => 'vflipb', 'vrev16b' => 'vrev16b', 'vtbl64b' => 'vtbl64b',
+        'veqw' => 'veqw', 'vfindb' => 'vfindb', 'vhighb' => 'vhighb', 'vcntb' => 'vcntb', 'vsetb' => 'vsetb', 'vrepb' => 'vrepb', 'vflipb' => 'vflipb', 'vrev16b' => 'vrev16b', 'vtbl64b' => 'vtbl64b',
         'vtbl128b' => 'vtbl128b', 'crc32' => 'crc32',
         'fconst' => 'fconst', 'fadd' => 'fadd', 'fsub' => 'fsub', 'fmul' => 'fmul', 'fdiv' => 'fdiv',
         'fneg' => 'fneg', 'fabs' => 'fabs', 'fsqrt' => 'fsqrt', 'frintm' => 'frintm', 'frintp' => 'frintp',

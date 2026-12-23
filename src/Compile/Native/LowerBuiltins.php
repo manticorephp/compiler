@@ -1996,6 +1996,12 @@ trait LowerBuiltins
             $this->emit(new LirOp($name === 'Runtime\\Unsafe\\find16' ? 'vfindb' : 'vcntb', $d, [$at, $c]));
             return $d;
         }
+        if ($name === 'Runtime\\Unsafe\\find_high16' && \count($a) === 2) {
+            $at = $this->alu('add', $this->intVal($a[0]), $this->intVal($a[1]));
+            $d = $this->f->newVreg();
+            $this->emit(new LirOp('vhighb', $d, [$at]));
+            return $d;
+        }
         if ($name === 'Runtime\\Unsafe\\vec_find_set') {
             return $this->kInt(\Compile\Native\Target::$x64 ? 0 : 1);
         }
