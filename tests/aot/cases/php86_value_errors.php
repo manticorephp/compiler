@@ -19,7 +19,8 @@ t('filetype', fn() => filetype("a\0")); t('stat', fn() => stat("a\0")); t('lstat
 t('number_format-', fn() => number_format(1.5, -2)); t('number_format+', fn() => number_format(1.5, 5000000000)); t('number_format-big', fn() => number_format(15.0, PHP_INT_MIN));
 t('linkinfo', fn() => linkinfo(''));
 t('setlocale_nul', fn() => setlocale(LC_ALL, "C\0"));
-t('setlocale_arr', fn() => setlocale(LC_ALL, ['xx', 'C']));
+// musl accepts any locale name, so which candidate wins differs by libc
+t('setlocale_arr', fn() => in_array(setlocale(LC_ALL, ['xx', 'C']), ['xx', 'C'], true));
 class S { public function __construct(private string $v) {} public function __toString(): string { echo "[{$this->v}]"; return $this->v; } }
 t('array_intersect', fn() => count(array_intersect([new S('a'), new S('b'), new S('c')], [new S('c'), new S('a')])));
 t('ini_get_all', fn() => array_keys(ini_get_all(null, true)['precision'] ?? []));
