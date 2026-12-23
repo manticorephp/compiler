@@ -116,6 +116,16 @@ final class Lower
         '__mir_ob_push' => true, '__mir_ob_pop' => true, '__mir_ob_level' => true, '__mir_ob_len' => true, '__mir_ob_peek' => true, '__mir_ob_take' => true,
         '__mir_ob_clean' => true, '__mir_ob_inuse' => true, '__mir_ob_incb' => true, '__mir_ob_implicit' => true];
 
+    /** @var array<string, bool> the builtins above that are hand-written byte kernels: they skip the range check of their PHP bodies */
+    public const UNSAFE_KERNELS = ['Runtime\\Unsafe\\find_byte' => true, 'Runtime\\Unsafe\\count_byte' => true, 'Runtime\\Unsafe\\replace_byte' => true];
+
+    /** A byte kernel in a checked build (`__unsafe_checked()`): no builtin then, the call takes the PHP body. */
+    public static function checkedKernel(string $fn): bool
+    {
+        // (the environment, not Program::$check: the stdlib demand asks before Program::build)
+        return isset(self::UNSAFE_KERNELS[$fn]) && (\Compile\Debug::$unsafeCheck || \getenv('NBE_CHECK') === '1');
+    }
+
     /** The routing registry ({@see Routes}): builtin → the prelude helper native lowers it to. */
     public const ROUTES = Routes::ROUTES;
 
@@ -718,7 +728,7 @@ final class Lower
                             }
                         }
                     }
-                    if ($n instanceof Call && !isset(self::BUILTIN_SET[$n->function]) && NbufRuntime::op($n->function) === '' && HmapRuntime::op($n->function) === '' && !self::reflNat($n->function) && !isset(self::NAT[$n->function]) && !isset(self::GEN_NAT[$n->function]) && !isset(self::FIB_NAT[$n->function]) && !$routed) {
+                    if ($n instanceof Call && (!isset(self::BUILTIN_SET[$n->function]) || self::checkedKernel($n->function)) && NbufRuntime::op($n->function) === '' && HmapRuntime::op($n->function) === '' && !self::reflNat($n->function) && !isset(self::NAT[$n->function]) && !isset(self::GEN_NAT[$n->function]) && !isset(self::FIB_NAT[$n->function]) && !$routed) {
                         $callee = $n->function;
                         if (!isset($byName[$callee]) && !$collect && \Manticore\CompileArgs::$allowUndefinedTraps
                             && (self::$trapBuiltins || !\in_array(\strtolower(\ltrim($callee, '\\')), \Compile\Mir\UndefinedFunctionScan::BUILTIN_NAMES, true))) {
@@ -4142,7 +4152,7 @@ final class Lower
             if (self::routeOf($n->function) !== '' && self::routeOf($n->function) !== $this->fn) {
                 return $this->routed($n);
             }
-            if (isset(self::BUILTIN_SET[$n->function]) || self::reflNat($n->function) || isset(self::NAT[$n->function]) || isset(self::GEN_NAT[$n->function]) || isset(self::FIB_NAT[$n->function])) {
+            if ((isset(self::BUILTIN_SET[$n->function]) && !self::checkedKernel($n->function)) || self::reflNat($n->function) || isset(self::NAT[$n->function]) || isset(self::GEN_NAT[$n->function]) || isset(self::FIB_NAT[$n->function])) {
                 return $this->builtin($n);
             }
             if (NbufRuntime::op($n->function) !== '' || HmapRuntime::op($n->function) !== '') {
