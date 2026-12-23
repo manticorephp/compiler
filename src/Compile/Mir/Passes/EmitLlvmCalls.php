@@ -3662,14 +3662,7 @@ trait EmitLlvmCalls
                 }
                 return $out;
             }
-            $p = $this->ssa->allocReg();
-            $out .= '  ' . $p . ' = inttoptr i64 ' . $reg . " to ptr\n";
-            $d = $this->ssa->allocReg();
-            $out .= '  ' . $d . ' = load i64, ptr ' . $p . "\n";
-            // Value context takes a COPY ({@see byRefValueCopyRetainIr}).
-            $out .= $this->byRefValueCopyRetainIr($d, $n->type);
-            $this->lastValue = $d;
-            $this->lastValueType = 'i64';
+            $out .= $this->byRefReturnReadIr($reg, $n->type);
             if ($n->type->kind === Type::KIND_CELL) {
                 $this->markCellOpaque($this->lastValue);
             }
@@ -3710,13 +3703,8 @@ trait EmitLlvmCalls
             $out .= '  ' . $slot . " = alloca i64\n";
             $out .= '  br i1 ' . $isRef . ', label %' . $dL . ', label %' . $vL . "\n";
             $out .= $dL . ":\n";
-            $p = $this->ssa->allocReg();
-            $out .= '  ' . $p . ' = inttoptr i64 ' . $reg . " to ptr\n";
-            $d = $this->ssa->allocReg();
-            $out .= '  ' . $d . ' = load i64, ptr ' . $p . "\n";
-            // Value context takes a COPY ({@see byRefValueCopyRetainIr}).
-            $out .= $this->byRefValueCopyRetainIr($d, $n->type);
-            $out .= '  store i64 ' . $d . ', ptr ' . $slot . "\n";
+            $out .= $this->byRefReturnReadIr($reg, $n->type);
+            $out .= '  store i64 ' . $this->lastValue . ', ptr ' . $slot . "\n";
             $out .= '  br label %' . $eL . "\n";
             $out .= $vL . ":\n";
             // The uniform-ABI unbox belongs to THIS arm only: a by-ref return
@@ -5726,10 +5714,6 @@ trait EmitLlvmCalls
                 return $this->coerceToI64() . $this->rcReleaseReg($this->lastValue, $bf);
             }
             if (!isset($this->sigs->paramTypes[$fname])) { return ''; }
-            // Value context derefs the address and takes a +1 copy
-            // ({@see byRefValueCopyRetainIr}). Only an array copy is counted; a raw
-            // string/object word is not retained there, so releasing it would double-free.
-            if (($this->sigs->returnsByRef[$fname] ?? false) && $s->type->kind !== Type::KIND_ARRAY) { return ''; }
         } elseif ($k === Node::KIND_NEW_OBJ) {
             // `new C();` in statement position: nobody binds the +1, php destroys it here.
         } elseif ($k !== Node::KIND_METHOD_CALL && $k !== Node::KIND_STATIC_CALL && $k !== Node::KIND_INVOKE) {
@@ -7883,14 +7867,8 @@ trait EmitLlvmCalls
         // By-ref-returning callee yields an address. In value context
         // (everything but a `$r = &fn()` bind) deref it to the value.
         if (($this->sigs->returnsByRef[$c->function] ?? false) && !$this->rawRefCall) {
-            $p = $this->ssa->allocReg();
-            $out .= '  ' . $p . ' = inttoptr i64 ' . $reg . " to ptr\n";
-            $dv = $this->ssa->allocReg();
-            $out .= '  ' . $dv . ' = load i64, ptr ' . $p . "\n";
-            // Value context takes a COPY ({@see byRefValueCopyRetainIr}).
-            $out .= $this->byRefValueCopyRetainIr($dv, $this->sigs->returnType[$c->function] ?? $n->type);
-            $this->lastValue = $dv;
-            $reg = $dv;
+            $out .= $this->byRefReturnReadIr($reg, $this->sigs->returnType[$c->function] ?? $n->type);
+            $reg = $this->lastValue;
         }
         // If the inferred return type is float, bitcast the i64
         // back to a usable double for the caller side.

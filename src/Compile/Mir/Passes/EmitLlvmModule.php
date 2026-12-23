@@ -1979,11 +1979,13 @@ trait EmitLlvmModule
     /**
      * `return $local` of a by-ref function where `$local` is a plain frame slot:
      * its alloca dies with the frame, so the caller would read a dead address.
-     * Hand back the address of a heap box holding a counted copy of the value
-     * instead (the box outlives the call, like the frame boxes of
-     * {@see newOwnedBoxIr}). Null when the slot is not a plain stack local.
+     * Hand back the address of a heap box with a count on the value instead: the
+     * local's own when the return moves it (`$moved`), a new one otherwise. The
+     * box has no holder (rc 0): a value reader takes it over
+     * ({@see EmitLlvmMemory::byRefReturnReadIr}), a `$r = &f()` keeps it.
+     * Null when the slot is not a plain stack local.
      */
-    private function byRefLocalReturnBox(Node $v): ?string
+    private function byRefLocalReturnBox(Node $v, string $moved): ?string
     {
         if ($v->kind !== Node::KIND_LOAD_LOCAL) { return null; }
         $name = $this->asLoadLocalNode($v)->name;
@@ -1991,9 +1993,13 @@ trait EmitLlvmModule
             || $this->byRefGlobalCellOf($name) !== '') { return null; }
         $val = $this->ssa->allocReg();
         $out = '  ' . $val . ' = load i64, ptr ' . $this->locals->slots[$name] . "\n";
-        $out .= $this->byRefValueCopyRetainIr($val, $v->type);
+        if ($moved !== $name || !isset($this->frame->ownLocals[$name])) { $out .= $this->byRefValueCopyRetainIr($val, $v->type); }
+        $this->rt->needsRefCells = true;
         $box = $this->ssa->allocReg();
         $out .= '  ' . $box . ' = call ptr @__mir_ref_new(i64 ' . $val . ")\n";
+        $rcp = $this->ssa->allocReg();
+        $out .= '  ' . $rcp . ' = getelementptr inbounds i8, ptr ' . $box . ', i64 ' . (string)\Compile\MemoryAbi::REF_RC_OFFSET . "\n";
+        $out .= '  store i64 0, ptr ' . $rcp . "\n";
         $addr = $this->ssa->allocReg();
         $out .= '  ' . $addr . ' = ptrtoint ptr ' . $box . " to i64\n";
         $this->lastValue = $addr;
@@ -2045,13 +2051,16 @@ trait EmitLlvmModule
     {
         if ($this->gen->inGenerator || $this->frame->returnsByRef) { return ''; }
         $out = $this->byRefParamWriteBackIr();
+        $given = 0;
         foreach ($this->locals->ownedBoxes as $name => $_) {
-            $out .= $this->ownedBoxReleaseIr($name, isset($exempt[$name]));
+            $given = $given + 1;
+            $out .= $this->ehLeaveMark($this->ownedBoxReleaseIr($name, isset($exempt[$name])), $given);
         }
         foreach ($this->locals->elemRefBoxes as $ename => $eo) {
             $eb = $this->ssa->allocReg();
-            $out .= '  ' . $eb . ' = load ptr, ptr ' . $eo . "\n";
-            $out .= '  call void @__mir_ref_release(ptr ' . $eb . ")\n";
+            $given = $given + 1;
+            $out .= $this->ehLeaveMark('  ' . $eb . ' = load ptr, ptr ' . $eo . "\n"
+                . '  call void @__mir_ref_release(ptr ' . $eb . ")\n", $given);
         }
         if ($this->frame->holdsEnv) { $out .= $this->envReleaseIr(); }
         return $out;
@@ -3028,7 +3037,9 @@ trait EmitLlvmModule
     {
         // Every open IteratorAggregate foreach gives its iterator back first.
         $aggs = $this->gen->inGenerator ? '' : $this->releaseAggItersLeftBy(0);
-        return $aggs . $this->ownReturnIr($r, $moved, $r->ownArms, $val) . $leave;
+        $out = $this->ehLeaveMark($aggs . $this->ownReturnIr($r, $moved, $r->ownArms, $val), 0) . $leave;
+        // a destructor run here throws out of the frame, past every open try
+        return $this->cf->inTry() ? $this->ehTagInlined($out, 0) : $out;
     }
 
 
@@ -3221,7 +3232,7 @@ trait EmitLlvmModule
         // returns its slot address) or `return $this->prop` (GEP to the field
         // slot). An unaddressable value falls through to the normal value path.
         if ($this->frame->returnsByRef) {
-            $addrIr = $this->byRefLocalReturnBox($v) ?? $this->byRefAddrOf($v);
+            $addrIr = $this->byRefLocalReturnBox($v, $ownMoved) ?? $this->byRefAddrOf($v);
             if ($addrIr !== null) {
                 return $this->finishReturn($addrIr, $this->lastValue, $this->retLeave($r, $ownMoved, $this->lastValue, $leave));
             }

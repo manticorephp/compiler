@@ -615,7 +615,7 @@ trait EmitLlvmMemory
      * cell_retain answers on the NaN tag and returns at once for an untagged
      * word; the raw probe only fires on an untagged pointer carrying a
      * container magic at `ptr-8`. A scalar matches neither and costs nothing.
-     * A raw STRING matches neither either — nothing stamps a magic for one —
+     * A raw STRING or closure matches neither either — nothing stamps a magic at `ptr-8` for one —
      * so it is retained by the static type `$t`: the reader releases a call's
      * string as its own, which freed the property / box still holding it.
      */
@@ -624,14 +624,37 @@ trait EmitLlvmMemory
         $this->rt->needsRc = true;
         $this->rt->needsStrRc = true;
         $out = '  call void @__mir_cell_retain(i64 ' . $v . ")\n";
-        if ($t !== null && $t->kind === Type::KIND_STRING) {
+        $closure = $t !== null && $this->isClosureValueType($t);
+        if ($closure || ($t !== null && $t->kind === Type::KIND_STRING)) {
             $tg = $this->ssa->allocReg();
             $raw = $this->ssa->allocReg();
             return $out . '  ' . $tg . ' = icmp ugt i64 ' . $v . ', ' . (string)\Compile\MemoryAbi::CELL_TAGGED_MIN . "\n"
                 . '  ' . $raw . ' = select i1 ' . $tg . ', i64 0, i64 ' . $v . "\n"
-                . $this->rcRetainReg($raw, 'str');
+                . $this->rcRetainReg($raw, $closure ? 'closure' : 'str');
         }
         return $out . $this->rawContainerRetainIr($v);
+    }
+
+    /**
+     * The value of a by-reference return, for a reader that owns it (+1): lastValue = the word behind the address
+     * `$reg`. A box the callee made for its own local ({@see EmitLlvmModule::byRefLocalReturnBox}) has no other
+     * holder: the reader frees it and takes over its count. Any other storage keeps its count, the reader copies.
+     */
+    private function byRefReturnReadIr(string $reg, ?Type $t): string
+    {
+        $this->rt->needsRefCells = true;
+        $p = $this->ssa->allocReg();
+        $dv = $this->ssa->allocReg();
+        $took = $this->ssa->allocReg();
+        $own = $this->ssa->allocReg();
+        $out = '  ' . $p . ' = inttoptr i64 ' . $reg . " to ptr\n"
+            . '  ' . $dv . ' = load i64, ptr ' . $p . "\n"
+            . '  ' . $took . ' = call i1 @__mir_ref_take(ptr ' . $p . ")\n"
+            . '  ' . $own . ' = select i1 ' . $took . ', i64 0, i64 ' . $dv . "\n"
+            . $this->byRefValueCopyRetainIr($own, $t);
+        $this->lastValue = $dv;
+        $this->lastValueType = 'i64';
+        return $out;
     }
 
     /** Emit a retain of the rc value carried in the i64 register `$i64reg` —

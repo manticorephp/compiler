@@ -135,6 +135,7 @@ trait LowerExceptions
         $this->padTails = [];
         // a refusal thrown out of a pad (NBE_REFUSE_ALL) leaves this set: the next function would merge into its vreg
         $this->mergeX = -1;
+        $this->refGiven = 0;
         $this->padX = -1;
         $this->siteIds = [];
         $this->outIds = [];
@@ -189,7 +190,7 @@ trait LowerExceptions
                 unset($drops[$name]);
             }
         }
-        $key = '';
+        $key = (string)$this->refGiven . '|';
         foreach ($drops as $name => $op) {
             $key .= $name . '#' . (string)\spl_object_id($op) . ',';
         }
@@ -399,7 +400,7 @@ trait LowerExceptions
     {
         $nh = \count($this->hLanding);
         $toLoop = $nh > 0 ? $this->hLoops[$nh - 1] : 0;
-        $key = ($nh > 0 ? 'h' . (string)$this->hLanding[$nh - 1] : 'r') . '|';
+        $key = ($nh > 0 ? 'h' . (string)$this->hLanding[$nh - 1] : 'r' . (string)$this->refGiven) . '|';
         foreach ($this->tmpV as $i => $v) {
             $key .= $this->tmpK[$i] . (string)$v . ',';
         }

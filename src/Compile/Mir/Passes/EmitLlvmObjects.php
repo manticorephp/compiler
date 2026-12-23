@@ -2774,10 +2774,10 @@ trait EmitLlvmObjects
         $this->lastValue = $to;
         $this->lastValueType = 'ptr';
         return '  ' . $w . ' = load i64, ptr ' . $g . "\n"
-            . '  ' . $isCell . ' = icmp ugt i64 ' . $w . ", -4503599627370496\n"
-            . '  ' . $hi . ' = lshr i64 ' . $w . ", 48\n"
-            . '  ' . $tag . ' = and i64 ' . $hi . ", 15\n"
-            . '  ' . $isTag . ' = icmp eq i64 ' . $tag . ", 9\n"
+            . '  ' . $isCell . ' = icmp ugt i64 ' . $w . ', ' . (string)\Compile\MemoryAbi::CELL_TAGGED_MIN . "\n"
+            . '  ' . $hi . ' = lshr i64 ' . $w . ', ' . (string)\Compile\MemoryAbi::CELL_TAG_SHIFT . "\n"
+            . '  ' . $tag . ' = and i64 ' . $hi . ', ' . (string)\Compile\MemoryAbi::CELL_TAG_MASK . "\n"
+            . '  ' . $isTag . ' = icmp eq i64 ' . $tag . ', ' . (string)\Compile\MemoryAbi::CELL_TAG_REF . "\n"
             . '  ' . $isRef . ' = and i1 ' . $isCell . ', ' . $isTag . "\n"
             . '  ' . $pay . ' = and i64 ' . $w . ', ' . (string)\Compile\MemoryAbi::CELL_PAYLOAD_MASK . "\n"
             . '  ' . $box . ' = inttoptr i64 ' . $pay . " to ptr\n"
@@ -4304,6 +4304,10 @@ trait EmitLlvmObjects
         $this->rawRefCall = false;
         $out .= $this->coerceToI64();
         $addr = $this->lastValue;
+        $ap = $this->ssa->allocReg();
+        $this->rt->needsRefCells = true;
+        $out .= '  ' . $ap . ' = inttoptr i64 ' . $addr . " to ptr\n";
+        $out .= '  call void @__mir_ref_keep(ptr ' . $ap . ")\n";
         $out .= '  store i64 ' . $addr . ', ptr ' . $this->locals->slots[$n->target] . "\n";
         $this->locals->refLocals[$n->target] = true;
         $this->lastValue = '0';
@@ -9775,13 +9779,8 @@ trait EmitLlvmObjects
         // By-ref return (`static function &m()`): the callee yields the slot
         // ADDRESS; deref in value context, keep raw under rawRefCall (RefBind).
         if (($this->sigs->returnsByRef[$target] ?? false) && !$this->rawRefCall) {
-            $p = $this->ssa->allocReg();
-            $out .= '  ' . $p . ' = inttoptr i64 ' . $reg . " to ptr\n";
-            $dv = $this->ssa->allocReg();
-            $out .= '  ' . $dv . ' = load i64, ptr ' . $p . "\n";
-            // Value context takes a COPY ({@see byRefValueCopyRetainIr}).
-            $out .= $this->byRefValueCopyRetainIr($dv, $this->sigs->returnType[$target] ?? $n->type);
-            $reg = $dv;
+            $out .= $this->byRefReturnReadIr($reg, $this->sigs->returnType[$target] ?? $n->type);
+            $reg = $this->lastValue;
         }
         $this->lastValue = $reg;
         $this->lastValueType = 'i64';
@@ -10564,11 +10563,7 @@ trait EmitLlvmObjects
         $this->lastValue = $reg;
         $this->lastValueType = 'i64';
         if ($this->rawRefCall || !($this->sigs->returnsByRef[$sym] ?? false)) { return ''; }
-        $p = $this->ssa->allocReg();
-        $dv = $this->ssa->allocReg();
-        $this->lastValue = $dv;
-        return '  ' . $p . ' = inttoptr i64 ' . $reg . " to ptr\n  " . $dv . ' = load i64, ptr ' . $p . "\n"
-            . $this->byRefValueCopyRetainIr($dv, $this->sigs->returnType[$sym] ?? null);
+        return $this->byRefReturnReadIr($reg, $this->sigs->returnType[$sym] ?? null);
     }
 
     /** A dispatch arm's result in a cell-typed call: an enum body returns its ordinal, and a cell holds the case singleton. */

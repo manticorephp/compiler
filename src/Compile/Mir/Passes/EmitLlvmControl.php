@@ -935,7 +935,6 @@ trait EmitLlvmControl
         if (\Compile\Mir\Ownership::cellArithMints($arm)) { return true; }
         if ($k === Node::KIND_CALL) {
             $fn = $arm->function;
-            if ($this->sigs->returnsByRef[$fn] ?? false) { return false; }
             if ($flavor === 'str') { return true; }
             return isset($this->sigs->paramTypes[$fn]);
         }

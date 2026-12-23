@@ -805,18 +805,53 @@ trait LowerRefs
         return RefRuntime::relFor($fl);
     }
 
-    /** Every exit: give back the boxes this frame holds, and a closure body its env. */
+    /** How many of {@see refExit}'s releases a normal exit has made already: a pad built now does the rest. */
+    private int $refGiven = 0;
+
+    /**
+     * Every exit: give back the boxes this frame holds, and a closure body its env. A destructor run here throws out
+     * of the frame, past its own trys, and the pad gives back only what comes after it.
+     */
     private function refExit(): void
     {
+        /** @var string[] $rel */
+        $rel = [];
+        /** @var int[] $of */
+        $of = [];
         foreach ($this->refOwn as $name => $o) {
-            $this->call($this->boxRel($name), [$o], '');
+            $rel[] = $this->boxRel($name);
+            $of[] = $o;
         }
         foreach ($this->thunkOwn as $o) {
-            $this->call(CellRuntime::DROP, [$o], '');
+            $rel[] = CellRuntime::DROP;
+            $of[] = $o;
         }
         if ($this->envHeld) {
-            $this->objRelease($this->cloEnv);
+            $rel[] = ObjectRuntime::RELEASE;
+            $of[] = $this->cloEnv;
         }
+        $n = \count($rel);
+        if ($this->mergeX >= 0) {
+            for ($i = $this->refGiven; $i < $n; $i++) {
+                $this->call($rel[$i], [$of[$i]], '');
+            }
+            return;
+        }
+        $hl = $this->hLanding;
+        $live = $this->stmtLive;
+        $lc = $this->loopCur;
+        $this->hLanding = [];
+        $this->stmtLive = [];
+        // (the exit has released the loops' copies; the pad's tail leaves the arena)
+        $this->loopCur = [];
+        for ($i = 0; $i < $n; $i++) {
+            $this->refGiven = $i + 1;
+            $this->call($rel[$i], [$of[$i]], '');
+        }
+        $this->refGiven = 0;
+        $this->hLanding = $hl;
+        $this->stmtLive = $live;
+        $this->loopCur = $lc;
     }
 
     // ── reads and stores ──────────────────────────────────────────────

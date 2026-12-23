@@ -4189,6 +4189,11 @@ final class UnifiedArrayRuntime
      *   `__mir_ref_release(data)`   unref + drop the value as a CELL + free —
      *                               the REF-cell arm of `__mir_cell_drop`,
      *                               where the value is always a cell.
+     *   `__mir_ref_take(data) -> i1`  a box without a holder (rc 0: a by-ref
+     *                               function's own local, on its way to the
+     *                               caller): freed, its value's count is the
+     *                               taker's; false for anything else;
+     *   `__mir_ref_keep(data)`      such a box gets its first holder.
      * retain / unref / release answer no-op on an address whose `data-8` is
      * not the magic: a REF cell or a by-ref capture may carry a property slot,
      * a static or a caller's slot, and those have no count to touch.
@@ -4288,6 +4293,29 @@ final class UnifiedArrayRuntime
         } else {
             $this->poolFree($e, $b);
             $e->retVoid();
+        }
+
+        foreach (['__mir_ref_take', '__mir_ref_keep'] as $name) {
+            $take = $name === '__mir_ref_take';
+            $fn = $this->module->func($name, $take ? Type::i1() : Type::void());
+            $fn->attrs = 'noinline';
+            $p = $fn->param(Type::ptr(), 'p');
+            $e = $fn->block('entry');
+            $box = $fn->block('box');
+            $free = $fn->block('free');
+            $no = $fn->block('no');
+            $e->brIf($e->call('__mir_ref_is_box', Type::i1(), [$p]), $box, $no);
+            $rcp = $box->gep(Type::i8(), $p, [$rcOff]);
+            $box->brIf($box->icmp('eq', $box->load($i64, $rcp), Value::int($i64, 0)), $free, $no);
+            if ($take) {
+                $free->call('__mir_ref_free', Type::void(), [$p]);
+                $free->ret(Value::int(Type::i1(), 1));
+                $no->ret(Value::int(Type::i1(), 0));
+            } else {
+                $free->store(Value::int($i64, 1), $rcp);
+                $free->br($no);
+                $no->retVoid();
+            }
         }
 
         $fn = $this->module->func('__mir_ref_release', Type::void());
