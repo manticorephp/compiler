@@ -229,6 +229,12 @@ function find_set16(Ptr $p, int $off, int $m0, int $m1, int $m2, int $m3): int
     return 16;
 }
 
+/** Whether {@see find_set16} is a vector op here (arm64 native, a constant there); elsewhere {@see find_set} goes byte by byte. */
+function vec_find_set(): bool
+{
+    return false;
+}
+
 /** The offset of the first byte of `[$p, $p + $n)` whose membership in the set `$m0..$m3` ({@see find_set16}) is `$member`, or -1. */
 function find_set(Ptr $p, int $n, int $m0, int $m1, int $m2, int $m3, bool $member): int
 {
@@ -236,7 +242,7 @@ function find_set(Ptr $p, int $n, int $m0, int $m1, int $m2, int $m3, bool $memb
         check(2, \ptr_to_int($p), 0, $n);
     }
     $i = 0;
-    if (\__native_backend() && $n >= 16) {
+    if ($n >= 16 && vec_find_set()) {
         $x = $member ? 0 : -1;
         $a = $m0 ^ $x;
         $b = $m1 ^ $x;

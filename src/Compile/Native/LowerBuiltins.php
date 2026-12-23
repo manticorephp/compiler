@@ -1996,6 +1996,9 @@ trait LowerBuiltins
             $this->emit(new LirOp($name === 'Runtime\\Unsafe\\find16' ? 'vfindb' : 'vcntb', $d, [$at, $c]));
             return $d;
         }
+        if ($name === 'Runtime\\Unsafe\\vec_find_set') {
+            return $this->kInt(\Compile\Native\Target::$x64 ? 0 : 1);
+        }
         if ($name === 'Runtime\\Unsafe\\find_set16' && \count($a) === 6) {
             $srcs = [$this->alu('add', $this->intVal($a[0]), $this->intVal($a[1]))];
             for ($k = 2; $k < 6; $k++) {
