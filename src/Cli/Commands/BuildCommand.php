@@ -117,6 +117,7 @@ final class BuildCommand extends Command
             }
             $srcDir = $srcDirs[0];
             $output = (string)$app["output"];
+            \Manticore\ensure_output_dir($output);
             \Manticore\CompileArgs::$allowUndefined = [];
             if (isset($app["allowUndefined"])) {
                 foreach ((array)$app["allowUndefined"] as $ap) {
@@ -496,6 +497,7 @@ final class BuildCommand extends Command
             $name = (string)$lib["name"];
             $srcDir = (string)$lib["src"];
             $output = (string)$lib["output"];
+            \Manticore\ensure_output_dir($output);
             /** @var string[] $excludes */
             $excludes = [];
             foreach ($lib["exclude"] ?? [] as $e) {

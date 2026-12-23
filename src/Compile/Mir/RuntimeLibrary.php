@@ -451,7 +451,9 @@ final class RuntimeLibrary
         // built (calloc failure). Measured: the walk alone was O(reflectable
         // classes) — 3.7× slower than php at 500 classes — because php has a
         // hash table and this did not.
-        $out .= "define i64 @__mc_refl_find(ptr %name) {\nentry:\n";
+        $out .= "define i64 @__mc_refl_find(ptr %nameraw) {\nentry:\n";
+        $out .= "  %name0 = load i8, ptr %nameraw\n  %namebs = icmp eq i8 %name0, 92\n";
+        $out .= "  %name1 = getelementptr i8, ptr %nameraw, i64 1\n  %name = select i1 %namebs, ptr %name1, ptr %nameraw\n";
         $out .= "  %tab = call ptr @__mc_refl_index()\n";
         $out .= "  %notab = icmp eq ptr %tab, null\n";
         $out .= "  br i1 %notab, label %walk, label %hp\n";
@@ -539,7 +541,9 @@ final class RuntimeLibrary
     {
         $out = "@__mc_alias_head = linkonce_odr global ptr null\n";
         // node: { ptr name, i64 rmeta, ptr next }
-        $out .= "define i64 @__mc_class_alias(ptr %orig, ptr %alias) {\nentry:\n";
+        $out .= "define i64 @__mc_class_alias(ptr %orig, ptr %aliasraw) {\nentry:\n";
+        $out .= "  %alias0 = load i8, ptr %aliasraw\n  %aliasbs = icmp eq i8 %alias0, 92\n";
+        $out .= "  %alias1 = getelementptr i8, ptr %aliasraw, i64 1\n  %alias = select i1 %aliasbs, ptr %alias1, ptr %aliasraw\n";
         $out .= "  %m = call i64 @__mc_refl_find(ptr %orig)\n";
         $out .= "  %none = icmp eq i64 %m, 0\n";
         $out .= "  br i1 %none, label %no, label %yes\n";

@@ -15,11 +15,16 @@ function __nat_refl_str(int $h, int $off): string { return (string)($h + $off); 
 /** A class / interface / trait / enum record by name (case-insensitive), 0 when the program has none. */
 function __nat_refl_find(string $name): int
 {
-    /** @var array<string, int> $memo found records only: the registry is fixed, a miss may become an alias later */
+    /** @var array<string, int> $memo found records only */
     static $memo = [];
+    /** @var array<string, string> $missed lowercased names the registry lacks: it is fixed, only an alias can add one */
+    static $missed = [];
     $hit = $memo[$name] ?? 0;
     if ($hit !== 0) {
         return $hit;
+    }
+    if (isset($missed[$name])) {
+        return __NatAlias::$m[$missed[$name]] ?? 0;
     }
     $l = strtolower(ltrim($name, '\\'));
     $n = __mc_refl_cap();
@@ -30,10 +35,14 @@ function __nat_refl_find(string $name): int
             break;
         }
     }
+    // ponytail: dropped whole past 4096 names, as in callables.php
     if ($h === 0) {
+        if (count($missed) >= 4096) {
+            $missed = [];
+        }
+        $missed[$name] = $l;
         return __NatAlias::$m[$l] ?? 0;
     }
-    // ponytail: dropped whole past 4096 names, as in callables.php
     if (count($memo) >= 4096) {
         $memo = [];
     }
