@@ -926,6 +926,7 @@ trait LowerFns
 
     private function lowerInvoke(\Parser\Ast\Invoke $expr): Node
     {
+        if (\Parser\Ast\Expr::isPartial($expr->args)) { return $this->lowerPartial($expr, null, null, ''); }
         // `$f($a, ...$b, $c)` / `$f(...$a, ...$b)`: the call paths take ONE trailing spread, so fold the
         // arguments into a single unpacking array literal, `$f(...[$a, ...$b, $c])`.
         $nSpread = 0;
@@ -1219,7 +1220,7 @@ trait LowerFns
         // exhaustive.
         if ($k === 'IntLiteral' || $k === 'FloatLiteral' || $k === 'StringLiteral'
             || $k === 'BoolLiteral' || $k === 'NullLiteral' || $k === 'Identifier'
-            || $k === 'MagicConstant' || $k === 'StaticAccess' || $k === 'Ellipsis') {
+            || $k === 'MagicConstant' || $k === 'StaticAccess' || $k === 'Ellipsis' || $k === 'Placeholder') {
             return [];
         }
         // ⚠ EXHAUSTIVE ON PURPOSE. This used to `return []` for anything it did

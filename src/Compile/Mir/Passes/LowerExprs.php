@@ -137,6 +137,7 @@ trait LowerExprs
         if ($canon !== $expr->function) {
             return $this->lowerCallExpr(new \Parser\Ast\CallExpr($canon, $expr->args, $expr->span, $expr->qualified));
         }
+        if (\Parser\Ast\Expr::isPartial($expr->args)) { return $this->lowerPartialFunction($expr); }
             $fn = \strtolower($expr->function);
             // Every desugaring below matches the BARE name. A namespaced file
             // QUALIFIES an unqualified call ({@see Parser::resolveClassName}),

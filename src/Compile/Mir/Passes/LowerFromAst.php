@@ -93,6 +93,7 @@ final class LowerFromAst implements Pass
     use LowerClasses;
     use LowerStmts;
     use LowerFns;
+    use LowerPartial;
     use LowerExprs;
     use LowerTypes;
     use LowerReify;
