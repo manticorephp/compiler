@@ -1424,6 +1424,12 @@ trait LowerArrays
      * `$c ?? d` over a cell left the front end types int / float / string / array (its arms agree): the coalesce as an
      * owned cell, converted (an array with typed elements to a converted copy).
      */
+    /** `$o->p` over an undeclared name the class answers through __isset: `??` asks it before reading. */
+    private function asksIsset(Node $l): bool
+    {
+        return $l instanceof \Compile\Mir\PropertyAccess_ && self::kind($l->object->type) === 'o' && self::pureRecv($l->object)
+            && $this->magicFn($l->object->type, $l->property, '__isset') !== '';
+    }
     private function coalesceViaCell(NullCoalesce_ $n, string $fk): int
     {
         $t = $n->type;
@@ -1644,6 +1650,9 @@ trait LowerArrays
         $fk = self::kind($n->type);
         if ($fk === 'c') {
             return $this->cellCoalesce($n);
+        }
+        if ($fk !== 'c' && $fk !== '' && $this->asksIsset($l)) {
+            return $this->coalesceViaCell($n, $fk);
         }
         if ($fk === 'a' && $l instanceof \Compile\Mir\StaticProp_ && self::kind($l->type) === 'a' && !\str_starts_with($l->global, '@g_')) {
             // `self::$formatters ??= init()` over an array static with no default (a lazy init, symfony ProgressIndicator):

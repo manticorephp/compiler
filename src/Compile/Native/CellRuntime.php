@@ -159,12 +159,7 @@ final class CellRuntime
             $site = $b->param();
             $suffix = $b->param();
             $tn = $b->call(self::VALNAME, [$c, $b->k(self::K_CELL)]);
-            $m1 = $b->call(Runtime::CONCAT, [$site, $this->lit($b, ', ')]);
-            $m2 = $b->call(Runtime::CONCAT, [$m1, $tn]);
-            $b->call(Runtime::RELEASE, [$m1], false);
-            $m3 = $b->call(Runtime::CONCAT, [$m2, $suffix]);
-            $b->call(Runtime::RELEASE, [$m2], false);
-            $this->raise($b, 'TypeError', $m3, true);
+            $this->raiseSiteType($b, $site, $tn, $suffix);
         } elseif ($name === self::NEST_ERR) {
             $this->raise($b, 'Error', $this->lit($b, 'Nesting level too deep - recursive dependency?'), false);
         } elseif ($name === self::ARR_STR) {
@@ -2345,7 +2340,12 @@ final class CellRuntime
         }
         $b->at($bad);
         $tn = $b->call(self::TYPENAME, [$c, $b->k(self::K_CELL)]);
-        // `<site>, <type>`; a site ending in a space runs into the type ("Cannot assign string to property …")
+        $this->raiseSiteType($b, $site, $tn, $suffix);
+    }
+
+    /** TypeError `<site>, <type><suffix>`; a site ending in a space runs into the type ("Cannot assign string to property …"). */
+    private function raiseSiteType(LirBuilder $b, int $site, int $tn, int $suffix): void
+    {
         $sep = $b->f->newVreg();
         $sp = $b->block();
         $comma = $b->block();

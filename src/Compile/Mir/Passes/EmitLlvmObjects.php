@@ -7607,9 +7607,23 @@ trait EmitLlvmObjects
         $res = $this->ssa->allocReg();
         $out = '  ' . $res . " = alloca i64\n";
         $out .= '  store i64 0, ptr ' . $res . "\n";
-        $out .= $this->emitObjPtrOf($pa->object);
-        $objPtr = $this->lastValue;
         $end = $this->ssa->allocLabel('ism.end');
+        // An erased receiver may hold a scalar: nothing is set on one, and its word is no object.
+        $k = $pa->object->type->kind;
+        if ($k === Type::KIND_CELL || $k === Type::KIND_UNKNOWN) {
+            $out .= $this->emitNode($pa->object);
+            $this->propQuietRead = $pa;
+            $out .= $this->erasedRecvGuard($pa);
+            $nul = \array_pop($this->erRecvNul) ?? '';
+            \array_pop($this->erRecvSlot);
+            $out .= $this->cellToPtr();
+            $objPtr = $this->lastValue;
+            $live = $this->ssa->allocLabel('ism.obj');
+            $out .= '  br label %' . $live . "\n" . $nul . ":\n  br label %" . $end . "\n" . $live . ":\n";
+        } else {
+            $out .= $this->emitObjPtrOf($pa->object);
+            $objPtr = $this->lastValue;
+        }
         // A null receiver is not set, and reading its class_id is a wild load.
         $isnull = $this->ssa->allocReg();
         $out .= '  ' . $isnull . ' = icmp eq ptr ' . $objPtr . ", null\n";

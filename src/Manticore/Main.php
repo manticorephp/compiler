@@ -6085,6 +6085,7 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
                 foreach ($rfns as $rfn => $_r) { $dynRefs[(string)$rc][$diag->resolveFn((string)$rfn)] = true; }
             }
             $reach = \Compile\Mir\Reachability::compute($module, $classRefs, $dynRefs, CompileArgs::$emitLibrary);
+            $reach->closureDisplay = $lower->closureDisplay;
             \Compile\Stats::step('Reachability', $reachT, \count($module->functions), \count($module->classes));
             $reachDump = (string)\getenv('MANTICORE_REACH_DUMP');
             if ($reachDump === '1' || $reachDump === '2') {
@@ -6494,6 +6495,21 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         \Compile\Stats::step('Verify', $statT, \count($module->functions), \count($module->classes));
         $verify = null;
         if (\Compile\Stats::reporting()) { \Compile\Stats::line(\Compile\Mir\PrecisionCensus::line($module)); }
+        $fpOut = \getenv('MANTICORE_FN_FP');
+        if ($fpOut !== false && $fpOut !== '') {
+            $fh = \fopen($fpOut, 'w');
+            foreach ($module->functions as $fpFn) {
+                $acc = 0;
+                $fpStack = [$fpFn->body];
+                while ($fpStack !== []) {
+                    $fpN = \array_pop($fpStack);
+                    $acc = (($acc * 31) + \crc32($fpN->type->exactString())) & 0x7fffffff;
+                    foreach (\Compile\Mir\Walk::children($fpN) as $fpC) { $fpStack[] = $fpC; }
+                }
+                \fwrite($fh, $fpFn->name . "\t" . $fpFn->file . "\t" . (string)$acc . "\t" . $fpFn->returnType->exactString() . "\n");
+            }
+            \fclose($fh);
+        }
         \Manticore\Allocator::release('before-emit');
         if ($analysisContext !== null) {
             $finalScope = $analysisContext->scope();

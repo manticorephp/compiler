@@ -399,7 +399,9 @@ trait LowerObjects
             if ($own) {
                 $this->pushTmp($cv, 'c');
             }
-            $suffix = ' to property ' . $where . ' of type ' . $dt->toString();
+            // (php names the declared type: an array static's is `array`, not the element type inference gave it)
+            $hint = $k === 'a' ? ($this->staticAllowsNull($n->global) ? '?array' : 'array') : $dt->toString();
+            $suffix = ' to property ' . $where . ' of type ' . $hint;
             $nullArr = null;
             if ($k === 'a' && $this->staticAllowsNull($n->global)) {
                 // a `?array` static: a null cell is the null buffer (native's empty array, as a `?array` local's null)
@@ -4864,7 +4866,7 @@ trait LowerObjects
         $cands = $this->ct->concreteOf($t) ?? [];
         $fn = $this->ct->methodFn($c, $magic);
         foreach ($cands as $k) {
-            if ($this->ct->methodFn($k, $magic) !== $fn || $this->ct->classes[$k]->propertyOffset($prop) >= 0) {
+            if ($this->ct->methodFn($k, $magic) !== $fn || $this->ct->classes[$k]->propertyOffset($prop) >= 0 && $fn !== '') {
                 // ponytail: subclasses that override the magic method or declare the property are refused
                 $this->reject('magic ' . $magic . ' over differing classes of ' . $c, '');
             }
@@ -5021,7 +5023,24 @@ trait LowerObjects
             $mark = \count($this->tmpV);
             $o = $this->expr($t->object);
             $this->holdIfFresh($t->object, $o);
+            // a null receiver is not set, and `__isset` is not asked on it
+            $join = null;
+            $d = -1;
+            if (self::mayBeNull($t->object)) {
+                $d = $this->f->newVreg();
+                $this->emit(new LirOp('const', $d, [], 0));
+                $ask = $this->f->newBlock();
+                $join = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$o], 0, true, '', 'ne', $ask->id, $join->id));
+                $this->start($ask);
+            }
             $r = $this->callMethod($fn, $o, [new \Compile\Mir\StringConst($t->property, Type::string_())], $this->stmtLive);
+            if ($join !== null) {
+                $this->emit(new LirOp('mov', $d, [$r]));
+                $this->br($join);
+                $this->start($join);
+                $r = $d;
+            }
             $this->truncTmp($mark);
             if ($this->freshObj($t->object)) {
                 $this->objRelease($o);

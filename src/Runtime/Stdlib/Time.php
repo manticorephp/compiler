@@ -68,6 +68,9 @@ function __mc_hrtime_i(): int
  */
 function sleep(int $seconds): int
 {
+    if ($seconds < 0 || $seconds > 4294967295) {
+        throw new \ValueError('sleep(): Argument #1 ($seconds) must be between 0 and 4294967295');
+    }
     if (!\__mc_async_sleep((float)$seconds)) {
         \Runtime\Libc\sys_usleep($seconds * 1000000);
     }
@@ -77,6 +80,9 @@ function sleep(int $seconds): int
 /** Suspend execution for $microseconds (libc usleep, or a fiber park). */
 function usleep(int $microseconds): void
 {
+    if ($microseconds < 0 || $microseconds > 4294967295) {
+        throw new \ValueError('usleep(): Argument #1 ($microseconds) must be between 0 and 4294967295');
+    }
     if (!\__mc_async_sleep((float)$microseconds / 1000000.0)) {
         \Runtime\Libc\sys_usleep($microseconds);
     }

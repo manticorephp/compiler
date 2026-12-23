@@ -600,7 +600,8 @@ trait LowerGenerators
         $u = self::under($n);
         $k = self::kind($u->type);
         $owned = match ($k) {
-            'c' => $this->cellFresh($u),
+            // (an owned conditional, `$o[$k] ?? d`: every arm hands out its own count)
+            'c' => $this->cellFresh($u) || $this->own->condOwnedTemp($u),
             's' => $this->freshStr($u),
             'a' => self::freshArr($u),
             'o' => $this->freshObj($u),
@@ -624,6 +625,7 @@ trait LowerGenerators
         }
         $g = $this->genG;
         $mark = \count($this->tmpV);
+        $held = \count($this->magicHeld);
         $v = $y->value !== null ? $this->genYieldValue($y->value) : $this->cellConst(MemoryAbi::CELL_NULL);
         $this->pushTmp($v, 'c');
         if ($y->key !== null) {
@@ -638,6 +640,8 @@ trait LowerGenerators
             $kc = $this->boxInt($a1);
         }
         $this->truncTmp($mark);
+        // value and key own their counts: an offsetGet result held for them goes now (a held slot does not outlive the suspend)
+        $this->dropHeldFrom($held);
         $ok = $this->ldw($g, self::gw(self::G_KEY));
         $oc = $this->ldw($g, self::gw(self::G_CUR));
         $this->emit(new LirOp('st', -1, [$kc, $g], self::gw(self::G_KEY)));

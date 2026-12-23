@@ -65,7 +65,7 @@ final class Monomorphize implements Pass
     private array $fnByName = [];
 
     /** Next fresh `__closure_N` id (seeded past every existing id in run()). */
-    private int $nextClosureId = 0;
+    private string $freshenScope = '';
 
     /** @var FunctionDef[] fresh closure fns minted this round (spliced in runOnce). */
     private array $newClosureFns = [];
@@ -99,13 +99,6 @@ final class Monomorphize implements Pass
         // Specializations have concrete params, so they are never candidates
         // (isCandidate skips `$mono$`) → the worklist converges. The round cap
         // is a runaway backstop.
-        // Seed the fresh-closure id past every existing `__closure_N` so freshened
-        // copies never collide (across ALL rounds — a persistent counter).
-        $this->nextClosureId = 0;
-        foreach ($module->closureCaptures as $cn => $_) {
-            $id = (int)\substr($cn, \strlen('__closure_'));
-            if ($id >= $this->nextClosureId) { $this->nextClosureId = $id + 1; }
-        }
         $maxRounds = \count($module->functions) + 8;
         $round = 0;
         while ($round < $maxRounds) {
@@ -673,6 +666,7 @@ final class Monomorphize implements Pass
         // (the uasort decorate chain). Bail (→ unspecialized, dynamic entry) if a
         // closure can't be safely freshened (generator / static local).
         $this->freshenedIds = [];
+        $this->freshenScope = $specName;
         $firstNew = \count($this->newClosureFns);
         if (!$this->freshenClosures($body)) { return null; }
         $this->unpointFreshened($body);
@@ -1021,8 +1015,8 @@ final class Monomorphize implements Pass
         if (!$this->freshenClosures($clBody)) { return false; }
 
         $this->freshenedIds[$node->id] = true;
-        $newId = $this->nextClosureId;
-        $this->nextClosureId = $this->nextClosureId + 1;
+        $newId = 281474976710656 + (int)\hexdec(\substr(\sha1($this->freshenScope . '#' . (string)$node->id), 0, 12));
+        while (isset($this->fnByName['__closure_' . (string)$newId])) { $newId = $newId + 1; }
         $newName = '__closure_' . (string)$newId;
         $newParams = [];
         foreach ($orig->params as $p) {

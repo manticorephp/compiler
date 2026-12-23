@@ -43,6 +43,7 @@ function proc_open(
     ?array $env = null,
     ?array $options = null,
 ): mixed {
+    if ($cwd !== null) { __mc_no_nul($cwd, 'proc_open', '#4 ($cwd)'); }
     $pipes = [];
     /** @var string[] $argvList */
     $argvList = [];

@@ -1,0 +1,26 @@
+enum(S::H) (1) {
+  ["a"]=>
+  string(1) "h"
+}
+S Enum:string
+(
+    [a] => h
+)
+
+\S::H
+array(1) {
+  [0]=>
+  enum(S::H) (1) {
+    ["a"]=>
+    string(1) "h"
+  }
+}
+Array
+(
+    [0] => S Enum:string
+        (
+            [a] => h
+        )
+
+)
+"h"

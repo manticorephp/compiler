@@ -810,7 +810,17 @@ final class LowerFromAst implements Pass
     public const FE_SUBJ_PREFIX = '__fe_subj_';
 
     private ?Module $module = null;
-    private int $closureCounter = 0;
+
+    /** Source file of the top-level statement being lowered: part of a closure's content-derived id. */
+    private string $currentLowerFile = '';
+
+    /** @var array<string, int> closures minted so far per scope (file, class, function) */
+    private array $userClosureOrd = [];
+
+    /** @var array<int, bool> */
+    private array $userClosureIds = [];
+    /** @var array<string, string> closure symbol => the name diagnostics show (lowering order) */
+    public array $closureDisplay = [];
     /** @var array<string, int> next closure ordinal per prelude `Class::function` scope */
     private array $preludeClosureOrd = [];
     /** @var array<int, bool> prelude closure ids handed out */
@@ -1594,6 +1604,7 @@ final class LowerFromAst implements Pass
             // focused on user code, not boilerplate).
             $isPrelude = $stmtIdx < $preludeCount;
             $this->lowerInPrelude = $isPrelude;
+            $this->currentLowerFile = $stmt->span->file;
             $stmtIdx = $stmtIdx + 1;
             // FunctionStmt wraps FunctionDecl in `$decl`; the kind
             // discriminant is 'Function' (mirrors how ClassStmt
@@ -6047,8 +6058,21 @@ final class LowerFromAst implements Pass
         return $e;
     }
 
+    /** php: a constant is a temporary, so writing an element of one is a compile error (`CONST->p` is not). */
+    private function checkConstWrite(\Parser\Ast\Expr $target): void
+    {
+        if ($target->kind !== 'ArrayAccess') { return; }
+        $base = $target;
+        while ($base instanceof \Parser\Ast\ArrayAccess) { $base = $base->array; }
+        if ($base->kind === 'Identifier'
+            || ($base instanceof \Parser\Ast\StaticAccess && !\str_starts_with($base->name, '$'))) {
+            $this->lowerFail('const.write', 'Cannot use temporary expression in write context', $target->span,
+                'Cannot use temporary expression in write context at line ' . (string)$target->span->line);
+        }
+    }
     private function lowerAssign(\Parser\Ast\Assign $expr): Node
     {
+        $this->checkConstWrite($expr->target);
         if ($expr->target->kind === 'VarVar') {
             $this->sawExtract = true;
             return new Block([new Call(ExtractScope::VV_WRITE, [
@@ -8800,6 +8824,7 @@ final class LowerFromAst implements Pass
     /** `$t op= v` → `$t = ($t op v)`. */
     private function lowerCompoundAssign(\Parser\Ast\CompoundAssign $expr): Node
     {
+        $this->checkConstWrite($expr->target);
         // `$GLOBALS += […]` is a WRITE of the whole array (a php 8.1 fatal), so
         // say so — lowering the target as a read below would blame the read.
         if ($this->isGlobalsVar($expr->target)) { $this->rejectGlobalsWrite($expr->target->span); }
@@ -8823,6 +8848,7 @@ final class LowerFromAst implements Pass
     /** `$x++` / `++$x` / `$x--` / `--$x` on a plain local. */
     private function lowerIncDec(\Parser\Ast\IncDec $expr): Node
     {
+        $this->checkConstWrite($expr->operand);
         $operand = $expr->operand;
         $op = $expr->op === '++' ? '+' : '-';
         if ($operand->kind !== 'Variable') {
@@ -9710,8 +9736,10 @@ final class LowerFromAst implements Pass
                 && !$this->classChainOpaque($mh)
                 && $this->resolveMethodDeclClass($mh, '__call') !== '') { $magicHint = $mh; }
         }
+        $byName = false;
         if ($params === null && $magicHint === '') {
             $params = $this->variadicMethodParams($expr->method);
+            $byName = $params !== null;
         }
         $argsUnbound = false;
         if ($params !== null) {
@@ -9774,6 +9802,9 @@ final class LowerFromAst implements Pass
         $mc = new MethodCall_($obj, $expr->method, $args, Type::unknown());
         $mc->argsUnbound = $argsUnbound;
         $mc->srcArgc = \count($expr->args);
+        if ($byName) {
+            $mc->packedFixed = \min(\count($params) - 1, \count($expr->args));
+        }
         return $mc;
     }
 

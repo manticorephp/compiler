@@ -403,7 +403,7 @@ trait LowerPrelude
                 $soft .= "    case " . (string)$this->classTable[$cname]->classId . ": return " . $helper . "(\$v);\n";
                 continue;
             }
-            $helper = '__mir_obj_to_str_arm_' . (string)$arm;
+            $helper = '__mir_obj_to_str_arm_' . \substr(\sha1($owner), 0, 12);
             $helperByOwner[$owner] = $helper;
             $body .= "function " . $helper . "(mixed \$v): string {\n"
                 . "  if (\$v instanceof \\" . $owner . ") { return \$v->__toString(); }\n"
@@ -467,11 +467,19 @@ trait LowerPrelude
         $names = $this->walkableClassesDerivedFirst();
         $body = '';
         $sawDebugInfo = false;
+        foreach ($this->enumTable as $ename => $_ed) {
+            if ($this->declaresMethod($ename, '__debugInfo')) { $sawDebugInfo = true; }
+        }
+        $enumDebug = !$sawDebugInfo ? '' : "if (method_exists(\$v, '__debugInfo')) {\n"
+            . "    \$dd = \$v->__debugInfo();\n"
+            . "    echo 'enum(', \$en, ') (', (string)count(\$dd), \") {\\n\";\n"
+            . "    __mir_dump_debug_body(\$dd, \$indent);\n"
+            . "    echo \$pad, \"}\\n\"; return;\n  } ";
         $dispatch = "function __mir_dump_object(mixed \$v, int \$indent): void {\n"
             . "  \$pad = ''; \$jj = 0; while (\$jj < \$indent) { \$pad = \$pad . '  '; \$jj = \$jj + 1; }\n"
             // An enum-case singleton renders `enum(Enum::Case)` — detected via its
             // class descriptor before the class-id dispatch (enums aren't classes here).
-            . "  \$en = __mir_enum_name(\$v); if (\$en !== '') { echo 'enum(', \$en, \")\\n\"; return; }\n"
+            . "  \$en = __mir_enum_name(\$v); if (\$en !== '') { " . $enumDebug . "echo 'enum(', \$en, \")\\n\"; return; }\n"
             . "  if (\$v instanceof \\Closure) { echo \"object(Closure)#1 (0) {\\n\", \$pad, \"}\\n\"; return; }\n"
             . "  switch (__mir_object_class_id(\$v)) {\n";
         $arm = 0;
@@ -490,7 +498,7 @@ trait LowerPrelude
             if (!$needsArm) { continue; }
             $props = $this->visibleProps($cd);
             $pc = (string)\count($props);
-            $helper = '__mir_dump_object_arm_' . (string)$arm;
+            $helper = '__mir_dump_object_arm_' . \substr(\sha1($cname), 0, 12);
             $body .= "function " . $helper . "(mixed \$v, int \$indent, string \$pad): void {\n"
                 . "  if (\$v instanceof \\" . $cname . ") {\n";
             // __debugInfo REPLACES the walk — both the declared slots and the
@@ -922,6 +930,7 @@ trait LowerPrelude
             . "    \$d = (array)\$v;\n"
             . "    \$head = substr(\$en, 0, (int)strrpos(\$en, '::')) . ' Enum';\n"
             . "    if (array_key_exists('value', \$d)) { \$head = \$head . (is_int(\$d['value']) ? ':int' : ':string'); }\n"
+            . "    if (method_exists(\$v, '__debugInfo')) { \$d = \$v->__debugInfo(); }\n"
             . "    return __mir_print_r_obj_map(\$head, \$d, \$indent, \$pad);\n"
             . "  }\n"
             // A closure carries no property table.
@@ -1054,7 +1063,7 @@ trait LowerPrelude
         /** @var array<int, string> $leaves index => its call */
         $leaves = [];
         foreach ($this->walkableClassesDerivedFirst() as $cname) {
-            $id = (string)$this->classTable[$cname]->classId;
+            $id = \substr(\sha1($cname), 0, 12);
             $class = $this->dqBody($cname);
             $guard = $this->classTable[$cname]->isAbstract
                 ? 'if ($rejectAbstract) { throw new \Error("Cannot instantiate abstract class ' . $class . '"); } '
@@ -1398,7 +1407,7 @@ trait LowerPrelude
             if (!$this->declaresMethod($cname, '__unserialize')) { continue; }
             $cd = $this->classTable[$cname];
             $magic .= "    case " . (string)$cd->classId . ": return true;\n";
-            $callHelper = '__mc_unser_magic_arm_' . (string)$magicArm;
+            $callHelper = '__mc_unser_magic_arm_' . \substr(\sha1($cname), 0, 12);
             $call .= "    case " . (string)$cd->classId . ": if (\$o instanceof \\" . $cname . ") { " . $callHelper . "(\$o, \$props); } return;\n";
             $callBody .= "function " . $callHelper . "(\\" . $cname . " \$o, array \$props): void {\n"
                 . "  \$o->__unserialize(\$props);\n"

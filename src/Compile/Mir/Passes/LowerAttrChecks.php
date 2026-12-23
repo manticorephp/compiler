@@ -298,6 +298,7 @@ trait LowerAttrChecks
     private function checkClassDeclAttrs(\Parser\Ast\ClassDecl $d): void
     {
         $cls = \ltrim($this->declName($d), '\\');
+        $this->checkOverrides($d);
         $this->checkAttrSite($d->attributes, \Compile\BuiltinAttributes::TARGET_CLASS, $d->span);
         $this->bakeAttrSiteErrors($d->attributes, \Compile\BuiltinAttributes::TARGET_CLASS,
             $cls, 'c', '');
@@ -329,24 +330,12 @@ trait LowerAttrChecks
                         ? \Compile\BuiltinAttributes::TARGET_PROPERTY : 0);
             }
             $this->recordMethodDiagnostics($d, $m);
-            if ($this->hasOverride($this->methodAttrs($m))
-                && !$this->ancestorHasMethod($d, $this->methodDeclName($m))) {
-                $this->attrFail(\ltrim($d->name, '\\') . '::' . $this->methodDeclName($m)
-                    . '() has #[\\Override] attribute, but no matching parent method exists',
-                    $this->methodSpan($m));
-            }
         }
         foreach ($d->properties as $p) {
             $this->checkAttrSite($this->propAttrs($p),
                 \Compile\BuiltinAttributes::TARGET_PROPERTY, $this->propSpan($p));
             $this->bakeAttrSiteErrors($this->propAttrs($p),
                 \Compile\BuiltinAttributes::TARGET_PROPERTY, $cls, 'p', $this->propName($p));
-            if ($this->hasOverride($this->propAttrs($p))
-                && !$this->ancestorHasProperty($d, $this->propName($p))) {
-                $this->attrFail(\ltrim($d->name, '\\') . '::$' . $this->propName($p)
-                    . ' has #[\\Override] attribute, but no matching parent property exists',
-                    $this->propSpan($p));
-            }
         }
         foreach ($d->consts as $c) {
             $this->checkAttrSite($this->constAttrs($c),
@@ -364,6 +353,56 @@ trait LowerAttrChecks
             $en = $this->enumCaseName($c);
             $dep = $this->deprecatedText($this->enumCaseAttrs($c), 'Enum case ' . $cls . '::' . $en);
             if ($dep !== '') { $this->deprecatedConsts[$cls . '::' . $en] = $dep; }
+            if ($this->hasOverride($this->enumCaseAttrs($c)) && !$this->ancestorHasConst($d, $en)) {
+                $this->attrFail($cls . '::' . $en
+                    . ' has #[\\Override] attribute, but no matching parent constant exists',
+                    $cspan === null ? $d->span : $cspan);
+            }
+        }
+    }
+
+    /**
+     * `#[\Override]` on the members of `$d` and of the traits it uses. A trait
+     * is not checked on its own: its members answer to the USING class's ancestors.
+     */
+    private function checkOverrides(\Parser\Ast\ClassDecl $d): void
+    {
+        if ($d->kind === 'trait') { return; }
+        $cls = \ltrim($d->name, '\\');
+        /** @var array<string,bool> $own */
+        $own = [];
+        foreach ($d->methods as $m) { $own[\strtolower($this->methodDeclName($m))] = true; }
+        $this->checkMemberOverrides($d, $d, $cls, []);
+        foreach ($this->ownTraitDecls($d) as $t) {
+            $this->checkMemberOverrides($d, $t, $cls, $own);
+        }
+    }
+
+    /** @param array<string,bool> $shadowed trait methods the class replaces with its own */
+    private function checkMemberOverrides(\Parser\Ast\ClassDecl $d, \Parser\Ast\ClassDecl $from, string $cls, array $shadowed): void
+    {
+        foreach ($from->methods as $m) {
+            $name = $this->methodDeclName($m);
+            if (isset($shadowed[\strtolower($name)])) { continue; }
+            if ($this->hasOverride($this->methodAttrs($m)) && !$this->ancestorHasMethod($d, $name)) {
+                $this->attrFail($cls . '::' . $name
+                    . '() has #[\\Override] attribute, but no matching parent method exists',
+                    $this->methodSpan($m));
+            }
+        }
+        foreach ($from->properties as $p) {
+            if ($this->hasOverride($this->propAttrs($p)) && !$this->ancestorHasProperty($d, $this->propName($p))) {
+                $this->attrFail($cls . '::$' . $this->propName($p)
+                    . ' has #[\\Override] attribute, but no matching parent property exists',
+                    $this->propSpan($p));
+            }
+        }
+        foreach ($from->consts as $c) {
+            if ($this->hasOverride($this->constAttrs($c)) && !$this->ancestorHasConst($d, $this->constDeclName($c))) {
+                $this->attrFail($cls . '::' . $this->constDeclName($c)
+                    . ' has #[\\Override] attribute, but no matching parent constant exists',
+                    $this->constSpan($c));
+            }
         }
     }
 
@@ -662,6 +701,46 @@ trait LowerAttrChecks
             if ($this->reservedAttr($a) === 'Override') { return true; }
         }
         return false;
+    }
+
+    /** The traits `$d` uses, transitively. @return \Parser\Ast\ClassDecl[] */
+    private function ownTraitDecls(\Parser\Ast\ClassDecl $d): array
+    {
+        /** @var string[] $queue */
+        $queue = [];
+        foreach ($this->classDeclUses($d) as $t) { $queue[] = \ltrim($t, '\\'); }
+        /** @var \Parser\Ast\ClassDecl[] $out */
+        $out = [];
+        /** @var array<string,bool> $seen */
+        $seen = [];
+        $i = 0;
+        while ($i < \count($queue)) {
+            $name = $queue[$i];
+            $i = $i + 1;
+            if (isset($seen[$name])) { continue; }
+            $seen[$name] = true;
+            $t = $this->traitTable[$name] ?? null;
+            if ($t === null) { continue; }
+            $out[] = $t;
+            foreach ($this->classDeclUses($t) as $u) { $queue[] = \ltrim($u, '\\'); }
+        }
+        return $out;
+    }
+
+    /** As {@see ancestorHasMethod}, over class constants; a private one is not inherited. */
+    private function ancestorHasConst(\Parser\Ast\ClassDecl $d, string $const): bool
+    {
+        foreach ($this->ancestorDecls($d) as $a) {
+            foreach ($a->consts as $c) {
+                if ($this->constDeclName($c) === $const && !$this->constIsPrivate($c)) { return true; }
+            }
+        }
+        return false;
+    }
+
+    private function constIsPrivate(\Parser\Ast\ConstDecl $c): bool
+    {
+        return $c->visibility === 'private';
     }
 
     /**

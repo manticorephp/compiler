@@ -1,0 +1,61 @@
+string(1) "d"
+bool(true)
+isset get isset get string(1) "g"
+bool(false)
+isset get isset get string(1) "g"
+bool(false)
+isset a
+get a
+string(1) "g"
+isset b
+get b
+bool(false)
+isset c
+bool(true)
+isset a
+get a
+isset b
+get b
+string(1) "g"
+bool(false)
+isset a
+get a
+isset b
+get b
+string(1) "g"
+bool(false)
+isset a get a isset n get n isset z get z isset q isset s get s isset arr get arr int(1)
+string(1) "d"
+int(0)
+string(1) "d"
+string(3) "str"
+array(1) {
+  [0]=>
+  int(1)
+}
+isset a get a isset n get n isset z get z isset q bool(false)
+bool(true)
+bool(true)
+bool(true)
+isset a get a isset a get a isset a int(1)
+bool(false)
+bool(true)
+string(1) "d"
+bool(true)
+bool(false)
+string(1) "d"
+bool(true)
+bool(false)
+string(1) "d"
+bool(true)
+bool(false)
+string(1) "d"
+bool(true)
+bool(false)
+string(1) "d"
+bool(true)
+bool(false)
+bool(true)
+bool(false)
+bool(false)
+bool(false)

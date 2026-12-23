@@ -65,6 +65,9 @@ final class Routes
         'var_export' => ['__mc_dtoa_core', '__mc_var_export_qstr', '__nat_export_object', '__nat_var_export_dyn'],
         'print_r' => ['__nat_print_r_object', '__nat_print_r_dyn', '__nat_debug_info'],
         'set_exception_handler' => ['__nat_call_dyn', '__nat_xh_dispatch', '__nat_xh_stack'],
+        // LowerExprs: the name is checked for a NUL before the builtin
+        'getenv' => ['__mc_env_name'],
+        'putenv' => ['__mc_env_assignment'],
         'register_shutdown_function' => ['__nat_call_dyn', '__nat_call_arr', '__nat_spread', '__nat_named', '__nat_rest_extra', '__nat_shutdown', '__nat_is_callable'],
         // the buffers drain after the shutdown queue on every way out; a handler is a callable
         'ob_start' => ['__nat_shutdown', '__mc_ob_shutdown', '__nat_ob_call', '__nat_call_dyn', '__nat_call_arr', '__nat_spread', '__nat_named', '__nat_rest_extra', '__nat_is_callable'],

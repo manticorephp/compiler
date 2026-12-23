@@ -3267,9 +3267,98 @@ trait EmitLlvmExpr
         return $this->emitNullCoalesceBody($n);
     }
 
+    private function coalesceAsksIsset(\Compile\Mir\PropertyAccess_ $pa): bool
+    {
+        $cls = $pa->object->type->class ?? '';
+        if ($cls !== '' && isset($this->classes[$cls])) {
+            return $this->classes[$cls]->propertyOffset($pa->property) === -1
+                && $this->resolveMethodClass($cls, '__isset') !== '';
+        }
+        return $this->magicPropHolders($pa->property, '__isset') !== [];
+    }
+
+    /** The default wins when `__isset` says no AND when the value read after a yes is null. */
+    private function emitMagicCoalesce(NullCoalesce_ $n, \Compile\Mir\PropertyAccess_ $pa): string
+    {
+        $wantCell = $n->type->kind === Type::KIND_CELL;
+        $res = $this->ssa->allocReg();
+        $out = '  ' . $res . " = alloca i64\n";
+        // the receiver once: the isset probe and the read both consume it
+        $mark = \count($this->preEvalNodes);
+        $out .= $this->preEvalBase($pa->object, false);
+        $base = ['text' => $this->peRel, 'flavor' => $this->peFlavor, 'reg' => $this->peReg, 'independent' => true];
+        $this->preEvalNodes[] = $pa->object;
+        $this->preEvalRegs[] = $this->peReg;
+        $this->preEvalTypes[] = $this->peType;
+        // `$this->gone->p ?? d`: a null receiver is asked nothing
+        $z = $this->ssa->allocReg();
+        $b = $this->ssa->allocReg();
+        $gone = $this->ssa->allocReg();
+        $probe = $this->ssa->allocLabel('mc.probe');
+        $out .= '  ' . $z . ' = icmp eq i64 ' . $base['reg'] . ", 0\n";
+        $out .= '  ' . $b . ' = icmp eq i64 ' . $base['reg'] . ", -3659174697238528\n";
+        $out .= '  ' . $gone . ' = or i1 ' . $z . ', ' . $b . "\n";
+        $useR = $this->ssa->allocLabel('mc.right');
+        $out .= '  br i1 ' . $gone . ', label %' . $useR . ', label %' . $probe . "\n" . $probe . ":\n";
+        $out .= $this->emitIssetTarget($pa);
+        $set = $this->ssa->allocReg();
+        $out .= '  ' . $set . ' = icmp ne i64 ' . $this->lastValue . ", 0\n";
+        $useL = $this->ssa->allocLabel('mc.left');
+        $end  = $this->ssa->allocLabel('mc.end');
+        $out .= '  br i1 ' . $set . ', label %' . $useL . ', label %' . $useR . "\n" . $useL . ":\n";
+        $this->propQuietRead = $pa;
+        $out .= $this->emitNode($pa);
+        $this->popPreEval($mark);
+        $val = $this->lastValue;
+        $valType = $this->lastValueType;
+        $out .= $this->coerceToI64();
+        $nz = $this->ssa->allocReg();
+        $nn = $this->ssa->allocReg();
+        $ok = $this->ssa->allocReg();
+        $out .= '  ' . $nz . ' = icmp ne i64 ' . $this->lastValue . ", 0\n";
+        $out .= '  ' . $nn . ' = icmp ne i64 ' . $this->lastValue . ", -3659174697238528\n";
+        $out .= '  ' . $ok . ' = and i1 ' . $nz . ', ' . $nn . "\n";
+        // a raw int/float/bool is never null, and its zero is a value
+        $k = $pa->type->kind;
+        $store = $this->ssa->allocLabel('mc.store');
+        if ($k === Type::KIND_INT || $k === Type::KIND_FLOAT || $k === Type::KIND_BOOL) {
+            $out .= '  br label %' . $store . "\n";
+        } else {
+            $out .= '  br i1 ' . $ok . ', label %' . $store . ', label %' . $useR . "\n";
+        }
+        $out .= $store . ":\n";
+        $this->lastValue = $val;
+        $this->lastValueType = $valType;
+        foreach ([$pa, $n->right] as $arm) {
+            if ($arm !== $pa) {
+                $out .= $useR . ":\n";
+                $out .= $this->emitNode($arm);
+            }
+            if ($wantCell) {
+                $out .= $this->armRetainPreBox($n, $arm);
+                $out .= $this->boxToCell($arm->type, $arm);
+            } else {
+                $out .= $this->armCoerce($n, $arm);
+            }
+            $v = $this->lastValue;
+            $out .= $this->armRetainPostBox($n, $arm, $v);
+            $out .= '  store i64 ' . $v . ', ptr ' . $res . "\n";
+            $out .= '  br label %' . $end . "\n";
+        }
+        $out .= $end . ":\n" . $this->peBaseRelease($base, false);
+        $loaded = $this->ssa->allocReg();
+        $out .= '  ' . $loaded . ' = load i64, ptr ' . $res . "\n";
+        $this->lastValue = $loaded;
+        $this->lastValueType = 'i64';
+        return $out . $this->coalesceFloatResult($n, $wantCell);
+    }
     private function emitNullCoalesceBody(NullCoalesce_ $n): string
     {
         $nc = $n;
+        // php 8.6 `??` over an overloaded property: `__isset` first, the read only when it says yes.
+        if ($nc->left->kind === Node::KIND_PROPERTY_ACCESS && $this->coalesceAsksIsset($nc->left)) {
+            return $this->emitMagicCoalesce($nc, $nc->left);
+        }
         if ($nc->left->kind === Node::KIND_DYN_PROP) { $this->dynQuietRead = $nc->left; }
         if ($nc->left->kind === Node::KIND_PROPERTY_ACCESS) {
             $this->propQuietRead = $nc->left;
