@@ -1597,6 +1597,8 @@ final class LowerFromAst implements Pass
         $lowerFnCount = 0;
         $lowerClassCount = 0;
         $lowerMainCount = 0;
+        /** @var array<string, bool> $loweredFns */
+        $loweredFns = [];
         foreach ($stmts as $stmt) {
             // Statements [0, $preludeCount) are the built-in Throwable /
             // Exception hierarchy; flag the functions they emit so
@@ -1610,6 +1612,13 @@ final class LowerFromAst implements Pass
             // discriminant is 'Function' (mirrors how ClassStmt
             // discriminates as 'Class').
             if ($stmt->kind === 'Function') {
+                // the prelude may be shadowed by a later unit, so each side is checked on its own
+                $once = ($isPrelude ? 'p:' : 'u:') . \strtolower(\ltrim($stmt->decl->name, '\\'));
+                if (isset($loweredFns[$once])) {
+                    $this->declFail('Cannot redeclare function ' . \ltrim($stmt->decl->name, '\\') . '()', $stmt->decl->span);
+                    continue;
+                }
+                $loweredFns[$once] = true;
                 $lowerStart = $measureLower ? \Compile\Stats::now() : 0;
                 try {
                     $fn = $this->lowerFunction($stmt->decl);
