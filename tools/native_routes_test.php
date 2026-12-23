@@ -2,7 +2,12 @@
 // Native routing registry (docs/design/native/stdlib.md §1): every helper Compile\Native\Routes names is a function
 // the prelude or the stdlib defines, and every builtin it routes is lowered natively or has no PHP body of its own.
 //   php -d xdebug.mode=off tools/native_routes_test.php
-require __DIR__ . '/../src/Compile/Native/Routes.php';
+spl_autoload_register(static function (string $c): void {
+    $f = __DIR__ . '/../src/' . str_replace('\\', '/', $c) . '.php';
+    if (is_file($f)) {
+        require $f;
+    }
+});
 use Compile\Native\Routes;
 
 $defined = [];
@@ -20,9 +25,6 @@ foreach (Routes::REACH as $hs) {
     $names = array_merge($names, $hs);
 }
 // the constructs: feed one token stream per construct through constructHelpers
-require __DIR__ . '/../src/Lexer/TokenKind.php';
-require __DIR__ . '/../src/Lexer/Token.php';
-require __DIR__ . '/../src/Lexer/Lexer.php';
 foreach (['<?php $r = match ($x) { default => 1 };', '<?php try { f(); } finally { g(); }', '<?php $f(1);', '<?php f(...$a);',
           '<?php $f->bindTo($o);', '<?php $o->__invoke();'] as $src) {
     $toks = (new Lexer\Lexer())->scan($src);
@@ -36,6 +38,19 @@ foreach (['<?php $r = match ($x) { default => 1 };', '<?php try { f(); } finally
     }
     if (!$any) {
         echo "FAIL no helper for: $src\n";
+        exit(1);
+    }
+}
+// `) (` is a call of a computed callee, except after a cast (it turned the shadow stack on in every program with one)
+foreach (['(int)($x + 1)' => false, '( string ) ($x)' => false, 'f((bool)($x))' => false, '-(FLOAT)($x)' => false, '($f)(1)' => true,
+          'f(INT)(1)' => true, '$o->m(int)(1)' => true, '$a[0](int)(1)' => true, '(f())(1)' => true, '(foo)(1)' => true] as $e => $want) {
+    $toks = (new Lexer\Lexer())->scan('<?php $r = ' . $e . ';');
+    $got = false;
+    foreach ($toks as $i => $_) {
+        $got = $got || in_array('__nat_call_dyn', Routes::constructHelpers($toks, $i, count($toks)), true);
+    }
+    if ($got !== $want) {
+        echo 'FAIL ', $e, $want ? ' does not demand' : ' demands', " the dynamic-call family\n";
         exit(1);
     }
 }
