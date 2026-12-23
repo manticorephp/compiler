@@ -158,15 +158,21 @@ trait EmitLlvmVisit
     public function visitStoreLocal(StoreLocal $n): string
     {
         // A generator's frame word arrives holding the raw param and the creator's count on it; the entry store
-        // that boxes it takes its own, so that one is given back.
+        // that boxes it takes its own, so that one is given back. A by-ref captured param's box instead releases
+        // its old value on the store — here the very word being stored, so it is counted once more first.
         $raw = '';
         $flavor = '';
+        $boxFlavor = '';
         $v = $n->value;
-        if ($v instanceof LoadLocal && $v->arriving && isset($this->gen->unbound[$n->name])) {
-            $flavor = $this->discardReleaseFlavor($v->type);
+        if ($v instanceof LoadLocal && $v->arriving) {
+            if (isset($this->gen->unbound[$n->name])) {
+                $flavor = $this->discardReleaseFlavor($v->type);
+            } elseif (isset($this->locals->ownedBoxes[$n->name])) {
+                $boxFlavor = $this->ownedBoxFlavor($n->name);
+            }
         }
         $out = '';
-        if ($flavor !== '') {
+        if ($flavor !== '' || $boxFlavor !== '') {
             $word = $this->ssa->allocReg();
             $at = $this->ssa->allocReg();
             $raw = $this->ssa->allocReg();
@@ -174,6 +180,7 @@ trait EmitLlvmVisit
                 . '  ' . $at . ' = inttoptr i64 ' . $word . " to ptr\n"
                 . '  ' . $raw . ' = load i64, ptr ' . $at . "\n";
         }
+        if ($boxFlavor !== '') { $out .= $this->rcRetainReg($raw, $boxFlavor); }
         $out .= $this->emitStoreLocal($n);
         if ($flavor !== '') { $out .= $this->rcReleaseReg($raw, $flavor); }
         // A MIXED slot records which representation this store left in it —
