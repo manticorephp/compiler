@@ -29,12 +29,27 @@ trait LowerPartial
      * (the closure then has positional parameters only). `$label` names the callee in php's messages.
      * @param AstParam[]|null $params
      */
-    private function lowerPartial(Expr $template, ?array $params, ?string $returnType, string $label): Node
+    private function lowerPartial(Expr $template, ?array $params, ?string $returnType, string $label, bool $lateBound = false): Node
     {
         $span = $template->span;
         $plan = new PartialPlan($span);
         $callee = null;
-        if ($template instanceof \Parser\Ast\Invoke) { $callee = $plan->capture($template->callee); }
+        $member = null;
+        if ($template instanceof \Parser\Ast\Invoke) {
+            // `$o->$name(?)`: the callee is the object and the method name, not a property read
+            if ($template->callee instanceof \Parser\Ast\DynProp) {
+                $callee = $plan->capture($template->callee->object);
+                $member = $plan->capture($template->callee->name);
+            } else {
+                $callee = $plan->capture($template->callee);
+            }
+        }
+        if ($template instanceof \Parser\Ast\DynamicStaticCall) { $callee = $plan->capture($template->receiver); }
+        if ($template instanceof \Parser\Ast\DynamicStaticMethodCall) { $member = $plan->capture($template->nameExpr); }
+        // `static::s(?)` binds the called class NOW (a `static::` inside the closure would not, #LSB)
+        if ($template instanceof \Parser\Ast\StaticCall && $lateBound) {
+            $callee = $plan->capture(new \Parser\Ast\StaticAccess('static', 'class', $span));
+        }
         if ($template instanceof \Parser\Ast\MethodCallExpr) { $callee = $plan->capture($template->object); }
         if ($params === null) {
             $this->partialUnknown($template->args, $plan);
@@ -46,7 +61,7 @@ trait LowerPartial
             $message = new \Parser\Ast\StringLiteral($plan->errorMessage, $span);
             $body = [new ThrowStmt(Expr::new_($plan->errorClass, [$message], $span), $span)];
         } else {
-            $call = $this->partialCall($template, $callee, $plan->forward);
+            $call = $this->partialCall($template, $callee, $member, $plan->forward);
             $uses = [];
             foreach ($plan->capNames as $n) { $uses[] = new ClosureUse($n, isset($plan->capByRef[$n]), $span); }
             $void = $returnType === 'void' || $returnType === 'never';
@@ -206,10 +221,20 @@ trait LowerPartial
     }
 
     /** `$template` again, over the forwarded arguments and the captured callee / receiver. @param Expr[] $args */
-    private function partialCall(Expr $template, ?Expr $callee, array $args): Expr
+    private function partialCall(Expr $template, ?Expr $callee, ?Expr $member, array $args): Expr
     {
+        if ($template instanceof \Parser\Ast\DynamicStaticCall) {
+            return new \Parser\Ast\DynamicStaticCall($callee, $template->method, $args, $template->span);
+        }
+        if ($template instanceof \Parser\Ast\DynamicStaticMethodCall) {
+            return new \Parser\Ast\DynamicStaticMethodCall($template->class, $member, $args, $template->span);
+        }
+        if ($member !== null) { $callee = Expr::dynProp($callee, $member, false, $template->span); }
         if ($template instanceof \Parser\Ast\CallExpr) {
             return new \Parser\Ast\CallExpr($template->function, $args, $template->span, $template->qualified);
+        }
+        if ($template instanceof \Parser\Ast\StaticCall && $callee !== null) {
+            return new \Parser\Ast\DynamicStaticCall($callee, $template->method, $args, $template->span);
         }
         if ($template instanceof \Parser\Ast\StaticCall) {
             return new \Parser\Ast\StaticCall($template->class, $template->method, $args, $template->span);
@@ -218,6 +243,134 @@ trait LowerPartial
             return Expr::methodCall($callee, $template->method, $args, false, $template->span);
         }
         return Expr::invoke($callee, $args, $template->span);
+    }
+
+    /** `$o->m(?)`: the receiver's signature when its class is known and no subclass changes it. */
+    private function lowerPartialMethod(\Parser\Ast\MethodCallExpr $expr): Node
+    {
+        $obj = $expr->object;
+        $class = $this->receiverClassHint($obj);
+        // at top level the parameter hints are the last function's, not this scope's
+        if ($class === '' && $obj->kind === 'Variable' && !$this->lowerInMain) { $class = $this->paramClassHint($this->varName($obj)); }
+        if ($class === '' && $obj->kind === 'Call') {
+            $fn = $this->fnDecls[$obj->function] ?? null;
+            $ret = $fn === null ? '' : \ltrim((string)$fn->returnType, '?\\');
+            if (isset($this->classDecls[$ret])) { $class = $ret; }
+        }
+        return $this->lowerPartialMember($expr, $class, $expr->method);
+    }
+
+    private function lowerPartialStatic(\Parser\Ast\StaticCall $expr): Node
+    {
+        $low = \strtolower($expr->class);
+        $class = \ltrim($expr->class, '\\');
+        if ($low === 'static') {
+            $class = $this->currentStaticClass !== '' ? $this->currentStaticClass : $this->currentLowerClass;
+            $this->sawStaticUse = true;
+            $this->readStaticScope = true;
+        } elseif ($low === 'self') {
+            $class = $this->currentLowerClass;
+        } elseif ($low === 'parent') {
+            $cd = $this->classTable[$this->currentLowerClass] ?? null;
+            $class = $cd !== null ? $cd->parent : '';
+        }
+        $decl = $class === '' ? null : $this->partialMethodDecl($class, $expr->method);
+        return $this->lowerPartialMember($expr, $class, $expr->method, $low === 'static' && $decl !== null && $decl->isStatic);
+    }
+
+    private function lowerPartialMember(Expr $expr, string $class, string $method, bool $lateBound = false): Node
+    {
+        $decl = $class === '' ? null : $this->partialMethodDecl($class, $method);
+        if ($decl === null || $this->partialOverrideDiffers($class, $method, $decl)) {
+            return $this->lowerPartial($expr, null, null, '', $lateBound);
+        }
+        $params = [];
+        foreach ($decl->params as $p) { $params[] = $this->partialOwnParam($p, $class); }
+        return $this->lowerPartial($expr, $params, $this->partialOwnType($decl->returnType, $class), $class . '::' . $decl->name, $lateBound);
+    }
+
+    private function partialMethodDecl(string $class, string $method): ?\Parser\Ast\MethodDecl
+    {
+        $c = $class;
+        while ($c !== '' && isset($this->classDecls[$c])) {
+            $cd = $this->classDecls[$c];
+            foreach ($this->classDeclMethods($cd) as $m) {
+                if (\strcasecmp($this->methodDeclName($m), $method) === 0) { return $m; }
+            }
+            foreach ($this->usedTraitsFlat($cd) as $tname) {
+                $td = $this->traitTable[\ltrim($tname, '\\')] ?? null;
+                if ($td === null) { continue; }
+                foreach ($this->classDeclMethods($td) as $m) {
+                    if (\strcasecmp($this->methodDeclName($m), $method) === 0) { return $m; }
+                }
+            }
+            $ext = $this->classDeclExtends($cd);
+            $c = ($ext !== []) ? $ext[0] : '';
+        }
+        return null;
+    }
+
+    /** Whether some subclass or implementer declares `$method` with other parameters: the runtime method decides then. */
+    private function partialOverrideDiffers(string $class, string $method, \Parser\Ast\MethodDecl $base): bool
+    {
+        $want = $this->partialSignature($base);
+        foreach ($this->classDecls as $name => $cd) {
+            if ($name === $class || !$this->partialDescends($name, $class, 0)) { continue; }
+            $m = $this->partialMethodDecl($name, $method);
+            if ($m !== null && $this->partialSignature($m) !== $want) { return true; }
+        }
+        return false;
+    }
+
+    private function partialDescends(string $name, string $ancestor, int $depth): bool
+    {
+        if ($name === $ancestor) { return true; }
+        if ($depth > 50 || !isset($this->classDecls[$name])) { return false; }
+        $cd = $this->classDecls[$name];
+        foreach ($this->classDeclExtends($cd) as $p) {
+            if ($this->partialDescends(\ltrim($p, '\\'), $ancestor, $depth + 1)) { return true; }
+        }
+        foreach ($this->classDeclImplements($cd) as $i) {
+            if ($this->partialDescends(\ltrim($i, '\\'), $ancestor, $depth + 1)) { return true; }
+        }
+        return false;
+    }
+
+    private function partialSignature(\Parser\Ast\MethodDecl $m): string
+    {
+        $sig = '';
+        foreach ($this->methodDeclParams($m) as $p) {
+            $sig .= ($p->typeHint ?? '') . ($p->byRef ? '&' : '') . ($p->variadic ? '...' : '') . $p->name
+                . ($p->default === null ? '' : '=' . $this->partialDefaultKey($p->default)) . ',';
+        }
+        return $sig;
+    }
+
+    private function partialDefaultKey(Expr $e): string
+    {
+        if ($e instanceof \Parser\Ast\IntLiteral || $e instanceof \Parser\Ast\StringLiteral) { return (string)$e->value; }
+        return $e->kind;
+    }
+
+    /** `self` / `static` in a parameter's type or default name the callee's class, not the caller's. */
+    private function partialOwnParam(AstParam $p, string $class): AstParam
+    {
+        $default = $p->default;
+        if ($default instanceof \Parser\Ast\StaticAccess) {
+            $low = \strtolower($default->class);
+            if ($low === 'self' || $low === 'static') {
+                $default = new \Parser\Ast\StaticAccess($class, $default->name, $default->span);
+            }
+        }
+        return new AstParam($p->name, $this->partialOwnType($p->typeHint, $class), $default, $p->byRef, $p->variadic, '', false, [], $p->span);
+    }
+
+    private function partialOwnType(?string $type, string $class): ?string
+    {
+        if ($type === null) { return null; }
+        $low = \strtolower(\ltrim($type, '?'));
+        if ($low !== 'self' && $low !== 'static') { return $type; }
+        return (\str_starts_with($type, '?') ? '?' : '') . $class;
     }
 
     /** `f(?, 1)` on a function by name. */

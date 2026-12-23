@@ -979,6 +979,10 @@ trait LowerExprs
             $this->sawExtract = true;
             return new Block([new Call(ExtractScope::VV_READ, [$this->lowerExpr($this->asVarVar($expr)->nameExpr)], Type::unknown())], Type::unknown());
         }
+        if (($expr->kind === 'DynamicStaticCall' || $expr->kind === 'DynamicStaticMethodCall')
+            && \Parser\Ast\Expr::isPartial($expr->args)) {
+            return $this->lowerPartial($expr, null, null, '');
+        }
         if ($expr->kind === 'DynamicStaticCall') {
             return $this->lowerDynStaticCall($expr);
         }

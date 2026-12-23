@@ -9625,6 +9625,7 @@ final class LowerFromAst implements Pass
         if ($canon !== $expr->method) {
             return $this->lowerMethodCall(new \Parser\Ast\MethodCallExpr($expr->object, $canon, $expr->args, $expr->nullsafe, $expr->span));
         }
+        if (\Parser\Ast\Expr::isPartial($expr->args)) { return $this->lowerPartialMethod($expr); }
         // First-class callable `$o->m(...)` → a closure capturing `$o`.
         if (\count($expr->args) === 1 && $expr->args[0]->kind === 'Ellipsis') {
             return $this->synthMethodClosure($this->lowerExpr($expr->object), $expr->method);
@@ -9864,6 +9865,7 @@ final class LowerFromAst implements Pass
         if ($canon !== $expr->method) {
             return $this->lowerStaticCall(new \Parser\Ast\StaticCall($expr->class, $canon, $expr->args, $expr->span));
         }
+        if (\Parser\Ast\Expr::isPartial($expr->args)) { return $this->lowerPartialStatic($expr); }
         $class = $expr->class;
         $low = \strtolower($class);
         // Dispatch target vs. late-static scope. `static::` dispatches to the
