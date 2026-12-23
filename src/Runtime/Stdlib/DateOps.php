@@ -354,15 +354,6 @@ function __mc_dt_digits(string $v, int $p, int $max): int
     return $len;
 }
 
-/** 0 (Sunday) .. 6 for an English day name or its three-letter form, -1 otherwise. */
-function __mc_dt_weekday(string $name): int
-{
-    foreach (['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'] as $i => $day) {
-        if ($name === $day || $name === \substr($day, 0, 3)) { return $i; }
-    }
-    return -1;
-}
-
 /**
  * Every CANONICAL zone name, sorted.
  *
