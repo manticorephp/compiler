@@ -1,0 +1,10 @@
+5: leaf@10 A->run@9+A A->run@9+A A->run@9+A A->run@19+A
+5: leaf@10 A->run@9 A->run@9 A->run@9 A->run@19
+1: leaf@10
+1: leaf@10
+2: leaf@10 A->run@9+A
+2: leaf@10 A->run@9
+3: leaf@10 A->run@9+A A->run@9+A
+3: leaf@10 A->run@9 A->run@9
+5: leaf@10 A->run@9+A A->run@9+A A->run@9+A A->run@19+A
+5: leaf@10 A->run@9 A->run@9 A->run@9 A->run@19
