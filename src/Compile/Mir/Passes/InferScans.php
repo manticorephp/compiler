@@ -2669,6 +2669,8 @@ trait InferScans
      * Globals `__main` assigns before it runs anything that could read them:
      * the leading run of top-level statements made of constants, array
      * literals, operators and stores. Anything else ends the run.
+     * ponytail: the first call, echo or `if` ends the run, whatever it does; a global first assigned after it is
+     * treated as readable before its store (a cell). Judge the callee by its global reads if that costs a hot global.
      * @return array<string, bool>
      */
     private function globalsAssignedFirst(Module $module): array
@@ -5098,21 +5100,6 @@ trait InferScans
     }
 
     /**
-     * A local handed to a BY-REF parameter declared CELL (`mixed &$v`) is one
-     * word the callee may rewrite as ANY kind — `retype($a)` turns an int into a
-     * string — so the caller's slot has to be a cell for that name, exactly as a
-     * by-ref CAPTURE shared with a closure is ({@see scanByRefCaptureWiden}; the
-     * same table, the same store-side retype). Without it the call boxed the
-     * raw local into a scratch cell and unboxed the result BY THE CALLER'S OLD
-     * TYPE: `$a = 5; retype($a)` read the string pointer back as an int.
-     * docs/design/value-channels.md, P5.
-     *
-     * A concrete-scalar by-ref param is the OPPOSITE pin ({@see scanRefPinnedNode});
-     * an erased (`&$v`, no hint) one is left alone — its callee writes raw words
-     * by its own static types, and widening every such caller is a repr change
-     * this scan does not make.
-     */
-    /**
      * A by-value param a conditional `=&` (or by-ref foreach) rebinds to a target of another representation
      * reads in one representation on both paths: its slot is a cell, the arriving value boxed at entry.
      *
@@ -5134,6 +5121,21 @@ trait InferScans
         }
     }
 
+    /**
+     * A local handed to a BY-REF parameter declared CELL (`mixed &$v`) is one
+     * word the callee may rewrite as ANY kind — `retype($a)` turns an int into a
+     * string — so the caller's slot has to be a cell for that name, exactly as a
+     * by-ref CAPTURE shared with a closure is ({@see scanByRefCaptureWiden}; the
+     * same table, the same store-side retype). Without it the call boxed the
+     * raw local into a scratch cell and unboxed the result BY THE CALLER'S OLD
+     * TYPE: `$a = 5; retype($a)` read the string pointer back as an int.
+     * docs/design/value-channels.md, P5.
+     *
+     * A concrete-scalar by-ref param is the OPPOSITE pin ({@see scanRefPinnedNode});
+     * an erased (`&$v`, no hint) one is left alone — its callee writes raw words
+     * by its own static types, and widening every such caller is a repr change
+     * this scan does not make.
+     */
     private function scanRefCellArgWiden(Module $module): bool
     {
         $this->indexRefParamFns();
