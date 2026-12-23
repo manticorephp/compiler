@@ -8778,7 +8778,9 @@ final class LowerFromAst implements Pass
             $stmts[] = $this->storeToTarget($el->value, $access);
             $idx = $idx + 1;
         }
-        return new Block($stmts, Type::void());
+        // As a value, `[…] = v` is `v`, not what the last element's store left.
+        $stmts[] = new LoadLocal($tmp, $value->type);
+        return new Block($stmts, $value->type);
     }
 
     private function destructureHasRef(\Parser\Ast\ArrayLit $t): bool
@@ -8818,7 +8820,9 @@ final class LowerFromAst implements Pass
             }
             $idx = $idx + 1;
         }
-        return new Block($stmts, Type::void());
+        $value = $this->lowerExpr($src);
+        $stmts[] = $value;
+        return new Block($stmts, $value->type);
     }
 
     /** `$t op= v` → `$t = ($t op v)`. */

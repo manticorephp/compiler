@@ -40,7 +40,7 @@ $gate = new Async\Mutex();
             $response = new Response($kernelResponse->getStatusCode(), $kernelResponse->getContent());
             foreach ($kernelResponse->headers->all() as $name => $values) {
                 foreach ($values as $value) {
-                    $response->header($name, $value);
+                    $response->addHeader($name, $value);
                 }
             }
             return $response;

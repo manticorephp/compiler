@@ -81,7 +81,10 @@ final class Scope
                 $unreliable[$e->operand->name] = true;
             } elseif ($e instanceof CallExpr) {
                 $fn = $idx->resolveFunction($e->function);
-                if ($fn !== null) { self::markByRefArgs($fn->params, $e->args, $unreliable); }
+                // array_walk() edits elements in place: its subject keeps its type
+                if ($fn !== null && !\str_starts_with(\strtolower(\ltrim($e->function, '\\')), 'array_walk')) {
+                    self::markByRefArgs($fn->params, $e->args, $unreliable);
+                }
             } elseif ($e instanceof StaticCall) {
                 $lc = \strtolower($e->class);
                 if ($lc !== 'self' && $lc !== 'static' && $lc !== 'parent' && $idx->findClass($e->class) !== null) {
