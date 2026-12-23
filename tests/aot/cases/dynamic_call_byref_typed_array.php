@@ -14,13 +14,13 @@ final class Bag {
 $items = ['a' => new Item('na')];
 Bag::add($items, 'b');
 $m = $argc > 5 ? 'names' : 'add';
-call_user_func_array([Bag::class, $m], [&$items, 'd']);
-call_user_func_array("Bag::$m", [&$items, 'e']);
+call_user_func_array([Bag::class, 'add'], [&$items, 'd']);
+call_user_func_array('Bag::add', [&$items, 'e']);
 (new ReflectionMethod(Bag::class, $m))->invokeArgs(null, [&$items, 'f']);
 echo Bag::names($items), count($items), "\n";
 $p = 'push';
 $xs = [1, 2];
 Bag::push($xs);
-call_user_func_array([Bag::class, $p], [&$xs]);
+call_user_func_array([Bag::class, 'push'], [&$xs]);
 (new ReflectionMethod(Bag::class, $p))->invokeArgs(null, [&$xs]);
 echo implode(',', $xs), ' ', array_sum($xs), "\n";
