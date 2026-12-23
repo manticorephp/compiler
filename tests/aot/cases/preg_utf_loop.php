@@ -40,11 +40,13 @@ show('bad cb', preg_replace_callback('/,/u', fn($m) => ';', $bad));
 show('bad split', preg_split('/,/u', $bad));
 echo preg_last_error_msg(), "\n";
 
-// offset inside a character
-foreach ([1, 3, 6] as $off) {
+// offsets: inside a character (2, 4, 7), on a boundary, from the end, out of range
+foreach ([2, 4, 7, 3, -1, -4, -5, -11, -100, 11, 12] as $off) {
     show("off$off all", [preg_match_all('/./u', $s, $m, PREG_PATTERN_ORDER, $off), $m]);
     show("off$off named", [preg_match_all('/(?<c>.)/u', $s, $m, PREG_SET_ORDER, $off), $m]);
     show("off$off one", [preg_match('/./u', $s, $m, 0, $off), $m]);
+    show("off$off test", preg_match('/./u', $s, offset: $off));
+    show("off$off bytes", [preg_match_all('/./', 'abc', $m, PREG_PATTERN_ORDER, $off), $m]);
 }
 echo preg_last_error_msg(), "\n";
 

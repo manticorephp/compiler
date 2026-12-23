@@ -176,6 +176,13 @@ function __preg_md(int $code, int $give): int
     return 0;
 }
 
+/** php's $offset: a negative one counts from the end, stopping at the start. */
+function __preg_offset(int $offset, int $len): int
+{
+    if ($offset >= 0) { return $offset; }
+    return $offset + $len > 0 ? $offset + $len : 0;
+}
+
 /**
  * Whether `$pattern` matches `$subject` from `$offset`: 1 for a match, 0 for none,
  * -1 when the pattern does not compile or PCRE reports anything but "no match"
@@ -190,8 +197,10 @@ function __preg_test(string $pattern, string $subject, int $offset = 0): int
     if ($code === 0) {
         return -1;
     }
+    $len = \strlen($subject);
+    $offset = \__preg_offset($offset, $len);
     $md = \__preg_md($code, 0);
-    $rc = \Runtime\Pcre\exec($code, $subject, \strlen($subject), $offset, 0, $md, __McPcreCache::$mctx);
+    $rc = \Runtime\Pcre\exec($code, $subject, $len, $offset, 0, $md, __McPcreCache::$mctx);
     \__preg_md($code, $md);
     $rc = $rc & 0xFFFFFFFF;
     if ($rc >= 0x80000000) {
@@ -243,8 +252,10 @@ function preg_match(string $pattern, string $subject, #[RefOut] array<int, mixed
     if ($code === 0) {
         return false;
     }
+    $len = \strlen($subject);
+    $offset = \__preg_offset($offset, $len);
     $md = \__preg_md($code, 0);
-    $rc = \Runtime\Pcre\exec($code, $subject, \strlen($subject), $offset, 0, $md, __McPcreCache::$mctx);
+    $rc = \Runtime\Pcre\exec($code, $subject, $len, $offset, 0, $md, __McPcreCache::$mctx);
     // A C int came back in a 64-bit slot: keep the low 32 bits, sign-extend.
     $rc = $rc & 0xFFFFFFFF;
     if ($rc >= 0x80000000) {
@@ -465,6 +476,12 @@ function preg_match_all(string $pattern, string $subject, #[RefOut] array &$matc
     $setOrder = ($flags & 2) !== 0;               // PREG_SET_ORDER
     $offsetCapture = ($flags & 256) !== 0;        // PREG_OFFSET_CAPTURE
     $len = \strlen($subject);
+    $offset = \__preg_offset($offset, $len);
+    // The loops below never reach PCRE2 past the end; php makes it an error.
+    if ($offset > $len) {
+        \__preg_error(1);
+        return false;
+    }
     $md = \__preg_md($code, 0);
     $declared = \__preg_capture_count($code) + 1;   // +1: group 0, the whole match
 
