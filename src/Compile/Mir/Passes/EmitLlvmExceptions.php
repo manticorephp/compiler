@@ -102,7 +102,7 @@ trait EmitLlvmExceptions
         $this->ehFn = $fn;
         foreach ($fn->ownStmtNodes as $si => $st) { $this->ehStmtIdx[\spl_object_id($st)] = $si; }
         $this->ehPersonality = $fn->ownStmtNodes !== [] || $this->ehNeedsPads($fn->body)
-            || (!$resume && !$fn->returnsByRef && $this->ehMayOwnBoxes($fn->body));
+            || (!$resume && ($this->frame->holdsEnv || (!$fn->returnsByRef && $this->ehMayOwnBoxes($fn->body))));
         // ponytail: a generator's resume body keeps no temp list (its pads are laid out by EmitLlvmGenerator); add it there when a generator calls a variadic that throws.
         $this->ehTmpOn = !$resume && !$fn->isGenerator && $this->ehMayHoldCallTemps($fn->body);
         if ($this->ehTmpOn) { $this->ehPersonality = true; }
@@ -126,6 +126,8 @@ trait EmitLlvmExceptions
             foreach (\Compile\Mir\Walk::children($n) as $c) {
                 if ($c->kind === Node::KIND_SPREAD || $c->kind === Node::KIND_ARRAY_LIT || ($c->type !== null && $c->type->isArray())) { return true; }
             }
+            // the callee an invoke owns or holds for the call
+            if ($k === Node::KIND_INVOKE && $this->invokeMayHoldCallee($n)) { return true; }
         }
         foreach (\Compile\Mir\Walk::children($n) as $c) {
             if ($this->ehMayHoldCallTemps($c)) { return true; }
@@ -221,7 +223,10 @@ trait EmitLlvmExceptions
         $n = \count($lines);
         for ($i = 0; $i < $n; $i = $i + 1) {
             $l = $lines[$i];
-            if (\strlen($l) < 8 || $l[0] !== ' ' || \strpos($l, 'call ') === false || \strpos($l, ' ;!') !== false) { continue; }
+            if (\strlen($l) < 8 || $l[0] !== ' ' || \strpos($l, 'call ') === false) { continue; }
+            // an operand's call marked "no pad" unwinds past the listed temps as well
+            if (\str_ends_with($l, ' ;!e0')) { $l = \substr($l, 0, \strlen($l) - 5); }
+            if (\strpos($l, ' ;!') !== false) { continue; }
             if (!$this->ehLineMayThrow($l)) { continue; }
             $lines[$i] = $l . ' ;!t';
         }
@@ -351,7 +356,7 @@ trait EmitLlvmExceptions
         $oldSsa = $this->ssa;
         $this->ssa = new \Compile\Mir\SsaBuilder();
         $body = 'define linkonce_odr void ' . $sym . "(i64 %w) noinline cold {\nentry:\n"
-            . $this->rcReleaseReg('%w', $flavor) . "  ret void\n}\n\n";
+            . ($flavor === 'callable' ? $this->callableWordDropIr('%w') : $this->rcReleaseReg('%w', $flavor)) . "  ret void\n}\n\n";
         $this->ssa = $oldSsa;
         $this->dynamicMethodHelpers[$key] = $body;
         return $sym;
@@ -387,7 +392,7 @@ trait EmitLlvmExceptions
     private function ehFrameBoxesReady(): void
     {
         $this->ehBoxes = $this->ehOn && !$this->frame->returnsByRef
-            && ($this->locals->ownedBoxes !== [] || $this->locals->elemRefBoxes !== []);
+            && ($this->frame->holdsEnv || $this->locals->ownedBoxes !== [] || $this->locals->elemRefBoxes !== []);
     }
 
     /** A resume body with `@unb.` words releases them on every unwind out of it, as a frame does its boxes. */
@@ -410,6 +415,7 @@ trait EmitLlvmExceptions
             $out .= '  ' . $eb . ' = load ptr, ptr ' . $eo . "\n";
             $out .= '  call void @__mir_ref_release(ptr ' . $eb . ")\n";
         }
+        if ($this->frame->holdsEnv) { $out .= "  call void @__mir_closure_release(ptr %env)\n"; }
         return $out;
     }
 
@@ -552,6 +558,7 @@ trait EmitLlvmExceptions
             if (\strlen($l) < 8 || $l[0] !== ' ') { continue; }
             if (\strpos($l, 'call ') === false) { continue; }
             if (\str_ends_with($l, ' ;!t')) {
+                if ($pad === 0) { continue; }
                 $l = \substr($l, 0, \strlen($l) - 4);
             } elseif (\strpos($l, ' ;!') !== false) {
                 continue;
@@ -562,6 +569,27 @@ trait EmitLlvmExceptions
             $changed = true;
         }
         return $changed ? \implode("\n", $lines) : $text;
+    }
+
+    /**
+     * What no node of a closure body marked, sent to the pad that gives the env back: the emitter's own raises and
+     * the php calls of a non-call node (a property hook, `__get`, `__toString`). Not the releases: an exit's own
+     * release of the env is one of them.
+     */
+    private function ehMarkFrame(string $text): string
+    {
+        if (!$this->ehOn || !$this->frame->holdsEnv || \strpos($text, 'call ') === false) { return $text; }
+        $tag = '';
+        $lines = \explode("\n", $text);
+        foreach ($lines as $i => $line) {
+            $l = (string)$line;
+            if (\strlen($l) < 8 || $l[0] !== ' ' || \strpos($l, 'call ') === false || \strpos($l, ' ;!') !== false) { continue; }
+            if (!$this->ehLineMayThrow($l)) { continue; }
+            if (!$this->ehRaiseCallee($this->ehCallee) && !\str_starts_with($this->ehCallee, '@manticore_')) { continue; }
+            if ($tag === '') { $tag = ' ;!e' . (string)$this->ehPadFor([]); }
+            $lines[$i] = $l . $tag;
+        }
+        return $tag === '' ? $text : \implode("\n", $lines);
     }
 
     /** A raise the emitter synthesises: `@__mc_throw`, or a php-bodied `__mir_*_error` thrower. */

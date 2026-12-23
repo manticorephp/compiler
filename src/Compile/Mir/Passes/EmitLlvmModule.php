@@ -1217,6 +1217,7 @@ trait EmitLlvmModule
         $this->frame->returnsByRef = $fn->returnsByRef;
         $this->frame->returnType = $fn->returnType;
         $this->frame->isClosure = false;
+        $this->frame->holdsEnv = false;
         $this->frame->captureNames = [];
         $this->frame->isMain = false;
         $this->frame->isTrampoline = \Compile\Mir\Passes\TrampolineSynth::isSynthReturn($fn->name);
@@ -1243,6 +1244,9 @@ trait EmitLlvmModule
             $this->frame->body = null;
             return $generatorBody;
         }
+        // A by-ref return hands out an address inside the env: its call site holds it ({@see EmitLlvmCalls::invokeHoldsCallee}).
+        $this->frame->holdsEnv = ($this->closureCaptures[$fn->name] ?? -1) > 0 && !$fn->returnsByRef
+            && \Compile\Mir\ClosureEnvHold::needed($fn);
         $this->ehBegin($fn);
 
         // A closure fn takes an env ptr (the closure struct) followed by
@@ -1309,6 +1313,7 @@ trait EmitLlvmModule
             if ($optIdx !== []) {
                 $bodySink->write($this->closureArityPrologue($fn, $capCnt, $optIdx));
             }
+            if ($this->frame->holdsEnv) { $bodySink->write($this->envHoldIr()); }
             for ($pi = 0; $pi < $capCnt; $pi = $pi + 1) {
                 $cn = $fn->params[$pi]->name;
                 if ($fn->params[$pi]->byRef) { $this->locals->captureRefs[$cn] = true; }
@@ -1509,13 +1514,13 @@ trait EmitLlvmModule
             for ($stmtIndex = 0; $stmtIndex < $stmtCount; $stmtIndex = $stmtIndex + 1) {
                 $stmt = $fn->body->stmts[$stmtIndex];
                 $bodySink->write($this->ehLower($this->emitNoDiscardWarn($stmt)));
-                $bodySink->write($this->ehLower($this->emitNode($stmt)));
+                $bodySink->write($this->ehLower($this->ehMarkFrame($this->emitNode($stmt))));
                 $bodySink->write($this->ehLower($this->emitDiscardedCallRelease($stmt)));
                 unset($fn->body->stmts[$stmtIndex], $stmt);
             }
             unset($stmtCount, $stmtIndex);
         } else {
-            $bodySink->write($this->ehLower($this->emitNode($fn->body)));
+            $bodySink->write($this->ehLower($this->ehMarkFrame($this->emitNode($fn->body))));
         }
         // Uniform closure ABI: a closure's IMPLICIT return (fall off the end, or a
         // bare `return;`) must be a BOXED null, not raw 0 — a dynamic `callable`
@@ -1996,12 +2001,6 @@ trait EmitLlvmModule
         return $out;
     }
 
-    /**
-     * A reference box for local `$name` holding `$init`, with this frame as its
-     * first holder: the slot gets the box (the local is a refLocal from here
-     * on) and a second alloca keeps it, so the exit release still finds the
-     * box after `$name = &$other` rebinds the slot.
-     */
     /** What a box holds before any store: null for a cell, which would read the word 0 as float 0.0. */
     private function emptyBoxWord(string $name): string
     {
@@ -2010,6 +2009,12 @@ trait EmitLlvmModule
             ? (string)\Compile\MemoryAbi::CELL_NULL : '0';
     }
 
+    /**
+     * A reference box for local `$name` holding `$init`, with this frame as its
+     * first holder: the slot gets the box (the local is a refLocal from here
+     * on) and a second alloca keeps it, so the exit release still finds the
+     * box after `$name = &$other` rebinds the slot.
+     */
     private function newOwnedBoxIr(string $name, string $init): string
     {
         $box = $this->ssa->allocReg();
@@ -2048,7 +2053,48 @@ trait EmitLlvmModule
             $out .= '  ' . $eb . ' = load ptr, ptr ' . $eo . "\n";
             $out .= '  call void @__mir_ref_release(ptr ' . $eb . ")\n";
         }
+        if ($this->frame->holdsEnv) { $out .= $this->envReleaseIr(); }
         return $out;
+    }
+
+    /** A closure body's count on its own env ({@see \Compile\Mir\ClosureEnvHold}), inline: it runs on every call. */
+    private function envHoldIr(): string
+    {
+        $this->rt->needsClosureRc = true;
+        $rp = $this->ssa->allocReg();
+        $c = $this->ssa->allocReg();
+        $imm = $this->ssa->allocReg();
+        $c1 = $this->ssa->allocReg();
+        $nc = $this->ssa->allocReg();
+        return '  ' . $rp . ' = getelementptr inbounds i8, ptr %env, i64 ' . (string)\Compile\MemoryAbi::STRING_RC_OFFSET . "\n"
+            . '  ' . $c . ' = load i64, ptr ' . $rp . "\n"
+            . '  ' . $imm . ' = icmp slt i64 ' . $c . ", 0\n"
+            . '  ' . $c1 . ' = add i64 ' . $c . ", 1\n"
+            . '  ' . $nc . ' = select i1 ' . $imm . ', i64 ' . $c . ', i64 ' . $c1 . "\n"
+            . '  store i64 ' . $nc . ', ptr ' . $rp . "\n";
+    }
+
+    /** {@see envHoldIr} given back: only the last count takes the call. */
+    private function envReleaseIr(): string
+    {
+        $rp = $this->ssa->allocReg();
+        $c = $this->ssa->allocReg();
+        $shared = $this->ssa->allocReg();
+        $c1 = $this->ssa->allocReg();
+        $decL = $this->ssa->allocLabel('env.dec');
+        $relL = $this->ssa->allocLabel('env.rel');
+        $endL = $this->ssa->allocLabel('env.end');
+        return '  ' . $rp . ' = getelementptr inbounds i8, ptr %env, i64 ' . (string)\Compile\MemoryAbi::STRING_RC_OFFSET . "\n"
+            . '  ' . $c . ' = load i64, ptr ' . $rp . "\n"
+            . '  ' . $shared . ' = icmp sgt i64 ' . $c . ", 1\n"
+            . '  br i1 ' . $shared . ', label %' . $decL . ', label %' . $relL . "\n"
+            . $decL . ":\n"
+            . '  ' . $c1 . ' = sub i64 ' . $c . ", 1\n"
+            . '  store i64 ' . $c1 . ', ptr ' . $rp . "\n"
+            . '  br label %' . $endL . "\n"
+            . $relL . ":\n  call void @__mir_closure_release(ptr %env)\n"
+            . '  br label %' . $endL . "\n"
+            . $endL . ":\n";
     }
 
     /**

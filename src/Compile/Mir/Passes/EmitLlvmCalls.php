@@ -2244,29 +2244,44 @@ trait EmitLlvmCalls
             $this->lastValueType = 'i64';
         }
         $out .= $this->coerceToPtr();
-        // `($this->hooks[$k])()` calls an env the ELEMENT owns, and the body
-        // may take it off its slot (a hook that unregisters itself), which now
-        // gives the count back. Hold one for the call, as php does.
-        $calleeCallOwned = $this->calleeIsOwnedCall($iv->callee);
-        if (!$this->invokePinsCallee($iv, $iv->callee)) {
-            // A closure LITERAL callee (`(function () use ($x) {…})()`) is a fresh +1
-            // nobody else binds, and so is a conditional's (`($cb ?? $default)()` retains
-            // the arm it picked): give it back once the call returns. A generator closure
-            // holds its own env in the frame ({@see EmitLlvmGenerator}), so it is no exception.
-            if ($iv->callee->kind === Node::KIND_CLOSURE || $this->condOwnsResult($iv->callee) || $calleeCallOwned) {
-                $this->rt->needsClosureRc = true;
-                $env = $this->lastValue;
-                $out .= $this->emitClosureStructInvoke($n, $env);
-                return $out . '  call void @__mir_closure_release(ptr ' . $env . ")\n";
-            }
-            return $out . $this->emitClosureStructInvoke($n, $this->lastValue);
+        $env = $this->lastValue;
+        // A closure LITERAL callee (`(function () use ($x) {…})()`) is a fresh +1
+        // nobody else binds, and so is a conditional's (`($cb ?? $default)()` retains
+        // the arm it picked) or a call's: give it back once the call returns. A generator
+        // closure holds its own env in the frame ({@see EmitLlvmGenerator}), so it is no exception.
+        $owned = $iv->callee->kind === Node::KIND_CLOSURE || $this->condOwnsResult($iv->callee)
+            || $this->calleeIsOwnedCall($iv->callee);
+        if (!$owned && !$this->invokeHoldsCallee($iv)) {
+            return $out . $this->emitClosureStructInvoke($n, $env);
         }
         $this->rt->needsClosureRc = true;
-        $env = $this->lastValue;
-        $out .= '  call void @__mir_closure_retain(ptr ' . $env . ")\n";
-        $out .= $this->emitClosureStructInvoke($n, $env);
-        $out .= '  call void @__mir_closure_release(ptr ' . $env . ")\n";
-        return $out;
+        if (!$owned) { $out .= '  call void @__mir_closure_retain(ptr ' . $env . ")\n"; }
+        $w = $this->ssa->allocReg();
+        $out .= '  ' . $w . ' = ptrtoint ptr ' . $env . " to i64\n";
+        $list = $this->ehTmpPush($w, 'closure');
+        $call = $this->emitClosureStructInvoke($n, $env);
+        $out .= $list === '' ? $call : $list . $this->ehTmpMarkCalls($call) . $this->ehTmpPop(1);
+        return $out . '  call void @__mir_closure_release(ptr ' . $env . ")\n";
+    }
+
+    /**
+     * Must the call site keep a BORROWED callee alive? The body holds its own env
+     * ({@see \Compile\Mir\ClosureEnvHold}); what is left is an argument that may drop
+     * the callee before the body is entered (`$cb(reset())`), and a by-ref return,
+     * whose address is read out of the env after the body is done with it.
+     */
+    private function invokeHoldsCallee(Invoke_ $iv): bool
+    {
+        if (\Compile\Mir\ClosureEnvHold::argsRunCode($iv->args)) { return true; }
+        $fn = $iv->callee->type->class ?? '';
+        return $fn !== '' && isset($this->closureCaptures[$fn])
+            ? ($this->sigs->returnsByRef[$fn] ?? false) : $this->anyClosureReturnsByRef();
+    }
+
+    /** Whether the frame of `$n` (an invoke) may list its callee as a call temp ({@see EmitLlvmExceptions::ehTmpPush}). */
+    private function invokeMayHoldCallee(Invoke_ $n): bool
+    {
+        return $n->callee->kind !== Node::KIND_LOAD_LOCAL || $this->invokeHoldsCallee($n);
     }
 
     /**
@@ -2380,6 +2395,16 @@ trait EmitLlvmCalls
                 && $this->calleeIsOwnedCall($n->callee) ? 'callable' : ''))));
         $out .= $this->coerceToI64();
         $raw = $this->lastValue;
+        if ($calleeFlavor === '' && \str_starts_with($raw, '%') && $this->invokeHoldsCallee($n)) {
+            $this->rt->needsClosureRc = true;
+            $this->rt->needsTagged = true;
+            $hp = $this->ssa->allocReg();
+            $out .= '  ' . $hp . ' = inttoptr i64 ' . $raw . " to ptr\n  call void @__mir_closure_retain(ptr " . $hp . ")\n";
+            $calleeFlavor = 'callable';
+        }
+        $list = $calleeFlavor !== '' && \str_starts_with($raw, '%') ? $this->ehTmpPush($raw, $calleeFlavor) : '';
+        $head = $out . $list;
+        $out = '';
         /** @var array<string, string> $owned */
         $owned = [];
         $n = $this->hoistFreshInvokeArgs($n, $out, $owned);
@@ -2389,6 +2414,7 @@ trait EmitLlvmCalls
             $out .= $this->emitErasedInvokeArms($n, $raw);
         }
         $out .= $this->releaseHoistedArgs($owned);
+        $out = $head . ($list === '' ? $out : $this->ehTmpMarkCalls($out) . $this->ehTmpPop(1));
         if ($calleeFlavor !== '' && \str_starts_with($raw, '%')) {
             $resReg = $this->lastValue;
             $resTy = $this->lastValueType;
@@ -3156,20 +3182,6 @@ trait EmitLlvmCalls
      * payload masked out of a NaN-boxed cell. `$unboxResult` is false when the
      * caller merges arms and unboxes once at the join.
      */
-    /**
-     * Does this invoke hold its own count on the closure it calls? Yes for a
-     * closure read straight out of a SLOT that gives its count back on
-     * overwrite / `unset` — an element or a property: the body may clear its
-     * own slot (a hook that unregisters itself), and php keeps the closure
-     * alive for the call. Also why such a callee is no borrow of its property.
-     */
-    private function invokePinsCallee(Invoke_ $iv, Node $c): bool
-    {
-        if ($iv->callee !== $c) { return false; }
-        if ($c->kind !== Node::KIND_ARRAY_ACCESS && $c->kind !== Node::KIND_PROPERTY_ACCESS) { return false; }
-        return $this->isClosureValueType($c->type);
-    }
-
     private function emitClosureStructInvoke(Invoke_ $n, string $struct, bool $unboxResult = true): string
     {
         $iv = $n;

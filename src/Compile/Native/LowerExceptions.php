@@ -471,7 +471,8 @@ trait LowerExceptions
      */
     private function holdFrameArgs(int $x): void
     {
-        if ($this->fd->isPrelude || $this->fd->isGenerator || StdlibSource::owns($this->fn) || isset(self::$dynHelpers[$this->fn]) || isset(self::$cellHelpers[$this->fn])
+        // (a thunk is no php frame: its `__env` is the callee, maybe dropped by the body it called)
+        if ($this->fd->isPrelude || $this->fd->isGenerator || isset(self::$thunks[$this->fd->name]) || StdlibSource::owns($this->fn) || isset(self::$dynHelpers[$this->fn]) || isset(self::$cellHelpers[$this->fn])
             || !$this->ct->has('Exception') || !$this->ct->has('Error')) {
             return;
         }
@@ -481,7 +482,12 @@ trait LowerExceptions
         }
         /** @var array<int, array{0: int, 1: string}> $args */
         $args = [];
-        foreach ($this->fd->params as $p) {
+        $caps = \count(self::closureCaps($this->fd) ?? []);
+        foreach ($this->fd->params as $pi => $p) {
+            if ($pi < $caps) {
+                // a capture is no argument: the env alone holds it
+                continue;
+            }
             $k = $this->localKind[$p->name] ?? '';
             if ($p->name !== 'this' && !$p->byRef && !$this->isRef($p->name) && isset($this->locals[$p->name]) && ($k === 'o' || $k === 'a' || $k === 'c')) {
                 $args[] = [$this->locals[$p->name], $k];

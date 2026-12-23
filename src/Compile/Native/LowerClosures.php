@@ -52,6 +52,8 @@ trait LowerClosures
     private array $usedClosures = [];
     /** The `env` param of the closure being lowered, -1 elsewhere. */
     private int $cloEnv = -1;
+    /** This closure body holds a count on its env ({@see \Compile\Mir\ClosureEnvHold}). */
+    private bool $envHeld = false;
     /** @var array<int, array{0: string, 1: int, 2: string[]}> closure id → [enclosing function, line, capture names] (var_dump's view) */
     private static array $cloMeta = [];
     /** @var array<string, bool> closure fns declared outside any class (global scope) */
@@ -2340,9 +2342,9 @@ trait LowerClosures
         $mark = \count($this->tmpV);
         $env = $this->expr($n->callee);
         $fresh = $this->freshObj($n->callee);
-        $held = !$fresh && !($n->callee instanceof LoadLocal);
+        // the body holds its env; an argument may drop the callee before the body is entered
+        $held = !$fresh && \Compile\Mir\ClosureEnvHold::argsRunCode($n->args);
         if ($held) {
-            // the env lives in a slot the body may overwrite (an element, a property): php holds the callee
             $this->call(ObjectRuntime::RETAIN, [$env], '');
         }
         if ($fresh || $held) {
@@ -2439,6 +2441,7 @@ trait LowerClosures
             && $n->callee->args[2] instanceof \Compile\Mir\StringConst && isset($this->callees['__nat_call_meth']);
         /** @var Node[] $heads */
         $heads = $meth && $n->callee instanceof Call ? [$n->callee->args[0], $n->callee->args[1]] : [$n->callee];
+        $argCode = \Compile\Mir\ClosureEnvHold::argsRunCode($n->args);
         /** @var int[] $hv */
         $hv = [];
         foreach ($heads as $h) {
@@ -2449,6 +2452,11 @@ trait LowerClosures
             } elseif ($craw >= 0 && $this->rawRel($h) !== '') {
                 $this->pushTmp($craw, $this->rawRel($h));
                 $rel[] = [$this->rawRel($h), $craw];
+            } elseif ($argCode) {
+                // an argument may drop the callee's last holder
+                $this->cellRetain($c);
+                $this->pushTmp($c, 'c');
+                $rel[] = ['c', $c];
             }
             $hv[] = $c;
         }
@@ -2818,6 +2826,17 @@ trait LowerClosures
         $mark = \count($this->tmpV);
         /** @var int[] $refTmps */
         $refTmps = [];
+        $callee = $n->callee;
+        if (\Compile\Mir\ClosureEnvHold::argsRunCode($n->args) && !$this->cellOwned($callee) && $this->rawRel($callee) === '') {
+            // an argument may drop the callee's last holder
+            $c = $this->boxNode($callee)[0];
+            $this->cellRetain($c);
+            $this->pushTmp($c, 'c');
+            $refTmps[] = $c;
+            $this->localKind['__dyncallee'] = 'c';
+            $this->locals['__dyncallee'] = $c;
+            $callee = new LoadLocal('__dyncallee', Type::cell());
+        }
         if (!$byRef) {
             // a callee known only at run time (`$o->$m(...$args)`, `$f(...$args)`): a spread reaches a by-ref parameter
             // when some thunk takes one at or past the spread's position ({@see dynRefPos})
@@ -2878,7 +2897,7 @@ trait LowerClosures
             }
         }
         $ref = $byRef && isset($this->callees[self::DYN_ARR_REF]);
-        $cargs = [$n->callee, $acc ?? new \Compile\Mir\ArrayLit($lead, $vt)];
+        $cargs = [$callee, $acc ?? new \Compile\Mir\ArrayLit($lead, $vt)];
         foreach ($n->args as $a) {
             if ($a instanceof \Compile\Mir\Spread_ && !$a->bound) {
                 // a call site's spread ({@see SPREAD_ARGC})

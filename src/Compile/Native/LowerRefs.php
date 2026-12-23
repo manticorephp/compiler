@@ -805,7 +805,7 @@ trait LowerRefs
         return RefRuntime::relFor($fl);
     }
 
-    /** Every exit: give back the boxes this frame holds. */
+    /** Every exit: give back the boxes this frame holds, and a closure body its env. */
     private function refExit(): void
     {
         foreach ($this->refOwn as $name => $o) {
@@ -813,6 +813,9 @@ trait LowerRefs
         }
         foreach ($this->thunkOwn as $o) {
             $this->call(CellRuntime::DROP, [$o], '');
+        }
+        if ($this->envHeld) {
+            $this->objRelease($this->cloEnv);
         }
     }
 
@@ -2092,7 +2095,7 @@ trait LowerRefs
                 return $this->refConvert($this->propSlotAddr($root, $a, 'c'), $p, $ctx, $pi, $line);
             }
             $rc = $root->object->type->class ?? '';
-            $pt =$this->ct->has($rc) && isset($this->ct->classes[$rc]->propertyTypes[$root->property]) ? ($this->trefDeclType($rc, $root->property) ?? $root->type) : $root->type;
+            $pt = $this->ct->has($rc) && isset($this->ct->classes[$rc]->propertyTypes[$root->property]) ? ($this->trefDeclType($rc, $root->property) ?? $root->type) : $root->type;
             $scalar = [Type::KIND_INT, Type::KIND_FLOAT, Type::KIND_STRING, Type::KIND_BOOL];
             if (\in_array($pt->kind, $scalar, true) && \in_array($p->type->kind, $scalar, true) && $pt->kind !== $p->type->kind
                 && !isset(Program::$tref[($root->object->type->class ?? '') . '::' . $root->property])) {
