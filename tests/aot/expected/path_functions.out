@@ -85,9 +85,9 @@ flags=1 => '/a/b'
 flags=2 => 'c.txt'
 flags=4 => 'txt'
 flags=8 => 'c'
-flags=3 => '/a/b'
-flags=6 => 'c.txt'
-flags=0 => ''
+flags=3 => flags=3 ! pathinfo(): Argument #2 ($flags) must be only one of the PATHINFO_* constants
+flags=6 => flags=6 ! pathinfo(): Argument #2 ($flags) must be only one of the PATHINFO_* constants
+flags=0 => flags=0 ! pathinfo(): Argument #2 ($flags) must be one of the PATHINFO_* constants
 noext,EXT => ''
 PATHINFO_EXTENSION => 'txt'
 PATHINFO_FILENAME => 'c'

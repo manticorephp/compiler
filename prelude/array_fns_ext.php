@@ -829,6 +829,9 @@ function array_find_key(array $a, callable $predicate): int|string|null
  */
 function array_change_key_case(array $a, int $case = 0): array
 {
+    if ($case !== 0 && $case !== 1) {
+        throw new \ValueError('array_change_key_case(): Argument #2 ($case) must be either CASE_LOWER or CASE_UPPER');
+    }
     $out = [];
     // Iterate boxed keys — see array_find_key.
     $keys = array_keys($a);

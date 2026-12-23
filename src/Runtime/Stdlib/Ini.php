@@ -400,7 +400,7 @@ function ini_get_all(?string $extension = null, bool $details = true): array
         $live = \ini_get($k);
         $sv = ($live === false) ? $v : (string)$live;
         if ($details) {
-            $out[$k] = ["global_value" => $v, "local_value" => $sv, "access" => 7];
+            $out[$k] = ["global_value" => $v, "local_value" => $sv, "builtin_default_value" => $v, "access" => 7];
         } else {
             $out[$k] = $sv;
         }

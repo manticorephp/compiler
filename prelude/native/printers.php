@@ -57,7 +57,8 @@ function __nat_dump_object(mixed $v, int $indent): void
         // php dumps what `__debugInfo` answers instead of the properties
         $pad = str_repeat('  ', $indent);
         $dbg = __nat_debug_info($v);
-        echo 'object(', get_class($v), ')#', spl_object_id($v), ' (', count($dbg), ") {\n";
+        $en = __mir_enum_name($v);
+        echo $en !== '' ? 'enum(' . $en . ')' : 'object(' . get_class($v) . ')#' . spl_object_id($v), ' (', count($dbg), ") {\n";
         foreach ($dbg as $k => $e) {
             if (is_string($k) && $k !== '' && $k[0] === "\0" && ($z = strpos($k, "\0", 1)) !== false) {
                 // a mangled key (`\0C\0p` private, `\0*\0p` protected) prints as php's property view
@@ -94,8 +95,10 @@ function __nat_print_r_object(mixed $v, int $indent): string
     $en = __mir_enum_name($v);
     if ($en !== '') {
         $head = substr($en, 0, (int)strrpos($en, '::')) . ' Enum';
-        if (array_key_exists('value', $d)) {
-            $head = $head . (is_int($d['value']) ? ':int' : ':string');
+        // the head reads the case itself: `__debugInfo` may have replaced `$d`
+        $case = (array)$v;
+        if (array_key_exists('value', $case)) {
+            $head = $head . (is_int($case['value']) ? ':int' : ':string');
         }
     } else {
         $head = get_class($v) . ' Object';

@@ -6050,8 +6050,21 @@ final class LowerFromAst implements Pass
         return $e;
     }
 
+    /** php: a constant is a temporary, so writing an element of one is a compile error (`CONST->p` is not). */
+    private function checkConstWrite(\Parser\Ast\Expr $target): void
+    {
+        if ($target->kind !== 'ArrayAccess') { return; }
+        $base = $target;
+        while ($base instanceof \Parser\Ast\ArrayAccess) { $base = $base->array; }
+        if ($base->kind === 'Identifier'
+            || ($base instanceof \Parser\Ast\StaticAccess && !\str_starts_with($base->name, '$'))) {
+            $this->lowerFail('const.write', 'Cannot use temporary expression in write context', $target->span,
+                'Cannot use temporary expression in write context at line ' . (string)$target->span->line);
+        }
+    }
     private function lowerAssign(\Parser\Ast\Assign $expr): Node
     {
+        $this->checkConstWrite($expr->target);
         if ($expr->target->kind === 'VarVar') {
             $this->sawExtract = true;
             return new Block([new Call(ExtractScope::VV_WRITE, [
@@ -8803,6 +8816,7 @@ final class LowerFromAst implements Pass
     /** `$t op= v` → `$t = ($t op v)`. */
     private function lowerCompoundAssign(\Parser\Ast\CompoundAssign $expr): Node
     {
+        $this->checkConstWrite($expr->target);
         // `$GLOBALS += […]` is a WRITE of the whole array (a php 8.1 fatal), so
         // say so — lowering the target as a read below would blame the read.
         if ($this->isGlobalsVar($expr->target)) { $this->rejectGlobalsWrite($expr->target->span); }
@@ -8826,6 +8840,7 @@ final class LowerFromAst implements Pass
     /** `$x++` / `++$x` / `$x--` / `--$x` on a plain local. */
     private function lowerIncDec(\Parser\Ast\IncDec $expr): Node
     {
+        $this->checkConstWrite($expr->operand);
         $operand = $expr->operand;
         $op = $expr->op === '++' ? '+' : '-';
         if ($operand->kind !== 'Variable') {

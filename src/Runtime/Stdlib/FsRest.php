@@ -57,6 +57,9 @@ function lchgrp(string $filename, int $group): bool
  */
 function linkinfo(string $path): int
 {
+    if ($path === '') {
+        throw new \ValueError('linkinfo(): Argument #1 ($path) must not be empty');
+    }
     $s = \lstat($path);
     if ($s === false) {
         return -1;

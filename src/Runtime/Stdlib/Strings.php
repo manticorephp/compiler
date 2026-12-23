@@ -134,18 +134,18 @@ function __trim_impl(string $s, string $mask, int $mode): string
     $len = \strlen($s);
     $i = 0;
     $j = $len;
-    if ($mask === " \t\n\r\0\x0B") {
+    if ($mask === " \f\n\r\t\x0B\0") {
         if (($mode & 1) !== 0) {
             while ($i < $j) {
                 $c = \ord($s[$i]);
-                if ($c !== 32 && $c !== 10 && $c !== 13 && $c !== 9 && $c !== 11 && $c !== 0) { break; }
+                if ($c !== 32 && $c !== 10 && $c !== 13 && $c !== 9 && $c !== 11 && $c !== 12 && $c !== 0) { break; }
                 $i = $i + 1;
             }
         }
         if (($mode & 2) !== 0) {
             while ($j > $i) {
                 $c = \ord($s[$j - 1]);
-                if ($c !== 32 && $c !== 10 && $c !== 13 && $c !== 9 && $c !== 11 && $c !== 0) { break; }
+                if ($c !== 32 && $c !== 10 && $c !== 13 && $c !== 9 && $c !== 11 && $c !== 12 && $c !== 0) { break; }
                 $j = $j - 1;
             }
         }
@@ -171,17 +171,17 @@ function __trim_impl(string $s, string $mask, int $mode): string
     return \substr($s, $i, $j - $i);
 }
 
-function ltrim(string $string, string $characters = " \t\n\r\0\x0B"): string
+function ltrim(string $string, string $characters = " \f\n\r\t\x0B\0"): string
 {
     return __trim_impl($string, $characters, 1);
 }
 
-function rtrim(string $string, string $characters = " \t\n\r\0\x0B"): string
+function rtrim(string $string, string $characters = " \f\n\r\t\x0B\0"): string
 {
     return __trim_impl($string, $characters, 2);
 }
 
-function trim(string $string, string $characters = " \t\n\r\0\x0B"): string
+function trim(string $string, string $characters = " \f\n\r\t\x0B\0"): string
 {
     return __trim_impl($string, $characters, 3);
 }
@@ -637,6 +637,9 @@ function str_pad(string $string, int $length, string $pad_string = " ", int $pad
  */
 function number_format(float $num, int $decimals = 0, string $dec_point = ".", string $thousands_sep = ","): string
 {
+    if ($decimals < -2147483648 || $decimals > 2147483647) {
+        throw new \ValueError('number_format(): Argument #2 ($decimals) must be between -2147483648 and 2147483647');
+    }
     if (\is_nan($num)) { return "nan"; }
     if (\is_infinite($num)) { return "inf"; }
     $neg = $num < 0.0;
