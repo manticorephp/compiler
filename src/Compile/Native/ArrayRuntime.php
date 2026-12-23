@@ -2035,6 +2035,13 @@ final class ArrayRuntime
         $n = $b->ld($x, MemoryAbi::STRING_LEN_OFFSET);
         $b->cbr('ne', $n, $b->ld($y, MemoryAbi::STRING_LEN_OFFSET), false, $no, $c2);
         $b->at($c2);
+        // up to 16 bytes in place: a literal compare in a character walk must not pay a libc call
+        $short = $b->block();
+        $long = $b->block();
+        $b->cbr('gt', $n, 16, true, $long, $short);
+        $b->at($short);
+        self::strEqInline($b, $x, $y, $n, $yes, $no);
+        $b->at($long);
         $b->cbr('eq', $b->callInt32('memcmp', [$x, $y, $n]), 0, true, $yes, $no);
         $b->at($yes);
         $b->ret($b->k(1));
