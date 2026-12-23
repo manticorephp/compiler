@@ -38,33 +38,41 @@ function __mc_b64_enc(string $data): string
     return $out;
 }
 
-/** Native codegen builtin; this body is the bootstrap fallback (php strict rules). */
+/**
+ * One byte per input byte, 16 per row: the sextet + 48 (`0`..`o`) for an alphabet char, `p` for any other byte,
+ * `q` for whitespace, `r` for `=`.
+ */
+function __mc_b64_table(): string
+{
+    return 'pppppppppqqppqpp' . 'pppppppppppppppp' . 'qppppppppppnpppo' . 'defghijklmppprpp'
+        . 'p0123456789:;<=>' . '?@ABCDEFGHIppppp' . 'pJKLMNOPQRSTUVWX' . 'YZ[\\]^_`abcppppp'
+        . 'pppppppppppppppp' . 'pppppppppppppppp' . 'pppppppppppppppp' . 'pppppppppppppppp'
+        . 'pppppppppppppppp' . 'pppppppppppppppp' . 'pppppppppppppppp' . 'pppppppppppppppp';
+}
+
+/** Native codegen builtin on LLVM; the native backend runs this body (php strict rules). */
 function __mc_b64_ok(string $data): int
 {
+    $table = \__mc_b64_table();
+    $t = \Runtime\Unsafe\addr($table);
+    $p = \Runtime\Unsafe\addr($data);
     $n = \strlen($data);
     $cnt = 0;
     $pad = 0;
     for ($i = 0; $i < $n; $i = $i + 1) {
-        $c = \ord($data[$i]);
-        if ($c === 61) { $pad = $pad + 1; continue; }
-        if ($c === 32 || $c === 9 || $c === 10 || $c === 13) { continue; }
-        if (\__mc_b64val($c) < 0 || $pad > 0) { return 0; }
-        $cnt = $cnt + 1;
+        $v = \Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $i)) - 48;
+        if ($v < 64) {
+            if ($pad > 0) { return 0; }
+            $cnt = $cnt + 1;
+        } elseif ($v === 66) {
+            $pad = $pad + 1;
+        } elseif ($v !== 65) {
+            return 0;
+        }
     }
     if (($cnt & 3) === 1) { return 0; }
     if ($pad > 0 && ($pad > 2 || (($cnt + $pad) & 3) !== 0)) { return 0; }
     return 1;
-}
-
-/** The value 0..63 of a base64 char, or -1 if not in the alphabet. */
-function __mc_b64val(int $c): int
-{
-    if ($c >= 65 && $c <= 90) { return $c - 65; }        // A-Z
-    if ($c >= 97 && $c <= 122) { return $c - 97 + 26; }  // a-z
-    if ($c >= 48 && $c <= 57) { return $c - 48 + 52; }   // 0-9
-    if ($c === 43) { return 62; }                        // +
-    if ($c === 47) { return 63; }                        // /
-    return -1;
 }
 
 function base64_encode(string $data): string
@@ -84,21 +92,48 @@ function base64_decode(string $data, bool $strict = false): string|false
     return \__mc_b64_dec($data);
 }
 
-/** Native codegen builtin; this body is the bootstrap fallback (loose decode). */
+/** Native codegen builtin on LLVM; the native backend runs this body (loose decode: every other byte is skipped). */
 function __mc_b64_dec(string $data): string
 {
-    $out = '';
+    $table = \__mc_b64_table();
+    $t = \Runtime\Unsafe\addr($table);
+    $p = \Runtime\Unsafe\addr($data);
     $n = \strlen($data);
+    $cnt = 0;
+    for ($i = 0; $i < $n; $i = $i + 1) {
+        if (\Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $i)) < 112) { $cnt = $cnt + 1; }
+    }
+    $out = \Runtime\Unsafe\str_alloc(($cnt * 3) >> 2);
+    $o = \Runtime\Unsafe\addr($out);
     $acc = 0;
     $bits = 0;
-    for ($i = 0; $i < $n; $i = $i + 1) {
-        $v = \__mc_b64val(\ord($data[$i]));
-        if ($v < 0) { continue; }
+    $w = 0;
+    $i = 0;
+    while ($i < $n) {
+        // on a quantum boundary, four alphabet chars at once
+        while ($bits === 0 && $i + 3 < $n) {
+            $a = \Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $i)) - 48;
+            $b = \Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $i + 1)) - 48;
+            $c = \Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $i + 2)) - 48;
+            $d = \Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $i + 3)) - 48;
+            if (($a | $b | $c | $d) > 63) { break; }
+            $v = ($a << 18) | ($b << 12) | ($c << 6) | $d;
+            \Runtime\Unsafe\store_u8($o, $w, $v >> 16);
+            \Runtime\Unsafe\store_u8($o, $w + 1, ($v >> 8) & 255);
+            \Runtime\Unsafe\store_u8($o, $w + 2, $v & 255);
+            $w = $w + 3;
+            $i = $i + 4;
+        }
+        if ($i === $n) { break; }
+        $v = \Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $i)) - 48;
+        $i = $i + 1;
+        if ($v > 63) { continue; }
         $acc = (($acc << 6) | $v) & 0xFFFF;
         $bits = $bits + 6;
         if ($bits >= 8) {
             $bits = $bits - 8;
-            $out = $out . \chr(($acc >> $bits) & 255);
+            \Runtime\Unsafe\store_u8($o, $w, ($acc >> $bits) & 255);
+            $w = $w + 1;
         }
     }
     return $out;

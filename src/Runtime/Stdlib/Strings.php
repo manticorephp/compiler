@@ -106,11 +106,14 @@ function __mc_span(string $s, string $mask, int $from, int $to, bool $in): int
     return $to;
 }
 /**
- * Internal: 256-byte membership table for a trim mask, php_charmask semantics
- * (`a..z` is a range when its end byte >= its start byte).
+ * Internal: 256-byte membership table for a trim mask (also `ucwords` separators), php_charmask semantics
+ * (`a..z` is a range when its end byte >= its start byte). The table of the last mask is kept; callers only read it.
  */
 function __trim_table(string $mask): string
 {
+    static $last = '';
+    static $tab = '';
+    if ($tab !== '' && $mask === $last) { return $tab; }
     $t = \Runtime\Unsafe\str_alloc(256);
     $tp = \Runtime\Unsafe\addr($t);
     for ($k = 0; $k < 256; $k = $k + 8) { \Runtime\Unsafe\store_i64($tp, $k, 0); }
@@ -125,6 +128,8 @@ function __trim_table(string $mask): string
             \Runtime\Unsafe\store_u8($tp, $c, 1);
         }
     }
+    $last = $mask;
+    $tab = $t;
     return $t;
 }
 
@@ -132,19 +137,20 @@ function __trim_table(string $mask): string
 function __trim_impl(string $s, string $mask, int $mode): string
 {
     $len = \strlen($s);
+    $p = \Runtime\Unsafe\addr($s);
     $i = 0;
     $j = $len;
     if ($mask === " \f\n\r\t\x0B\0") {
         if (($mode & 1) !== 0) {
             while ($i < $j) {
-                $c = \ord($s[$i]);
+                $c = \Runtime\Unsafe\load_u8($p, $i);
                 if ($c !== 32 && $c !== 10 && $c !== 13 && $c !== 9 && $c !== 11 && $c !== 12 && $c !== 0) { break; }
                 $i = $i + 1;
             }
         }
         if (($mode & 2) !== 0) {
             while ($j > $i) {
-                $c = \ord($s[$j - 1]);
+                $c = \Runtime\Unsafe\load_u8($p, $j - 1);
                 if ($c !== 32 && $c !== 10 && $c !== 13 && $c !== 9 && $c !== 11 && $c !== 12 && $c !== 0) { break; }
                 $j = $j - 1;
             }
@@ -153,18 +159,19 @@ function __trim_impl(string $s, string $mask, int $mode): string
         // one byte (`ltrim($name, '\\')`, `rtrim($path, '/')`): no table
         $c0 = \ord($mask);
         if (($mode & 1) !== 0) {
-            while ($i < $j && \ord($s[$i]) === $c0) { $i = $i + 1; }
+            while ($i < $j && \Runtime\Unsafe\load_u8($p, $i) === $c0) { $i = $i + 1; }
         }
         if (($mode & 2) !== 0) {
-            while ($j > $i && \ord($s[$j - 1]) === $c0) { $j = $j - 1; }
+            while ($j > $i && \Runtime\Unsafe\load_u8($p, $j - 1) === $c0) { $j = $j - 1; }
         }
     } else {
-        $t = __trim_table($mask);
+        $table = \__trim_table($mask);
+        $t = \Runtime\Unsafe\addr($table);
         if (($mode & 1) !== 0) {
-            while ($i < $j && \ord($t[\ord($s[$i])]) === 1) { $i = $i + 1; }
+            while ($i < $j && \Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $i)) === 1) { $i = $i + 1; }
         }
         if (($mode & 2) !== 0) {
-            while ($j > $i && \ord($t[\ord($s[$j - 1])]) === 1) { $j = $j - 1; }
+            while ($j > $i && \Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $j - 1)) === 1) { $j = $j - 1; }
         }
     }
     if ($i === 0 && $j === $len) { return $s; }
@@ -421,24 +428,36 @@ function lcfirst(string $string): string
     return \strtolower(\substr($string, 0, 1)) . \substr($string, 1);
 }
 
-/** Uppercase the first letter of each word (PHP `ucwords`, default delimiters
- *  whitespace " \t\r\n\f\v"). */
+/** Uppercase the first letter of each word (PHP `ucwords`; `$separators` takes `a..z` ranges). A byte is a word
+ *  start when the byte before it, as already uppercased, is a separator. */
 function ucwords(string $string, string $separators = " \t\r\n\x0C\x0B"): string
 {
     $n = \strlen($string);
-    $o = $string;
-    $cap = true;
-    $t = \str_repeat("\0", 256);
-    $m = \strlen($separators);
-    for ($k = 0; $k < $m; $k = $k + 1) { $t[\ord($separators[$k])] = "\1"; }
-    for ($i = 0; $i < $n; $i = $i + 1) {
-        $c = \ord($string[$i]);
-        if ($cap && $c >= 97 && $c <= 122) { $o[$i] = \chr($c - 32); }
-        $cap = \ord($t[$c]) === 1;
+    $table = \__trim_table($separators);
+    $t = \Runtime\Unsafe\addr($table);
+    $p = \Runtime\Unsafe\addr($string);
+    $cap = 1;
+    $i = 0;
+    while ($i < $n) {
+        $c = \Runtime\Unsafe\load_u8($p, $i);
+        if ($cap === 1 && $c >= 97 && $c <= 122) { break; }
+        $cap = \Runtime\Unsafe\load_u8($t, $c);
+        $i = $i + 1;
     }
-    return $o;
+    if ($i === $n) { return $string; }
+    $out = \Runtime\Unsafe\str_alloc($n);
+    $o = \Runtime\Unsafe\addr($out);
+    \Runtime\Unsafe\copy($o, $p, $n);
+    for (; $i < $n; $i = $i + 1) {
+        $c = \Runtime\Unsafe\load_u8($p, $i);
+        if ($cap === 1 && $c >= 97 && $c <= 122) {
+            $c = $c - 32;
+            \Runtime\Unsafe\store_u8($o, $i, $c);
+        }
+        $cap = \Runtime\Unsafe\load_u8($t, $c);
+    }
+    return $out;
 }
-
 /** Count non-overlapping occurrences of `$needle` in `$haystack` (PHP
  *  `substr_count`). The 2-argument call is a codegen builtin (memchr/memmem,
  *  see EmitLlvmBuiltins::biSubstrCount); this body serves the offset/length
