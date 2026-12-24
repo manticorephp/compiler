@@ -7253,6 +7253,8 @@ entry:
   br i1 %mt, label %empty, label %go
 empty:
   %em = call i64 @manticore___mc_json_err(i64 4)
+  %sw0 = ptrtoint ptr %s to i64
+  call i64 @manticore___mc_json_locate(i64 %sw0, i64 %depth, i64 %flags, i64 %assoc)
   %enul = call i64 @__manticore_box_null()
   ret i64 %enul
 go:
@@ -7270,6 +7272,8 @@ chk:
   br i1 %bad, label %reject, label %ok
 reject:
   call void @__mir_cell_drop(i64 %r)
+  %sw = ptrtoint ptr %s to i64
+  call i64 @manticore___mc_json_locate(i64 %sw, i64 %depth, i64 %flags, i64 %assoc)
   %rnul = call i64 @__manticore_box_null()
   ret i64 %rnul
 ok:

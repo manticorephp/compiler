@@ -977,9 +977,9 @@ function preg_split(string $pattern, string $subject, int $limit = -1, int $flag
  * callers. `__mir_untag_str` normalises whatever arrived to an OWNED raw
  * string, which keeps the RESULT honestly `string[]` for its consumers.
  *
- * @return array<int|string, string>
+ * @return array<int|string, string>|false
  */
-function preg_grep(string $pattern, array $array, int $flags = 0): array
+function preg_grep(string $pattern, array $array, int $flags = 0): array|false
 {
     $invert = ($flags & 1) !== 0;           // PREG_GREP_INVERT
     $out = [];
@@ -987,8 +987,8 @@ function preg_grep(string $pattern, array $array, int $flags = 0): array
     foreach ($array as $key => $value) {
         $s = \__mir_untag_str($value);
         $r = \preg_match($pattern, $s, $tmp);
-        // php stops at the first error and answers what it kept so far.
-        if ($r === false) { break; }
+        // php 8.6: any execution error answers false, not the partial result.
+        if ($r === false) { return false; }
         $hit = $r === 1;
         if ($hit !== $invert) { $out[$key] = $s; }
     }

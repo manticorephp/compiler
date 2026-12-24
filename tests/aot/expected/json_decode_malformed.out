@@ -1,22 +1,22 @@
-'{' => NULL err=4 Syntax error
-'[' => NULL err=4 Syntax error
-'[1,2' => NULL err=4 Syntax error
-'[1,2]x' => NULL err=4 Syntax error
+'{' => NULL err=4 Syntax error near location 1:2
+'[' => NULL err=4 Syntax error near location 1:2
+'[1,2' => NULL err=4 Syntax error near location 1:5
+'[1,2]x' => NULL err=4 Syntax error near location 1:6
 '' => NULL err=4 Syntax error
-'  ' => NULL err=4 Syntax error
-'{"a" 1}' => NULL err=4 Syntax error
-'{"a"' => NULL err=4 Syntax error
-'["x"' => NULL err=4 Syntax error
-'{"a":1' => NULL err=4 Syntax error
-'[1,]' => NULL err=4 Syntax error
-'{"a":1,}' => NULL err=4 Syntax error
-'[,]' => NULL err=4 Syntax error
-'[1,,2]' => NULL err=4 Syntax error
-'"ab"' => NULL err=3 Control character error, possibly incorrectly encoded
-'"abc' => NULL err=4 Syntax error
-'[01]' => NULL err=4 Syntax error
-'-01' => NULL err=4 Syntax error
-deep600 => NULL err=1 Maximum stack depth exceeded
+'  ' => NULL err=4 Syntax error near location 1:3
+'{"a" 1}' => NULL err=4 Syntax error near location 1:6
+'{"a"' => NULL err=4 Syntax error near location 1:5
+'["x"' => NULL err=4 Syntax error near location 1:5
+'{"a":1' => NULL err=4 Syntax error near location 1:7
+'[1,]' => NULL err=4 Syntax error near location 1:4
+'{"a":1,}' => NULL err=4 Syntax error near location 1:8
+'[,]' => NULL err=4 Syntax error near location 1:2
+'[1,,2]' => NULL err=4 Syntax error near location 1:4
+'"ab"' => NULL err=3 Control character error, possibly incorrectly encoded near location 1:1
+'"abc' => NULL err=4 Syntax error near location 1:1
+'[01]' => NULL err=4 Syntax error near location 1:3
+'-01' => NULL err=4 Syntax error near location 1:3
+deep600 => NULL err=1 Maximum stack depth exceeded near location 1:512
 '{"a":1}' => {"a":1} err=0
 '[1,2]' => [1,2] err=0
 '"s"' => "s" err=0

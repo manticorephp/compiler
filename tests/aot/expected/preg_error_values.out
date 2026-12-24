@@ -22,9 +22,7 @@ array (
 ) 4 Malformed UTF-8 characters, possibly incorrectly encoded
 NULL 4 Malformed UTF-8 characters, possibly incorrectly encoded
 false 4 Malformed UTF-8 characters, possibly incorrectly encoded
-array (
-  0 => 'a',
-) 4 Malformed UTF-8 characters, possibly incorrectly encoded
+false 4 Malformed UTF-8 characters, possibly incorrectly encoded
 1 0 No error
 false 1 Internal error
 NULL 1 Internal error
