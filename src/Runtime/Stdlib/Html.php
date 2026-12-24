@@ -554,7 +554,7 @@ function __mc_hs_entity(string $ch, int $flags): string
 
 /**
  * The entity at `$s[$i]` (a `&`) that htmlspecialchars_decode replaces:
- * `byte << 24 | length`, or 0.
+ * `length << 8 | byte`, or 0. The length is unbounded (`&#000...38;`), the byte is not.
  */
 function __mc_hsd_entity(string $s, int $i, int $flags): int
 {
@@ -599,7 +599,7 @@ function __mc_hsd_entity(string $s, int $i, int $flags): int
     }
     if (($byte === 38 || $byte === 60 || $byte === 62) || ($byte === 34 && ($flags & 2) !== 0)
         || ($byte === 39 && ($flags & 1) !== 0)) {
-        return ($byte << 24) | ($k - $i);
+        return (($k - $i) << 8) | $byte;
     }
     return 0;
 }
@@ -620,8 +620,8 @@ function htmlspecialchars_decode(string $string, int $flags = 3): string
         if ($e === 0) {
             $i = $i + 1;
         } else {
-            $drop = $drop + ($e & 0xFFFFFF) - 1;
-            $i = $i + ($e & 0xFFFFFF);
+            $drop = $drop + ($e >> 8) - 1;
+            $i = $i + ($e >> 8);
         }
     }
     if ($drop === 0) { return $string; }
@@ -639,9 +639,9 @@ function htmlspecialchars_decode(string $string, int $flags = 3): string
         }
         \Runtime\Unsafe\copy(\Runtime\Unsafe\offset($o, $w), \Runtime\Unsafe\offset($p, $from), $i - $from);
         $w = $w + $i - $from;
-        \Runtime\Unsafe\store_u8($o, $w, $e >> 24);
+        \Runtime\Unsafe\store_u8($o, $w, $e & 0xFF);
         $w = $w + 1;
-        $i = $i + ($e & 0xFFFFFF);
+        $i = $i + ($e >> 8);
         $from = $i;
     }
     \Runtime\Unsafe\copy(\Runtime\Unsafe\offset($o, $w), \Runtime\Unsafe\offset($p, $from), $n - $from);
