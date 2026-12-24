@@ -596,14 +596,18 @@ final class JsonRuntime
      */
     private function escape(LirBuilder $b, int $s, int $str, int $n, int $flags, LirBlock $slow): void
     {
-        foreach ([self::ETAB => 0, self::ETAB_SL => 64] as $sym => $fl) {
+        foreach ([self::ETAB => 0, self::ETAB_SL => 64, self::ETAB . 'u' => 256, self::ETAB_SL . 'u' => 320] as $sym => $fl) {
             if (!isset($this->rt->data[$sym])) {
                 $t = '';
                 for ($o = 0; $o < 256; $o++) {
                     $k = $o >= 0x80 ? 0 : ($o < 0x20 ? 6 : 1);
                     $k = [0x0a => 0x6e, 0x09 => 0x74, 0x0d => 0x72, 0x08 => 0x62, 0x0c => 0x66, 0x22 => 0x22, 0x5c => 0x5c][$o] ?? $k;
-                    if ($o === 0x2f && $fl === 0) {
+                    if ($o === 0x2f && ($fl & 64) === 0) {
                         $k = 0x2f;
+                    }
+                    if ($o >= 0x80 && $o !== 0xE2 && $fl >= 256) {
+                        // JSON_UNESCAPED_UNICODE over valid UTF-8: the bytes go out as they are (U+2028 / U+2029 start with E2)
+                        $k = 1;
                     }
                     $t .= \chr($k);
                 }
@@ -621,6 +625,23 @@ final class JsonRuntime
         $b->at($go);
         $hex = $b->adr(self::HEX);
         $raw = self::andk($b, $flags, 256);
+        $known = $b->block();
+        $knownSl = $b->block();
+        $knownNo = $b->block();
+        $size = $b->block();
+        $b->cbr('eq', $raw, 0, true, $size, $known);
+        $b->at($known);
+        $valid = $b->block();
+        $b->cbr('lt', StrHdr::word($b, $str), 0, true, $valid, $size);
+        $b->at($valid);
+        $b->cbr('ne', self::andk($b, $flags, 64), 0, true, $knownSl, $knownNo);
+        $b->at($knownSl);
+        $b->mov($tab, $b->adr(self::ETAB_SL . 'u'));
+        $b->br($size);
+        $b->at($knownNo);
+        $b->mov($tab, $b->adr(self::ETAB . 'u'));
+        $b->br($size);
+        $b->at($size);
         $lt = self::andk($b, $flags, 2048);
         $w6 = $b->f->newVreg();
         $b->emit(new LirOp('mul', $w6, [$n, $b->k(6)]));

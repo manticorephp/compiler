@@ -36,6 +36,12 @@ final class StrHdr
         $b->st($b->op('orr', $h, $b->ld($s, MemoryAbi::STRING_HASH_OFFSET)), $s, MemoryAbi::STRING_HASH_OFFSET);
     }
 
+    /** The whole word of `$s`: negative when the content is known to be valid UTF-8 ({@see MemoryAbi::STRING_UTF8_VALID}). */
+    public static function word(LirBuilder $b, int $s): int
+    {
+        return $b->ld($s, MemoryAbi::STRING_HASH_OFFSET);
+    }
+
     /** `$dst` := the word of `$s`, for `Lower*` ({@see MemoryAbi::STRING_UTF8_SHIFT} brings its content bits down). */
     public static function wordOp(int $dst, int $s): LirOp
     {
