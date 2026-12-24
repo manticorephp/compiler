@@ -1507,6 +1507,7 @@ trait LowerBuiltins
             $this->emit(new LirOp('cbr', -1, [$h], MemoryAbi::ARRAY_ELEM_HINT_CELL, true, '', 'ne', $slow->id, $done->id));
             $saved = $this->enterCold($slow);
             $this->emit(new LirOp('call', $d, [$w, $fl], 0, false, StdRuntime::ELEM_CELL));
+            $this->holdMintedElem($d, $fl);
             $this->br($done);
             $this->cur = $saved;
             $this->start($done);

@@ -529,6 +529,36 @@ trait LowerCells
         return $c;
     }
 
+    /** {@see StdRuntime::ELEM_CELL} of element word `$w` under buffer flags `$fl`: a borrow, whatever the buffer holds. */
+    private function elemCellRead(int $w, int $fl): int
+    {
+        $c = $this->call(StdRuntime::ELEM_CELL, [$w, $fl], 'c');
+        $this->holdMintedElem($c, $fl);
+        return $c;
+    }
+
+    /** An int past 48 bits out of a raw int buffer is a fresh counted box, not a borrow: held by the site, or it leaks. */
+    private function holdMintedElem(int $c, int $fl, int $cellBase = -1): void
+    {
+        $big = $this->f->newBlock();
+        $done = $this->f->newBlock();
+        $tag = $this->alu('and', $c, $this->kInt(~MemoryAbi::CELL_PAYLOAD_MASK));
+        $this->emit(new LirOp('cbr', -1, [$tag, $this->kInt(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_BIGINT))], 0, false, '', 'eq', $big->id, $done->id));
+        $saved = $this->enterCold($big);
+        $hold = $this->f->newBlock();
+        if ($cellBase >= 0) {
+            // only an array base answers a BIGINT: its flags, read where one turned up
+            $fl = $this->ldw($this->aluK('andi', $cellBase, MemoryAbi::CELL_PAYLOAD_MASK), MemoryAbi::ARRAY_FLAGS_OFFSET);
+        }
+        // a cell buffer's own box stays the buffer's
+        $this->emit(new LirOp('cbr', -1, [$this->aluK('andi', $fl, MemoryAbi::ARRAY_ELEM_HINT_MASK)], MemoryAbi::ARRAY_ELEM_HINT_CELL, true, '', 'eq', $done->id, $hold->id));
+        $this->start($hold);
+        $this->holdCellResult($c);
+        $this->br($done);
+        $this->cur = $saved;
+        $this->start($done);
+    }
+
     /**
      * THE cell-element / cell-slot read (references.md R3 / R4): the word is a BORROW of the slot. In a program with
      * REF cells ({@see Program::$refCells}) a REF word reads its box's value (a plain cell): consumers never see a REF.
@@ -2349,7 +2379,7 @@ trait LowerCells
             // a cell read: made by the buffer's hint — an erased array's element, and a typed one read as a cell (an
             // `assoc[string, assoc[…]]` holds raw array words; a `cell` element type does not prove a CELL buffer either,
             // {@see erasedRead})
-            $c = $this->call(StdRuntime::ELEM_CELL, [$w, $this->ldw($a, MemoryAbi::ARRAY_FLAGS_OFFSET)], 'c');
+            $c = $this->elemCellRead($w, $this->ldw($a, MemoryAbi::ARRAY_FLAGS_OFFSET));
             $ok = $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$c, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $no->id, $ok->id));
             $this->start($ok);
@@ -2360,7 +2390,7 @@ trait LowerCells
             && ($t->kind === Type::KIND_ARRAY || $t->kind === Type::KIND_STRING || $t->kind === Type::KIND_OBJ || $t->kind === Type::KIND_INT)) {
             // a field the front end typed (a shape) over a cell buffer: the element is a cell, checked against the claim
             // ({@see shapeGuard}); its payload is the raw word a typed level goes on with
-            $c = $this->call(StdRuntime::ELEM_CELL, [$w, $this->ldw($a, MemoryAbi::ARRAY_FLAGS_OFFSET)], 'c');
+            $c = $this->elemCellRead($w, $this->ldw($a, MemoryAbi::ARRAY_FLAGS_OFFSET));
             $ok = $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$c, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $no->id, $ok->id));
             $this->start($ok);
@@ -2411,6 +2441,7 @@ trait LowerCells
         }
         $this->raiseUsed['TypeError'] = true;
         $r = $this->call(CellRuntime::ELEM, [$c, $key, $this->kInt($flags | ($kk === 'i' ? 0 : ($kk === 's' ? 1 : 2)))], 'c');
+        $this->holdMintedElem($r, -1, $c);
         $this->truncTmp($mark);
         $this->freshKey($n->index, $kk, $key);
         return $r;
@@ -2429,6 +2460,7 @@ trait LowerCells
         }
         $this->raiseUsed['TypeError'] = true;
         $r = $this->call(CellRuntime::ELEM, [$c, $key, $this->kInt(($kk === 'i' ? 0 : ($kk === 's' ? 1 : 2)) | ($n->destructure ? 32 : 0))], 'c');
+        $this->holdMintedElem($r, -1, $c);
         $miss = $this->f->newBlock();
         $ok = $this->f->newBlock();
         $this->emit(new LirOp('cbr', -1, [$r, $this->kInt(CellRuntime::MISSING)], 0, false, '', 'eq', $miss->id, $ok->id));
