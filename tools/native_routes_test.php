@@ -59,6 +59,8 @@ foreach (['$f(3)' => false, '$e->$m()' => false, "\$f = 'strlen'" => false, '$p 
           "\$n === 'getTrace'" => false, "'getTrace' !== \$n" => false, "match (\$n) { 'getTrace' => 1 }" => false, "['getTrace' => 1]" => false,
           "\$a['getTrace']" => false, "in_array(\$n, ['strlen', 'debug_backtrace'], true)" => false, "'debug_backtrace' . 's'" => false, 'X::other()' => false,
           'parent::getTrace()' => true, 'self::getTraceAsString()' => true, 'E::getTrace()' => true, "run('x', 'debug_backtrace')" => true,
+          "run('debug_' . 'backtrace')" => true, '"get" . "Trace"' => true, "run(P . 'backtrace')" => true, "run(\\P . 'backtrace')" => true, "run(K::GET . 'Trace')" => true,
+          "run(self::GET . 'Trace')" => true, "run(D . 'Trace')" => true, "['bt' => P . 'backtrace']" => true, "\$n === 'get' . 'Trace'" => false,
           '$e->getTrace()' => true, '$e?->getTraceAsString()' => true, 'debug_backtrace()' => true, '\\debug_print_backtrace()' => true,
           "run('debug_backtrace')" => true, "['bt' => '\\debug_backtrace']" => true, "[\$e, 'gettrace']" => true, '$e->{"getTraceAsString"}()' => true] as $e => $want) {
     if ((new Compile\Mir\PreludeDemand(['<?php const P = \'debug_\'; define("D", "get"); class K { public const string GET = \'get\'; } $r = ' . $e . ';']))->queriesTrace() !== $want) {
@@ -67,7 +69,7 @@ foreach (['$f(3)' => false, '$e->$m()' => false, "\$f = 'strlen'" => false, '$p 
     }
 }
 // the frames' objects: an imported alias, a folded string; not the compiler's own tables of names
-foreach (['use function debug_backtrace as bt; bt();' => true, 'debug_print_backtrace();' => false,
+foreach (['use function debug_backtrace as bt; bt();' => true, 'run("debug_" . "backtrace");' => true, 'debug_print_backtrace();' => false,
           (string)substr((string)file_get_contents(__DIR__ . '/../src/Compile/Mir/PreludeDemand.php'), 5) => false,
           (string)substr((string)file_get_contents(__DIR__ . '/../src/Compile/Mir/Passes/LowerFns.php'), 5) => false,
           (string)substr((string)file_get_contents(__DIR__ . '/../src/Compile/Mir/UndefinedFunctionScan.php'), 5) => false] as $e => $want) {

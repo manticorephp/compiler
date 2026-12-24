@@ -71,6 +71,7 @@ final class PreludeDemand
     /** @param string[] $sources */
     public function __construct(array $sources)
     {
+        $this->consts = LiteralNames::consts($sources);
         foreach ($sources as $src) {
             $this->scan($src);
         }
@@ -110,6 +111,9 @@ final class PreludeDemand
 
     /** @var array<string, bool> the {@see TRACE} names used other than by a plain call: spelled by a string ({@see LiteralNames}) that may be called, or `X::name(` */
     private array $traceNames = [];
+
+    /** @var array<string, string[]> {@see LiteralNames::consts} */
+    private array $consts = [];
 
     /** The program calls `debug_backtrace`, or spells it in a string it may call. */
     public function queriesBacktrace(): bool
@@ -472,9 +476,14 @@ final class PreludeDemand
         while ($i < $n) {
             $t = $toks[$i];
             $kind = $t->kind;
-            if ($kind === TokenKind::StringLiteral) {
-                $v = \strtolower(\ltrim(\substr($t->lexeme, 1, -1), '\\'));
-                if (isset(self::TRACE[$v]) && !LiteralNames::isData($toks, $i, $i, $n)) { $this->traceNames[$v] = true; }
+            if (LiteralNames::starts($toks, $i, $n)) {
+                $last = $i;
+                foreach (LiteralNames::at($toks, $i, $n, $this->consts, $last) as $v) {
+                    $v = \strtolower(\ltrim($v, '\\'));
+                    if (isset(self::TRACE[$v]) && !LiteralNames::isData($toks, $i, $last, $n)) { $this->traceNames[$v] = true; }
+                    // (one literal alone: below)
+                    if ($last > $i && self::callablePosition($toks, $i) && \preg_match('/^[a-z_]\w*$/', $v) === 1) { $this->calls[$v] = true; }
+                }
             }
             if ($kind === TokenKind::Variable) {
                 $this->vars[$t->lexeme] = true;

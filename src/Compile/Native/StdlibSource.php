@@ -311,20 +311,20 @@ final class StdlibSource
      * returned value, a ternary arm. Not an array element, an array key or an operand.
      * @param \Lexer\Token[] $toks
      */
-    private static function argPosition(array $toks, int $i, int $n): bool
+    private static function argPosition(array $toks, int $i, int $last, int $n): bool
     {
         $pk = $i > 0 ? $toks[$i - 1]->kind : '';
-        $nk = $i + 1 < $n ? $toks[$i + 1]->kind : '';
+        $nk = $last + 1 < $n ? $toks[$last + 1]->kind : '';
         $before = $pk === TokenKind::OpenParen || $pk === TokenKind::Comma || $pk === TokenKind::Equals || $pk === TokenKind::Question
             || $pk === TokenKind::Colon || ($pk === TokenKind::Keyword && \strtolower($toks[$i - 1]->lexeme) === 'return');
         return $before && ($nk === TokenKind::Comma || $nk === TokenKind::CloseParen || $nk === TokenKind::Semicolon || $nk === TokenKind::Colon);
     }
 
     /** A string literal as an array element (`['strrev', $f]`, `'k' => 'f'`): a list of callables, if one is called. @param \Lexer\Token[] $toks */
-    private static function elemPosition(array $toks, int $i, int $n): bool
+    private static function elemPosition(array $toks, int $i, int $last, int $n): bool
     {
         $pk = $i > 0 ? $toks[$i - 1]->kind : '';
-        $nk = $i + 1 < $n ? $toks[$i + 1]->kind : '';
+        $nk = $last + 1 < $n ? $toks[$last + 1]->kind : '';
         return ($pk === TokenKind::OpenBracket || $pk === TokenKind::DoubleArrow || $pk === TokenKind::Comma || $pk === TokenKind::OpenParen)
             && ($nk === TokenKind::Comma || $nk === TokenKind::CloseBracket || $nk === TokenKind::CloseParen);
     }
@@ -336,10 +336,11 @@ final class StdlibSource
     }
 
     /**
-     * Demand keys of a source ({@see key}): the roots.
+     * Demand keys of a source ({@see key}): the roots. `$consts`: {@see \Compile\Mir\LiteralNames::consts} of the program.
+     * @param array<string, string[]> $consts
      * @return array<string, bool>
      */
-    public static function mentions(string $src): array
+    public static function mentions(string $src, array $consts = []): array
     {
         /** @var array<string, bool> $out */
         $out = [];
@@ -369,7 +370,18 @@ final class StdlibSource
                 }
             }
             $inArr = $arr !== [] && $arr[\count($arr) - 1];
-            if ($toks[$i]->kind === TokenKind::StringLiteral && ($inArr ? self::elemPosition($toks, $i, $n) : self::argPosition($toks, $i, $n))) {
+            if (\Compile\Mir\LiteralNames::starts($toks, $i, $n)) {
+                // `'debug_' . 'backtrace'`, `P . 'backtrace'`: the name it folds to
+                $last = $i;
+                foreach (\Compile\Mir\LiteralNames::at($toks, $i, $n, $consts, $last) as $v) {
+                    $v = \strtolower(\ltrim($v, '\\'));
+                    if ($last > $i && \preg_match('/^[a-z_][a-z0-9_]*$/', $v) === 1
+                        && ($inArr ? self::elemPosition($toks, $i, $last, $n) : self::argPosition($toks, $i, $last, $n))) {
+                        $lits[$v] = ($lits[$v] ?? false) || !$inArr;
+                    }
+                }
+            }
+            if ($toks[$i]->kind === TokenKind::StringLiteral && ($inArr ? self::elemPosition($toks, $i, $i, $n) : self::argPosition($toks, $i, $i, $n))) {
                 $lit = \strtolower(\ltrim(\substr($toks[$i]->lexeme, 1, -1), '\\'));
                 if (\preg_match('/^[a-z_][a-z0-9_]*$/', $lit) === 1) {
                     $lits[$lit] = ($lits[$lit] ?? false) || !$inArr;
@@ -699,8 +711,9 @@ final class StdlibSource
         $roots = [];
         /** @var array<string, bool> $own */
         $own = [];
+        $consts = \Compile\Mir\LiteralNames::consts($sources);
         foreach ($sources as $s) {
-            foreach (self::mentions($s) as $id => $_) {
+            foreach (self::mentions($s, $consts) as $id => $_) {
                 $roots[$id] = true;
             }
             foreach (\Compile\Mir\PreludeDemand::definedFunctions($s) as $fn) {

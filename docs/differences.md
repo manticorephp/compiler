@@ -217,9 +217,10 @@ Consequences:
 
 Recording the call stack costs a store at every call, so a program gets it only when its sources query a trace: a call of
 `getTrace()`, `getTraceAsString()`, `debug_backtrace()` or `debug_print_backtrace()` (also `parent::getTrace()` and an
-`use function … as` alias), or a string that spells one of them where it may be called. Without such a query the trace is empty:
+`use function … as` alias), or a string that spells one of them where it may be called. Strings put together from literals
+and literal constants count: `'debug_' . 'backtrace'`, `P . 'backtrace'`, `K::GET . 'Trace'`. Without such a query the trace is empty:
 
-- a name built at run time (`$m = 'get' . 'Trace'; $e->$m()`) returns no frames; a function name built
+- a name built from variables or run-time data (`$m = $prefix . 'Trace'; $e->$m()`) returns no frames; a function name built
   that way is `Call to undefined function debug_backtrace()`;
 - a name that appears only in a comparison, as an array key or in a list of names (`['strlen', 'debug_backtrace']`) is data and does not count;
 - `(string)$e`, `print_r($e)` and `var_dump($e)` show no frames where php shows them (gap, [#1077](https://github.com/manticorephp/compiler/issues/1077)).
