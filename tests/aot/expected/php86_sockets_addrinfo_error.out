@@ -1,0 +1,21 @@
+bool(true)
+string(9) "untouched"
+bool(false)
+bool(true)
+EAI_BADFLAGS 1
+EAI_NONAME 1
+EAI_AGAIN 1
+EAI_FAIL 1
+EAI_NODATA 1
+EAI_FAMILY 1
+EAI_SOCKTYPE 1
+EAI_SERVICE 1
+EAI_ADDRFAMILY 1
+EAI_SYSTEM 1
+EAI_OVERFLOW 1
+AF_UNSPEC 1
+bool(true)
+int(0)
+bool(true)
+bool(true)
+bool(true)

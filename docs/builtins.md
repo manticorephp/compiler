@@ -21,7 +21,7 @@ at run time with `Call to undefined function`.
 
 ## Summary
 
-Functions **1239 / 2192** · classes **244 / 370** · codegen builtins 294 · lowered 50 · stdlib globals 1338 · prelude globals 1448
+Functions **1240 / 2192** · classes **244 / 370** · codegen builtins 294 · lowered 50 · stdlib globals 1339 · prelude globals 1458
 
 | Extension | Functions | Classes | Coverage |
 |---|---|---|---|
@@ -49,7 +49,7 @@ Functions **1239 / 2192** · classes **244 / 370** · codegen builtins 294 · lo
 | [ldap](#ldap) | 0 / 55 | 0 / 3 | 0% |
 | [libxml](#libxml) | 6 / 8 | 1 / 1 | 78% |
 | [mbstring](#mbstring) | 40 / 65 | 0 / 0 | 62% |
-| [mysqli](#mysqli) | 106 / 107 | 6 / 6 | 99% |
+| [mysqli](#mysqli) | 107 / 107 | 6 / 6 | 100% |
 | [odbc](#odbc) | 0 / 48 | 0 / 2 | 0% |
 | [openssl](#openssl) | 63 / 64 | 3 / 6 | 94% |
 | [pcntl](#pcntl) | 14 / 25 | 0 / 1 | 54% |
@@ -189,7 +189,7 @@ Functions (51): `array_fill__int`<sup>s</sup> `cstr_to_str`<sup>b</sup> `fn_to_p
 
 Types (3): `FdPollHandle` `FiberExit` `Resource`
 
-Internal helpers (`__*`, `manticore_*`, `mc_*`): 1818 — not user API.
+Internal helpers (`__*`, `manticore_*`, `mc_*`): 1828 — not user API.
 
 ## Per extension
 
@@ -533,19 +533,13 @@ Functions 40 / 65 · classes 0 / 0
 
 ### mysqli
 
-Functions 106 / 107 · classes 6 / 6
+Functions 107 / 107 · classes 6 / 6
 
-<details><summary>implemented (112)</summary>
+<details><summary>implemented (113)</summary>
 
-`mysqli_affected_rows`<sup>p</sup> `mysqli_autocommit`<sup>p</sup> `mysqli_begin_transaction`<sup>p</sup> `mysqli_change_user`<sup>p</sup> `mysqli_character_set_name`<sup>p</sup> `mysqli_close`<sup>p</sup> `mysqli_commit`<sup>p</sup> `mysqli_connect`<sup>p</sup> `mysqli_connect_errno`<sup>p</sup> `mysqli_connect_error`<sup>p</sup> `mysqli_data_seek`<sup>p</sup> `mysqli_debug`<sup>p</sup> `mysqli_dump_debug_info`<sup>p</sup> `mysqli_errno`<sup>p</sup> `mysqli_error`<sup>p</sup> `mysqli_error_list`<sup>p</sup> `mysqli_escape_string`<sup>p</sup> `mysqli_execute`<sup>p</sup> `mysqli_execute_query`<sup>p</sup> `mysqli_fetch_all`<sup>p</sup> `mysqli_fetch_array`<sup>p</sup> `mysqli_fetch_assoc`<sup>p</sup> `mysqli_fetch_column`<sup>p</sup> `mysqli_fetch_field`<sup>p</sup> `mysqli_fetch_field_direct`<sup>p</sup> `mysqli_fetch_fields`<sup>p</sup> `mysqli_fetch_lengths`<sup>p</sup> `mysqli_fetch_object`<sup>p</sup> `mysqli_fetch_row`<sup>p</sup> `mysqli_field_count`<sup>p</sup> `mysqli_field_seek`<sup>p</sup> `mysqli_field_tell`<sup>p</sup> `mysqli_free_result`<sup>p</sup> `mysqli_get_charset`<sup>p</sup> `mysqli_get_client_info`<sup>p</sup> `mysqli_get_client_stats`<sup>p</sup> `mysqli_get_client_version`<sup>p</sup> `mysqli_get_connection_stats`<sup>p</sup> `mysqli_get_host_info`<sup>p</sup> `mysqli_get_links_stats`<sup>p</sup> `mysqli_get_proto_info`<sup>p</sup> `mysqli_get_server_info`<sup>p</sup> `mysqli_get_server_version`<sup>p</sup> `mysqli_get_warnings`<sup>p</sup> `mysqli_info`<sup>p</sup> `mysqli_init`<sup>p</sup> `mysqli_insert_id`<sup>p</sup> `mysqli_kill`<sup>p</sup> `mysqli_more_results`<sup>p</sup> `mysqli_multi_query`<sup>p</sup> `mysqli_next_result`<sup>p</sup> `mysqli_num_fields`<sup>p</sup> `mysqli_num_rows`<sup>p</sup> `mysqli_options`<sup>p</sup> `mysqli_ping`<sup>p</sup> `mysqli_poll`<sup>p</sup> `mysqli_prepare`<sup>p</sup> `mysqli_query`<sup>p</sup> `mysqli_real_connect`<sup>p</sup> `mysqli_real_escape_string`<sup>p</sup> `mysqli_real_query`<sup>p</sup> `mysqli_reap_async_query`<sup>p</sup> `mysqli_refresh`<sup>p</sup> `mysqli_release_savepoint`<sup>p</sup> `mysqli_report`<sup>p</sup> `mysqli_rollback`<sup>p</sup> `mysqli_savepoint`<sup>p</sup> `mysqli_select_db`<sup>p</sup> `mysqli_set_charset`<sup>p</sup> `mysqli_set_opt`<sup>p</sup> `mysqli_sqlstate`<sup>p</sup> `mysqli_ssl_set`<sup>p</sup> `mysqli_stat`<sup>p</sup> `mysqli_stmt_affected_rows`<sup>p</sup> `mysqli_stmt_attr_get`<sup>p</sup> `mysqli_stmt_attr_set`<sup>p</sup> `mysqli_stmt_bind_param`<sup>p</sup> `mysqli_stmt_bind_result`<sup>p</sup> `mysqli_stmt_close`<sup>p</sup> `mysqli_stmt_data_seek`<sup>p</sup> `mysqli_stmt_errno`<sup>p</sup> `mysqli_stmt_error`<sup>p</sup> `mysqli_stmt_error_list`<sup>p</sup> `mysqli_stmt_execute`<sup>p</sup> `mysqli_stmt_fetch`<sup>p</sup> `mysqli_stmt_field_count`<sup>p</sup> `mysqli_stmt_free_result`<sup>p</sup> `mysqli_stmt_get_result`<sup>p</sup> `mysqli_stmt_get_warnings`<sup>p</sup> `mysqli_stmt_init`<sup>p</sup> `mysqli_stmt_insert_id`<sup>p</sup> `mysqli_stmt_more_results`<sup>p</sup> `mysqli_stmt_next_result`<sup>p</sup> `mysqli_stmt_num_rows`<sup>p</sup> `mysqli_stmt_param_count`<sup>p</sup> `mysqli_stmt_prepare`<sup>p</sup> `mysqli_stmt_reset`<sup>p</sup> `mysqli_stmt_result_metadata`<sup>p</sup> `mysqli_stmt_send_long_data`<sup>p</sup> `mysqli_stmt_sqlstate`<sup>p</sup> `mysqli_stmt_store_result`<sup>p</sup> `mysqli_store_result`<sup>p</sup> `mysqli_thread_id`<sup>p</sup> `mysqli_thread_safe`<sup>p</sup> `mysqli_use_result`<sup>p</sup> `mysqli_warning_count`<sup>p</sup>
+`mysqli_affected_rows`<sup>p</sup> `mysqli_autocommit`<sup>p</sup> `mysqli_begin_transaction`<sup>p</sup> `mysqli_change_user`<sup>p</sup> `mysqli_character_set_name`<sup>p</sup> `mysqli_close`<sup>p</sup> `mysqli_commit`<sup>p</sup> `mysqli_connect`<sup>p</sup> `mysqli_connect_errno`<sup>p</sup> `mysqli_connect_error`<sup>p</sup> `mysqli_data_seek`<sup>p</sup> `mysqli_debug`<sup>p</sup> `mysqli_dump_debug_info`<sup>p</sup> `mysqli_errno`<sup>p</sup> `mysqli_error`<sup>p</sup> `mysqli_error_list`<sup>p</sup> `mysqli_escape_string`<sup>p</sup> `mysqli_execute`<sup>p</sup> `mysqli_execute_query`<sup>p</sup> `mysqli_fetch_all`<sup>p</sup> `mysqli_fetch_array`<sup>p</sup> `mysqli_fetch_assoc`<sup>p</sup> `mysqli_fetch_column`<sup>p</sup> `mysqli_fetch_field`<sup>p</sup> `mysqli_fetch_field_direct`<sup>p</sup> `mysqli_fetch_fields`<sup>p</sup> `mysqli_fetch_lengths`<sup>p</sup> `mysqli_fetch_object`<sup>p</sup> `mysqli_fetch_row`<sup>p</sup> `mysqli_field_count`<sup>p</sup> `mysqli_field_seek`<sup>p</sup> `mysqli_field_tell`<sup>p</sup> `mysqli_free_result`<sup>p</sup> `mysqli_get_charset`<sup>p</sup> `mysqli_get_client_info`<sup>p</sup> `mysqli_get_client_stats`<sup>p</sup> `mysqli_get_client_version`<sup>p</sup> `mysqli_get_connection_stats`<sup>p</sup> `mysqli_get_host_info`<sup>p</sup> `mysqli_get_links_stats`<sup>p</sup> `mysqli_get_proto_info`<sup>p</sup> `mysqli_get_server_info`<sup>p</sup> `mysqli_get_server_version`<sup>p</sup> `mysqli_get_warnings`<sup>p</sup> `mysqli_info`<sup>p</sup> `mysqli_init`<sup>p</sup> `mysqli_insert_id`<sup>p</sup> `mysqli_kill`<sup>p</sup> `mysqli_more_results`<sup>p</sup> `mysqli_multi_query`<sup>p</sup> `mysqli_next_result`<sup>p</sup> `mysqli_num_fields`<sup>p</sup> `mysqli_num_rows`<sup>p</sup> `mysqli_options`<sup>p</sup> `mysqli_ping`<sup>p</sup> `mysqli_poll`<sup>p</sup> `mysqli_prepare`<sup>p</sup> `mysqli_query`<sup>p</sup> `mysqli_quote_string`<sup>p</sup> `mysqli_real_connect`<sup>p</sup> `mysqli_real_escape_string`<sup>p</sup> `mysqli_real_query`<sup>p</sup> `mysqli_reap_async_query`<sup>p</sup> `mysqli_refresh`<sup>p</sup> `mysqli_release_savepoint`<sup>p</sup> `mysqli_report`<sup>p</sup> `mysqli_rollback`<sup>p</sup> `mysqli_savepoint`<sup>p</sup> `mysqli_select_db`<sup>p</sup> `mysqli_set_charset`<sup>p</sup> `mysqli_set_opt`<sup>p</sup> `mysqli_sqlstate`<sup>p</sup> `mysqli_ssl_set`<sup>p</sup> `mysqli_stat`<sup>p</sup> `mysqli_stmt_affected_rows`<sup>p</sup> `mysqli_stmt_attr_get`<sup>p</sup> `mysqli_stmt_attr_set`<sup>p</sup> `mysqli_stmt_bind_param`<sup>p</sup> `mysqli_stmt_bind_result`<sup>p</sup> `mysqli_stmt_close`<sup>p</sup> `mysqli_stmt_data_seek`<sup>p</sup> `mysqli_stmt_errno`<sup>p</sup> `mysqli_stmt_error`<sup>p</sup> `mysqli_stmt_error_list`<sup>p</sup> `mysqli_stmt_execute`<sup>p</sup> `mysqli_stmt_fetch`<sup>p</sup> `mysqli_stmt_field_count`<sup>p</sup> `mysqli_stmt_free_result`<sup>p</sup> `mysqli_stmt_get_result`<sup>p</sup> `mysqli_stmt_get_warnings`<sup>p</sup> `mysqli_stmt_init`<sup>p</sup> `mysqli_stmt_insert_id`<sup>p</sup> `mysqli_stmt_more_results`<sup>p</sup> `mysqli_stmt_next_result`<sup>p</sup> `mysqli_stmt_num_rows`<sup>p</sup> `mysqli_stmt_param_count`<sup>p</sup> `mysqli_stmt_prepare`<sup>p</sup> `mysqli_stmt_reset`<sup>p</sup> `mysqli_stmt_result_metadata`<sup>p</sup> `mysqli_stmt_send_long_data`<sup>p</sup> `mysqli_stmt_sqlstate`<sup>p</sup> `mysqli_stmt_store_result`<sup>p</sup> `mysqli_store_result`<sup>p</sup> `mysqli_thread_id`<sup>p</sup> `mysqli_thread_safe`<sup>p</sup> `mysqli_use_result`<sup>p</sup> `mysqli_warning_count`<sup>p</sup>
 
 Classes: `mysqli` `mysqli_driver` `mysqli_result` `mysqli_sql_exception` `mysqli_stmt` `mysqli_warning`
-
-</details>
-
-<details><summary>missing (1)</summary>
-
-`mysqli_quote_string`
 
 </details>
 

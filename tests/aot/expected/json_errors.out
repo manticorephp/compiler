@@ -4,7 +4,7 @@ bool(false)
 string(7) "[[[1]]]"
 0
 NULL
-1 Maximum stack depth exceeded
+1 Maximum stack depth exceeded near location 1:2
 array(1) {
   [0]=>
   array(1) {
@@ -24,7 +24,7 @@ bool(false)
 7
 {"ok":true} 0
 caught Inf and NaN cannot be JSON encoded code=7 last=0
-caught Maximum stack depth exceeded code=1
+caught Maximum stack depth exceeded near location 1:2 code=1
 bool(true)
 bool(false)
 1

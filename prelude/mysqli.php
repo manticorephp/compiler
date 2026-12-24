@@ -33,6 +33,7 @@ const MYSQLI_NUM = 2;
 const MYSQLI_NUM_FLAG = 32768;
 const MYSQLI_ON_UPDATE_NOW_FLAG = 8192;
 const MYSQLI_OPT_CAN_HANDLE_EXPIRED_PASSWORDS = 37;
+const MYSQLI_OPT_COMPRESS = 1;
 const MYSQLI_OPT_CONNECT_TIMEOUT = 0;
 const MYSQLI_OPT_INT_AND_FLOAT_NATIVE = 201;
 const MYSQLI_OPT_LOAD_DATA_LOCAL_DIR = 43;
@@ -1326,6 +1327,11 @@ class mysqli
     public function real_connect(?string $hostname = null, ?string $username = null, #[\SensitiveParameter] ?string $password = null, ?string $database = null, ?int $port = null, ?string $socket = null, int $flags = 0): bool
     {
         return __McMysqliConn::of($this)->connect($hostname, $username, $password, $database, $port, $socket, $flags, true);
+    }
+
+    public function quote_string(string $string): string
+    {
+        return "'" . __McMysqliConn::of($this)->escapeString($string) . "'";
     }
 
     public function real_escape_string(string $string): string

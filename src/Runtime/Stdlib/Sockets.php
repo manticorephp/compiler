@@ -1131,20 +1131,24 @@ function socket_export_stream(\Socket $socket): \Resource|false
  * (NULL hints passed to getaddrinfo, results filtered — the Net.php approach that
  * avoids depending on sizeof(addrinfo)).
  *
+ * On failure answers false and writes getaddrinfo's EAI_* code to $error_code (php 8.6); success leaves it alone.
+ *
  * @param array<string,int> $hints
- * @return \AddressInfo[]
+ * @return \AddressInfo[]|false
  */
-function socket_addrinfo_lookup(string $host, ?string $service = null, array $hints = []): array
+function socket_addrinfo_lookup(string $host, ?string $service = null, array $hints = [], mixed &$error_code = null): array|false
 {
     $res = \Runtime\Libc\calloc(8, 1);
     if ($res === null) {
-        return [];
+        return false;
     }
     $svc = $service ?? '';
     $rc = \__mc_getaddrinfo($host, $svc, \int_to_ptr(0), $res);
     if ($rc !== 0) {
         \Runtime\Libc\free($res);
-        return [];
+        // a C int: glibc's codes are negative
+        $error_code = $rc > 0x7fffffff ? $rc - 0x100000000 : $rc;
+        return false;
     }
     $head = \peek_i64($res, 0);
     \Runtime\Libc\free($res);
@@ -1259,7 +1263,7 @@ function socket_atmark(\Socket $socket): bool
  * glibc; the data length is $num file descriptors (SCM_RIGHTS, sizeof(int)=4). So
  * (SOL_SOCKET, SCM_RIGHTS, 1) is 16 on Darwin, 24 on Linux — matching php.
  */
-function socket_cmsg_space(int $level, int $type, int $num = 0): ?int
+function socket_cmsg_space(int $level, int $type, int $num = 0): int
 {
     $isDarwin = \__mc_host_is_darwin();
     $hdr = $isDarwin ? 12 : 16;   // sizeof(struct cmsghdr)

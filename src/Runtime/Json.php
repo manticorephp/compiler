@@ -21,14 +21,19 @@
 function __mc_json_err(int $set = -1): int {
     static $err = 0;
     static $saved = 0;
+    static $loc = 0;
+    static $savedLoc = 0;
     // The FIRST error wins, php's rule — a later check must not relabel it.
     // `json_decode('[[[1]]]', true, 2)` hits the depth limit and then leaves
     // input unconsumed, and the trailing-garbage check was overwriting
     // JSON_ERROR_DEPTH with JSON_ERROR_SYNTAX. Only an explicit 0 resets.
-    if ($set === 0) { $err = 0; }
+    if ($set === 0) { $err = 0; $loc = 0; }
     elseif ($set > 0 && $err === 0) { $err = $set; }
-    elseif ($set === -2) { $saved = $err; }
-    elseif ($set === -3) { $err = $saved; }
+    elseif ($set === -2) { $saved = $err; $savedLoc = $loc; }
+    elseif ($set === -3) { $err = $saved; $loc = $savedLoc; }
+    // the failure's location, line * 2^32 + column: -4 reads it, -100 - N stores N
+    elseif ($set === -4) { return $loc; }
+    elseif ($set <= -100) { $loc = -100 - $set; }
     return $err;
 }
 
@@ -36,9 +41,16 @@ function json_last_error(): int {
     return \__mc_json_err(-1);
 }
 
-/** php's own texts, taken from the oracle rather than paraphrased. */
+/** php's own texts, taken from the oracle rather than paraphrased; php 8.6 appends where the decoder failed. */
 function json_last_error_msg(): string {
     $e = \__mc_json_err(-1);
+    $msg = \__mc_json_msg($e);
+    $loc = \__mc_json_err(-4);
+    if ($e === 0 || $loc === 0) { return $msg; }
+    return $msg . ' near location ' . ($loc >> 32) . ':' . ($loc & 0xffffffff);
+}
+
+function __mc_json_msg(int $e): string {
     if ($e === 0) { return "No error"; }
     if ($e === 1) { return "Maximum stack depth exceeded"; }
     if ($e === 2) { return "State mismatch (invalid or malformed JSON)"; }
@@ -441,6 +453,14 @@ function json_decode(string $json, ?bool $associative = null, int $depth = 512,
     \__mc_json_throw($flags);
     if ($e !== 0) { return null; }
     return $v;
+}
+
+/**
+ * A rejected document's location for json_last_error_msg(): the inline decoder keeps none, so it has the compiled
+ * parser (same grammar, same precedence) walk the document again. Failure path only.
+ */
+function __mc_json_locate(string $json, int $depth, int $flags, int $assoc): void {
+    (new \Runtime\Json\Parser($json, $assoc !== 0, $depth, $flags))->parse();
 }
 
 /**

@@ -320,27 +320,44 @@ function __mc_zl_window_bits(int $encoding, int $window): int
 }
 
 /**
+ * php 8.6 zlib_get_long_option: a value int conversion rejects (non-numeric string, array, object) is a TypeError.
+ *
+ * @param array<string,mixed> $options
+ */
+function __mc_zl_int_option(string $fn, array $options, string $name, int $default): int
+{
+    if (!\array_key_exists($name, $options)) { return $default; }
+    $v = $options[$name];
+    if (\is_array($v) || \is_object($v) || (\is_string($v) && \preg_match('/^\s*[+-]?\.?\d/', $v) !== 1)) {
+        throw new \TypeError($fn . '(): Argument #2 ($options) the value for option "' . $name
+            . '" must be of type int, ' . \get_debug_type($v) . ' given');
+    }
+    return (int) $v;
+}
+
+/**
  * The options php checks, in php's order — level, memory, window, strategy,
  * dictionary, and only then the encoding. libz refuses window 8 for raw and
  * gzip deflate; php answers false.
  *
  * @param array<string,mixed> $options
+ * @return DeflateContext|false
  */
 function deflate_init(int $encoding, array $options = []): DeflateContext|false
 {
-    $level = \array_key_exists('level', $options) ? (int) $options['level'] : -1;
+    $level = \__mc_zl_int_option('deflate_init', $options, 'level', -1);
     if ($level < -1 || $level > 9) {
         throw new \ValueError('deflate_init(): "level" option must be between -1 and 9');
     }
-    $memory = \array_key_exists('memory', $options) ? (int) $options['memory'] : 8;
+    $memory = \__mc_zl_int_option('deflate_init', $options, 'memory', 8);
     if ($memory < 1 || $memory > 9) {
         throw new \ValueError('deflate_init(): "memory" option must be between 1 and 9');
     }
-    $window = \array_key_exists('window', $options) ? (int) $options['window'] : 15;
+    $window = \__mc_zl_int_option('deflate_init', $options, 'window', 15);
     if ($window < 8 || $window > 15) {
         throw new \ValueError('deflate_init(): "window" option must be between 8 and 15');
     }
-    $strategy = \array_key_exists('strategy', $options) ? (int) $options['strategy'] : 0;
+    $strategy = \__mc_zl_int_option('deflate_init', $options, 'strategy', 0);
     if ($strategy < 0 || $strategy > 4) {
         throw new \ValueError('deflate_init(): "strategy" option must be one of ZLIB_FILTERED, '
             . 'ZLIB_HUFFMAN_ONLY, ZLIB_RLE, ZLIB_FIXED, or ZLIB_DEFAULT_STRATEGY');
@@ -413,7 +430,7 @@ function deflate_add(DeflateContext $context, string $data, int $flush_mode = 2)
  */
 function inflate_init(int $encoding, array $options = []): InflateContext|false
 {
-    $window = \array_key_exists('window', $options) ? (int) $options['window'] : 15;
+    $window = \__mc_zl_int_option('inflate_init', $options, 'window', 15);
     if ($window < 8 || $window > 15) {
         throw new \ValueError('zlib window size (logarithm) (' . $window . ') must be within 8..15');
     }

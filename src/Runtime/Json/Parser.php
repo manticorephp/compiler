@@ -27,6 +27,8 @@ final class Parser
     private int $flags;
     /** php's JSON_ERROR_* of the first failure, 0 while none. */
     private int $err;
+    /** Where the last token started: php reports a failure there. */
+    private int $tok = 0;
 
     public function __construct(string $src, bool $assoc = true, int $maxDepth = 512, int $flags = 0)
     {
@@ -47,8 +49,25 @@ final class Parser
             $this->skipWs();
             if ($this->pos < $this->len) { $this->failAt(); }
         }
-        if ($this->err !== 0) { \__mc_json_err($this->err); return null; }
+        if ($this->err !== 0) {
+            \__mc_json_err($this->err);
+            if ($this->len > 0) { \__mc_json_err(-100 - $this->location()); }
+            return null;
+        }
         return $v;
+    }
+
+    /** line * 2^32 + column of the failing token: lines end at \n, a column counts code points. */
+    private function location(): int
+    {
+        $line = 1;
+        $col = 1;
+        for ($i = 0; $i < $this->tok; $i++) {
+            $b = \ord($this->src[$i]);
+            if ($b === 10) { $line++; $col = 1; }
+            elseif (($b & 0xC0) !== 0x80) { $col++; }
+        }
+        return ($line << 32) + $col;
     }
 
     private function fail(int $code): void
@@ -82,6 +101,7 @@ final class Parser
     private function parseValue(): mixed
     {
         $this->skipWs();
+        $this->tok = $this->pos;
         if ($this->pos >= $this->len) { $this->fail(4); return null; }
         $c = $this->src[$this->pos];
         if ($c === '{' || $c === '[') {
@@ -118,10 +138,11 @@ final class Parser
         $obj = [];
         $this->skipWs();
         if ($this->pos < $this->len && $this->src[$this->pos] === '}') {
+            $this->tok = $this->pos;
             $this->pos = $this->pos + 1;
             return $obj;
         }
-        if ($this->pos < $this->len && $this->src[$this->pos] === ']') { $this->fail(2); return $obj; }
+        if ($this->pos < $this->len && $this->src[$this->pos] === ']') { $this->failHere(2); return $obj; }
         while (true) {
             $this->skipWs();
             if ($this->pos >= $this->len || $this->src[$this->pos] !== '"') { $this->failAt(); return $obj; }
@@ -141,11 +162,12 @@ final class Parser
                 continue;
             }
             if ($this->pos < $this->len && $this->src[$this->pos] === '}') {
+                $this->tok = $this->pos;
                 $this->pos = $this->pos + 1;
                 return $obj;
             }
             // php's object_end: a `]` closing an object is a state mismatch
-            if ($this->pos < $this->len && $this->src[$this->pos] === ']') { $this->fail(2); return $obj; }
+            if ($this->pos < $this->len && $this->src[$this->pos] === ']') { $this->failHere(2); return $obj; }
             $this->failAt();
             return $obj;
         }
@@ -158,10 +180,11 @@ final class Parser
         $arr = [];
         $this->skipWs();
         if ($this->pos < $this->len && $this->src[$this->pos] === ']') {
+            $this->tok = $this->pos;
             $this->pos = $this->pos + 1;
             return $arr;
         }
-        if ($this->pos < $this->len && $this->src[$this->pos] === '}') { $this->fail(2); return $arr; }
+        if ($this->pos < $this->len && $this->src[$this->pos] === '}') { $this->failHere(2); return $arr; }
         while (true) {
             $val = $this->parseValue();
             if ($this->err !== 0) { return $arr; }
@@ -172,13 +195,21 @@ final class Parser
                 continue;
             }
             if ($this->pos < $this->len && $this->src[$this->pos] === ']') {
+                $this->tok = $this->pos;
                 $this->pos = $this->pos + 1;
                 return $arr;
             }
-            if ($this->pos < $this->len && $this->src[$this->pos] === '}') { $this->fail(2); return $arr; }
+            if ($this->pos < $this->len && $this->src[$this->pos] === '}') { $this->failHere(2); return $arr; }
             $this->failAt();
             return $arr;
         }
+    }
+
+    /** A failure on the byte at the cursor. */
+    private function failHere(int $code): void
+    {
+        $this->tok = $this->pos;
+        $this->fail($code);
     }
 
     /** php's error for the unexpected byte at the cursor outside a string. */
@@ -197,6 +228,7 @@ final class Parser
      */
     private function failAt(): void
     {
+        $this->tok = $this->pos;
         if ($this->pos < $this->len) {
             $c = $this->src[$this->pos];
             if ($c === '"') { $this->parseString(); }
@@ -212,6 +244,7 @@ final class Parser
      */
     private function parseString(): string
     {
+        $this->tok = $this->pos;
         $this->pos = $this->pos + 1; // skip opening '"'
         $start = $this->pos;
         $src = $this->src;
@@ -416,16 +449,18 @@ final class Parser
         $isFloat = false;
         if ($this->pos < $this->len && $this->src[$this->pos] === '.') {
             $this->pos = $this->pos + 1;
-            if (!$this->digit()) { $this->fail(4); return null; }
+            // php lexes the number that ended before the `.`, then rejects the `.`
+            if (!$this->digit()) { $this->pos = $this->pos - 1; $this->failHere(4); return null; }
             while ($this->digit()) { $this->pos = $this->pos + 1; }
             $isFloat = true;
         }
         if ($this->pos < $this->len && ($this->src[$this->pos] === 'e' || $this->src[$this->pos] === 'E')) {
+            $e = $this->pos;
             $this->pos = $this->pos + 1;
             if ($this->pos < $this->len && ($this->src[$this->pos] === '+' || $this->src[$this->pos] === '-')) {
                 $this->pos = $this->pos + 1;
             }
-            if (!$this->digit()) { $this->fail(4); return null; }
+            if (!$this->digit()) { $this->pos = $e; $this->failHere(4); return null; }
             while ($this->digit()) { $this->pos = $this->pos + 1; }
             $isFloat = true;
         }
