@@ -320,13 +320,6 @@ function __mc_zl_window_bits(int $encoding, int $window): int
 }
 
 /**
- * The options php checks, in php's order — level, memory, window, strategy,
- * dictionary, and only then the encoding. libz refuses window 8 for raw and
- * gzip deflate; php answers false.
- *
- * @param array<string,mixed> $options
- */
-/**
  * php 8.6 zlib_get_long_option: a value int conversion rejects (non-numeric string, array, object) is a TypeError.
  *
  * @param array<string,mixed> $options
@@ -342,7 +335,14 @@ function __mc_zl_int_option(string $fn, array $options, string $name, int $defau
     return (int) $v;
 }
 
-/** @return DeflateContext|false */
+/**
+ * The options php checks, in php's order — level, memory, window, strategy,
+ * dictionary, and only then the encoding. libz refuses window 8 for raw and
+ * gzip deflate; php answers false.
+ *
+ * @param array<string,mixed> $options
+ * @return DeflateContext|false
+ */
 function deflate_init(int $encoding, array $options = []): DeflateContext|false
 {
     $level = \__mc_zl_int_option('deflate_init', $options, 'level', -1);
