@@ -5107,6 +5107,7 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
     // pack/unpack — prelude, not stdlib: `pack` is variadic and a variadic
     // cannot cross the stdlib.o boundary.
     $binarySrc = prelude_src_or_empty("binary.php");
+    $sortDirectionSrc = prelude_src_or_empty("sort_direction.php");
     // ext/session — DEMAND-GATED. Interfaces + a handler OBJECT + user CALLABLES
     // + $_SESSION + serialize(): every one of those is a reason it cannot live in
     // the stdlib .o. Implies sapi (setcookie/headers_sent), serialize/unserialize
@@ -5396,6 +5397,7 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
     $useDs = $demand->mentions('Ds');
     $useRandom = $demand->mentions('Random');
     $useBcmath = $demand->mentions('BcMath');
+    $useSortDirection = $demand->mentions('SortDirection');
     $useOverload = $useBcmath || $demand->mentions('Overloadable');
     // Filter\ exceptions are UNCONDITIONAL: the stdlib's filter_var() throws one by name
     // (`new $cls`) and the stdlib build cannot see a demand-gated prelude class.
@@ -5449,6 +5451,7 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
     // classes get metadata — PreludeDemand deliberately ignores string
     // literals, so `new ReflectionClass('Foo')` hides Foo from it. That is a
     // separate analysis (ReflectAnalysis).
+    $useReflectionConstant = $demand->mentionsAny(['ReflectionConstant']);
     $useReflection = $demand->mentionsAny([
             'ReflectionClass',
             'ReflectionObject',
@@ -5977,6 +5980,7 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         $lower->includeArrayClasses = $useArrayClasses;
         $lower->includeClassUses = $useClassUses;
         $lower->includeReflection = $useReflection;
+        $lower->includeReflectionConstant = $useReflectionConstant;
         $lower->includeClassRegistry = $useClassRegistry;
         $lower->includeDocFactories = $useReflection && $useReflDocs;
         $lower->includeAttributes = $useAttributes;
@@ -6010,6 +6014,7 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         $lower->dsSrc = $useDs ? $dsSrc : "";
         $lower->randomSrc = $useRandom ? $randomSrc : "";
         $lower->bcmathSrc = $useBcmath ? $bcmathSrc : "";
+        $lower->sortDirectionSrc = $useSortDirection ? $sortDirectionSrc : "";
         $lower->overloadSrc = $useOverload ? $overloadSrc : "";
         $lower->filterSrc = $useFilter ? $filterSrc : "";
         $lower->filterFnsSrc = $useFilterFns ? $filterFnsSrc : "";
