@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The string header word at hash@-32 (hash, later also content bits) has one set of accessors per backend:
+# The string header word at hash@-32 (the hash and what is known of the bytes) has one set of accessors per backend:
 # src/Compile/Native/StrHdr.php and src/Compile/Mir/StrHdr.php. Fail on a raw access anywhere else. A closure env keeps
 # its magic at the same offset: those accesses are counted per file below.
 set -euo pipefail

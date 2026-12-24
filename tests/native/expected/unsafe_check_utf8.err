@@ -1,0 +1,1 @@
+UNSAFE CHECK: the header of a 42-byte string says valid UTF-8, its bytes are not (flags 2, scan 0)
