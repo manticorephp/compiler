@@ -25,20 +25,30 @@ final class StrHdr
     public static function hash(string $s, string $addr, string $hash): string
     {
         return '  ' . $addr . ' = getelementptr inbounds i8, ptr ' . $s . ', i64 ' . (string)MemoryAbi::STRING_HASH_OFFSET . "\n"
-            . '  ' . $hash . ' = load i64, ptr ' . $addr . "\n";
+            . '  ' . $hash . '.w = load i64, ptr ' . $addr . "\n"
+            . self::masked($hash . '.w', $hash);
     }
 
     /** {@see hash} over the structured builder. */
     public static function hashValue(Block $b, Value $s): Value
     {
-        return $b->load(LlvmType::i64(), $b->gep(LlvmType::i8(), $s, [Value::int(LlvmType::i64(), MemoryAbi::STRING_HASH_OFFSET)]));
+        $w = $b->load(LlvmType::i64(), $b->gep(LlvmType::i8(), $s, [Value::int(LlvmType::i64(), MemoryAbi::STRING_HASH_OFFSET)]));
+        return $b->and_($w, Value::int(LlvmType::i64(), MemoryAbi::STRING_HASH_MASK));
     }
 
-    /** Cache hash `$h` in the heap string `$s` (rc > 0: a literal is read-only). */
+    /** `$hash` := the 62-bit hash in `$word`: a header word, or a freshly mixed hash. */
+    public static function masked(string $word, string $hash): string
+    {
+        return '  ' . $hash . ' = and i64 ' . $word . ', ' . (string)MemoryAbi::STRING_HASH_MASK . "\n";
+    }
+
+    /** Cache hash `$h` in the heap string `$s` (rc > 0: a literal is read-only) that has none; its content bits stay. */
     public static function setHash(string $s, string $h, string $addr): string
     {
         return '  ' . $addr . ' = getelementptr inbounds i8, ptr ' . $s . ', i64 ' . (string)MemoryAbi::STRING_HASH_OFFSET . "\n"
-            . '  store i64 ' . $h . ', ptr ' . $addr . "\n";
+            . '  ' . $addr . '.w = load i64, ptr ' . $addr . "\n"
+            . '  ' . $addr . '.n = or i64 ' . $addr . '.w, ' . $h . "\n"
+            . '  store i64 ' . $addr . '.n, ptr ' . $addr . "\n";
     }
 
     /** The bytes or the length of `$s` changed in place: nothing cached about the old content survives. */

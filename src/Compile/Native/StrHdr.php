@@ -19,13 +19,21 @@ final class StrHdr
     /** The cached hash of `$s`, 0 when not computed. */
     public static function hash(LirBuilder $b, int $s): int
     {
-        return $b->ld($s, MemoryAbi::STRING_HASH_OFFSET);
+        return self::masked($b, $b->ld($s, MemoryAbi::STRING_HASH_OFFSET));
     }
 
-    /** Cache hash `$h` in the heap string `$s` (rc > 0: a literal is read-only). */
+    /** The 62-bit hash in `$word`: a header word, or a freshly mixed hash. */
+    public static function masked(LirBuilder $b, int $word): int
+    {
+        $d = $b->f->newVreg();
+        $b->emit(new LirOp('andi', $d, [$word], MemoryAbi::STRING_HASH_MASK));
+        return $d;
+    }
+
+    /** Cache hash `$h` in the heap string `$s` (rc > 0: a literal is read-only) that has none; its content bits stay. */
     public static function setHash(LirBuilder $b, int $s, int $h): void
     {
-        $b->st($h, $s, MemoryAbi::STRING_HASH_OFFSET);
+        $b->st($b->op('orr', $h, $b->ld($s, MemoryAbi::STRING_HASH_OFFSET)), $s, MemoryAbi::STRING_HASH_OFFSET);
     }
 
     /** The bytes or the length of `$s` changed in place: nothing cached about the old content survives. */

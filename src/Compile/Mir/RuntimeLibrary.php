@@ -689,7 +689,8 @@ final class RuntimeLibrary
         $out .= "  %f2 = mul i64 %f1, -49064778989728563\n";
         $out .= "  %f2s = lshr i64 %f2, 33\n  %f3 = xor i64 %f2, %f2s\n";
         $out .= "  %f4 = mul i64 %f3, -4265267296055464877\n";
-        $out .= "  %f4s = lshr i64 %f4, 33\n  %hf = xor i64 %f4, %f4s\n";
+        $out .= "  %f4s = lshr i64 %f4, 33\n  %f5 = xor i64 %f4, %f4s\n";
+        $out .= StrHdr::masked('%f5', '%hf');
         $out .= StrHdr::setHash('%p', '%hf', '%hp2');
         $out .= "  ret i64 %hf\n}\n";
         return $out;

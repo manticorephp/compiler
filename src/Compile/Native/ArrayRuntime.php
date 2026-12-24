@@ -2091,6 +2091,7 @@ final class ArrayRuntime
         $b->op('eor', $h, self::lsr($b, $h, 33), $h);
         $b->op('mul', $h, $b->k(-4265267296055464877), $h);
         $b->op('eor', $h, self::lsr($b, $h, 33), $h);
+        $b->mov($h, StrHdr::masked($b, $h));
         $store = $b->block();
         $ret = $b->block();
         $b->cbr('gt', $b->ld($s, MemoryAbi::STRING_RC_OFFSET), 0, true, $store, $ret);
