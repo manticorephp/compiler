@@ -1730,6 +1730,10 @@ class ReflectionProperty
         if ($v === 2) { $m = $m | 4; }
         if (($this->flags & 4) !== 0) { $m = $m | 16; }
         if (($this->flags & 32) !== 0) { $m = $m | 128; }
+        if (($this->flags & 512) !== 0) { $m = $m | 2048; }
+        // private(set) is implicitly final.
+        if (($this->flags & 1024) !== 0) { $m = $m | 4096 | 32; }
+        if (($this->flags & 2048) !== 0) { $m = $m | 512; }
         return $m;
     }
 
@@ -1846,26 +1850,89 @@ class ReflectionProperty
 
     public function isFinal(): bool
     {
-        return false;
+        return ($this->flags & 1024) !== 0;
     }
 
-    /**
-     * PHP 8.4 asymmetric visibility and property hooks. `private(set)` / `protected(set)` is parsed but
-     * not recorded, and a hook is not exposed as a ReflectionMethod, so a property reports no set-only
-     * visibility, is never virtual and has no hooks.
-     */
+    /** PHP 8.4 asymmetric visibility; a hook is not exposed as a ReflectionMethod. */
     public function isProtectedSet(): bool
     {
-        return false;
+        return ($this->flags & 512) !== 0;
     }
 
     public function isPrivateSet(): bool
     {
-        return false;
+        return ($this->flags & 1024) !== 0;
     }
 
     public function isVirtual(): bool
     {
+        return ($this->flags & 2048) !== 0;
+    }
+
+    /** PHP 8.6: would a read of the property from `$scope` (null: global) succeed? */
+    public function isReadable(?string $scope, ?object $object = null): bool
+    {
+        $s = $this->accessScope($scope, $object);
+        if (!$this->visibleFrom($s, $this->flags & 3)) {
+            $on = $object ?? $this->class;
+            if ($this->isStatic() || !\method_exists($on, '__get')) { return false; }
+            if ($object === null || !\method_exists($on, '__isset')) { return true; }
+            return (bool) $object->__isset($this->name);
+        }
+        if ($this->isStatic()) { return $this->isInitialized(); }
+        if ($this->isVirtual()) { return $this->hasHook(PropertyHookType::Get); }
+        // A hooked read is never probed: that would run the hook.
+        if ($object === null || $this->hasHooks()) { return true; }
+        return $this->isInitialized($object);
+    }
+
+    /** PHP 8.6: would a write of the property from `$scope` (null: global) succeed? */
+    public function isWritable(?string $scope, ?object $object = null): bool
+    {
+        $s = $this->accessScope($scope, $object);
+        if (!$this->visibleFrom($s, $this->flags & 3)) {
+            return !$this->isStatic() && \method_exists($object ?? $this->class, '__set');
+        }
+        $set = $this->flags & 3;
+        if (($this->flags & 512) !== 0) { $set = 1; }
+        if (($this->flags & 1024) !== 0) { $set = 2; }
+        if (!$this->visibleFrom($s, $set)) { return false; }
+        if ($this->isVirtual()) { return $this->hasHook(PropertyHookType::Set); }
+        return !($this->isReadOnly() && $object !== null && $this->isInitialized($object));
+    }
+
+    /** The argument checks of isReadable()/isWritable(); the scope class handle, 0 for global. */
+    private function accessScope(?string $scope, ?object $object): int
+    {
+        if ($object !== null) {
+            if ($this->isStatic()) {
+                throw new ReflectionException("null is expected as object argument for static properties");
+            }
+            if (!self::inherits(__mc_refl_of($object), $this->h)) {
+                throw new ReflectionException("Given object is not an instance of the class this property was declared in");
+            }
+        }
+        if ($scope === null) { return 0; }
+        $h = __mc_refl_find(__mc_refl_unqualify($scope));
+        if ($h === 0) { throw new Error('Class "' . $scope . '" not found'); }
+        return $h;
+    }
+
+    /** Visibility `$vis` (0 public, 1 protected, 2 private) of this property seen from class handle `$s`. */
+    private function visibleFrom(int $s, int $vis): bool
+    {
+        if ($vis === 0) { return true; }
+        if ($s === 0) { return false; }
+        if ($vis === 2) { return $s === $this->h; }
+        return self::inherits($s, $this->h) || self::inherits($this->h, $s);
+    }
+
+    private static function inherits(int $h, int $ancestor): bool
+    {
+        while ($h !== 0) {
+            if ($h === $ancestor) { return true; }
+            $h = __mc_refl_parent($h);
+        }
         return false;
     }
 
@@ -1977,6 +2044,14 @@ class ReflectionParameter
     public function getName(): string
     {
         return $this->name;
+    }
+
+    /** PHP 8.6: the doc comment written on the parameter. */
+    public function getDocComment(): string|false
+    {
+        // the name reader, shifted to the row's doc field (MemoryAbi::RMETA_PARAM_DOC_OFFSET)
+        $doc = __mc_refl_param_name($this->base + 48, $this->pos);
+        return $doc === '' ? false : $doc;
     }
 
     /**
@@ -2515,6 +2590,23 @@ class ReflectionAttribute implements Reflector
         return $this->name;
     }
 
+    public function getShortName(): string
+    {
+        $p = __mc_refl_last_sep($this->name);
+        return $p < 0 ? $this->name : \substr($this->name, $p + 1);
+    }
+
+    public function getNamespaceName(): string
+    {
+        $p = __mc_refl_last_sep($this->name);
+        return $p < 0 ? "" : \substr($this->name, 0, $p);
+    }
+
+    public function inNamespace(): bool
+    {
+        return __mc_refl_last_sep($this->name) >= 0;
+    }
+
     /** The `Attribute::TARGET_*` bit of the declaration this attribute is on. */
     public function getTarget(): int
     {
@@ -2884,22 +2976,36 @@ class ReflectionClassConstant
      */
     public function getAttributes(?string $name = null, int $flags = 0): array
     {
+        $row = $this->row();
+        if ($row === 0) { return []; }
+        return __mc_refl_attrs_of(
+            __mc_refl_row_attrs($row), __mc_refl_row_nattrs($row), $name, $flags);
+    }
+
+    /** The constant's metadata row on this class or an ancestor, 0 for a plain public one. */
+    private function row(): int
+    {
         $h = __mc_refl_find(__mc_refl_unqualify($this->class));
         while ($h !== 0) {
             $n = __mc_refl_nconsts($h);
             $base = __mc_refl_consts_base($h);
             $i = 0;
             while ($i < $n) {
-                if (__mc_refl_row_name($base, $i) === $this->name) {
-                    $row = __mc_refl_row_at($base, $i);
-                    return __mc_refl_attrs_of(
-                        __mc_refl_row_attrs($row), __mc_refl_row_nattrs($row), $name, $flags);
-                }
+                if (__mc_refl_row_name($base, $i) === $this->name) { return __mc_refl_row_at($base, $i); }
                 $i = $i + 1;
             }
             $h = __mc_refl_parent($h);
         }
-        return [];
+        return 0;
+    }
+
+    /** php's dump: `Constant [ final public bool NAME ] { true }`. */
+    public function __toString(): string
+    {
+        $mods = $this->isFinal() ? 'final ' : '';
+        $mods .= $this->isPublic() ? 'public' : ($this->isProtected() ? 'protected' : 'private');
+        $v = $this->getValue();
+        return 'Constant [ ' . $mods . ' ' . __mc_refl_const_type($v) . ' ' . $this->name . ' ] { ' . __mc_refl_const_text($v) . " }\n";
     }
 
     public function getDeclaringClass(): ReflectionClass
@@ -2922,27 +3028,32 @@ class ReflectionClassConstant
 
     public function isPublic(): bool
     {
-        return true;
+        return ($this->getModifiers() & self::IS_PUBLIC) !== 0;
     }
 
     public function isProtected(): bool
     {
-        return false;
+        return ($this->getModifiers() & self::IS_PROTECTED) !== 0;
     }
 
     public function isPrivate(): bool
     {
-        return false;
+        return ($this->getModifiers() & self::IS_PRIVATE) !== 0;
     }
 
     public function isFinal(): bool
     {
-        return false;
+        return ($this->getModifiers() & self::IS_FINAL) !== 0;
     }
 
     public function getModifiers(): int
     {
-        return 1;
+        $row = $this->row();
+        if ($row === 0) { return self::IS_PUBLIC; }
+        $f = __mc_refl_row_flags($row);
+        $v = $f & 3;
+        $m = $v === 0 ? self::IS_PUBLIC : ($v === 1 ? self::IS_PROTECTED : self::IS_PRIVATE);
+        return ($f & 16) !== 0 ? $m | self::IS_FINAL : $m;
     }
 }
 
@@ -2970,4 +3081,94 @@ final class ReflectionReference
     }
 
     private function __clone() {}
+}
+
+/** The type name php prints for a constant value. */
+function __mc_refl_const_type(mixed $v): string
+{
+    if ($v === null) { return 'null'; }
+    if (\is_bool($v)) { return 'bool'; }
+    if (\is_int($v)) { return 'int'; }
+    if (\is_float($v)) { return 'float'; }
+    if (\is_string($v)) { return 'string'; }
+    if (\is_array($v)) { return 'array'; }
+    return \get_class($v);
+}
+
+/** The value inside the braces of a constant's dump; bools are spelled out since 8.6. */
+function __mc_refl_const_text(mixed $v): string
+{
+    if (\is_bool($v)) { return $v ? 'true' : 'false'; }
+    if (\is_array($v)) { return 'Array'; }
+    if (\is_object($v)) { return 'Object'; }
+    return (string) $v;
+}
+
+/** `[declared name, value, flags]` of a global constant; the compiler replaces this body with the program's table. */
+function __mc_rconst(string $name): ?array
+{
+    return null;
+}
+
+/** A global or namespaced constant. */
+final class ReflectionConstant implements Reflector
+{
+    public string $name = "";
+
+    private string $fqn = "";
+    private mixed $value = null;
+    private int $flags = 0;
+
+    public function __construct(string $name)
+    {
+        $row = __mc_rconst($name);
+        if ($row === null) {
+            throw new ReflectionException('Constant "' . $name . '" does not exist');
+        }
+        $this->name = $name;
+        $this->fqn = $row[0];
+        $this->value = $row[1];
+        $this->flags = $row[2];
+    }
+
+    public function getName(): string
+    {
+        return $this->fqn;
+    }
+
+    public function getValue(): mixed
+    {
+        return $this->value;
+    }
+
+    public function getShortName(): string
+    {
+        $p = __mc_refl_last_sep($this->fqn);
+        return $p < 0 ? $this->fqn : \substr($this->fqn, $p + 1);
+    }
+
+    public function getNamespaceName(): string
+    {
+        $p = __mc_refl_last_sep($this->fqn);
+        return $p < 0 ? "" : \substr($this->fqn, 0, $p);
+    }
+
+    public function inNamespace(): bool
+    {
+        return __mc_refl_last_sep($this->fqn) >= 0;
+    }
+
+    public function isDeprecated(): bool
+    {
+        return ($this->flags & 2) !== 0;
+    }
+
+    public function __toString(): string
+    {
+        $tags = [];
+        if (($this->flags & 1) !== 0) { $tags[] = 'persistent'; }
+        if (($this->flags & 2) !== 0) { $tags[] = 'deprecated'; }
+        $t = $tags === [] ? '' : '<' . \implode(', ', $tags) . '> ';
+        return 'Constant [ ' . $t . __mc_refl_const_type($this->value) . ' ' . $this->fqn . ' ] { ' . __mc_refl_const_text($this->value) . " }\n";
+    }
 }

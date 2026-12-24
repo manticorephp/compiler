@@ -116,6 +116,7 @@ trait LowerClasses
                 $p->variadic,
                 $p->promoted,
                 $this->attrNames($p->attributes),
+                $p->docComment ?? '',
             );
         }
         $meta = new \Compile\Mir\MethodMeta(
@@ -201,7 +202,8 @@ trait LowerClasses
                     $p->name, $p->promoted, false, $ro,
                     $p->typeHint === null ? '' : $p->typeHint,
                     $p->default !== null, $decl->name,
-                    $this->attrNames($p->attributes), $p->default instanceof \Parser\Ast\ArrayLit);
+                    $this->attrNames($p->attributes), $p->default instanceof \Parser\Ast\ArrayLit,
+                    \Compile\Mir\PropertyMeta::effectiveSet($p->promoted, $p->promotedSetVisibility, $ro));
             }
         }
         foreach ($decl->properties as $prop) {
@@ -211,7 +213,8 @@ trait LowerClasses
                 $prop->name, $vis, $prop->isStatic, $ro,
                 $prop->typeHint === null ? '' : $prop->typeHint,
                 $prop->default !== null, $decl->name,
-                $this->attrNames($prop->attributes), $prop->default instanceof \Parser\Ast\ArrayLit);
+                $this->attrNames($prop->attributes), $prop->default instanceof \Parser\Ast\ArrayLit,
+                \Compile\Mir\PropertyMeta::effectiveSet($vis, $prop->setVisibility, $ro));
         }
         $seenTraitProp = [];
         foreach ($this->usedTraitsFlat($decl) as $traitName) {
@@ -229,7 +232,8 @@ trait LowerClasses
                     $tprop->name, $vis, $tprop->isStatic, $tprop->isReadonly,
                     $tprop->typeHint === null ? '' : $tprop->typeHint,
                     $tprop->default !== null, $decl->name,
-                    $this->attrNames($tprop->attributes), $tprop->default instanceof \Parser\Ast\ArrayLit);
+                    $this->attrNames($tprop->attributes), $tprop->default instanceof \Parser\Ast\ArrayLit,
+                    \Compile\Mir\PropertyMeta::effectiveSet($vis, $tprop->setVisibility, $tprop->isReadonly));
             }
         }
         return $out;
@@ -963,7 +967,12 @@ trait LowerClasses
         $cd->methodMeta = $methodMeta;
         $cd->attributes = $this->attrNames($decl->attributes);
         foreach ($decl->consts as $const) {
-            if ($const->attributes !== []) { $cd->constAttributes[$const->name] = $this->attrNames($const->attributes); }
+            // A reflection row for every constant that is not a plain public one, attributed or not.
+            $vis = $const->visibility === '' ? 'public' : $const->visibility;
+            if ($const->attributes !== [] || $vis !== 'public' || $const->isFinal) {
+                $cd->constAttributes[$const->name] = $this->attrNames($const->attributes);
+                $cd->constModifiers[$const->name] = [$vis, $const->isFinal];
+            }
         }
         $cd->isFinal = $decl->isFinal;
         $cd->isReadonlyClass = $decl->isReadonly;

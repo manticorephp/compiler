@@ -241,3 +241,20 @@ function __mc_int_div(int $a, int $b): int|float
     }
     return $a % $b === 0 ? \intdiv($a, $b) : (float)$a / (float)$b;
 }
+
+/** PHP 8.6 `clamp()`. */
+function clamp(mixed $value, mixed $min, mixed $max): mixed
+{
+    if (\is_float($min) && \is_nan($min)) {
+        throw new \ValueError('clamp(): Argument #2 ($min) must not be NAN');
+    }
+    if (\is_float($max) && \is_nan($max)) {
+        throw new \ValueError('clamp(): Argument #3 ($max) must not be NAN');
+    }
+    if ($max < $min) {
+        throw new \ValueError('clamp(): Argument #2 ($min) must be smaller than or equal to argument #3 ($max)');
+    }
+    if ($max < $value) { return $max; }
+    if ($value < $min) { return $min; }
+    return $value;
+}

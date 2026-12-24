@@ -38,6 +38,7 @@ final class Param
         public readonly Span $span,
         /** The param's own docblock: a promoted param's inline `@var` ({@see \Analyze\DocType::promotedVar}). */
         public readonly ?string $docComment = null,
+        public readonly string $promotedSetVisibility = '',
     ) {}
 
     /** The declared hint of a parameter that refuses null (`string`, `int|float`), '' otherwise: php 9's
