@@ -425,7 +425,8 @@ trait LowerExprs
             }
             if ($fnBare === 'get_defined_vars' && \count($expr->args) === 0) {
                 $this->sawExtract = true;
-                return new Block([new Call(ExtractScope::GDV_SITE, [], Type::unknown())], Type::unknown());
+                // A bare call, not a site block: every ownership predicate must see the +1 it returns.
+                return new Call(ExtractScope::GDV_SITE, [], Type::assoc(Type::string_(), Type::cell()));
             }
             if ($fnBare === 'compact' && \count($expr->args) >= 1) {
                 $names = [];
