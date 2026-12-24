@@ -25,7 +25,7 @@ final class Runtime
     public const RELEASE = '__nrt_str_release';
     /** (s, flags): the header remembers what a scan of all of `s` found ({@see StrHdr::mark}); a literal already knows. */
     public const MARK = '__nrt_str_mark';
-    /** (s): C had the address of `s` and may have written into it; a null, a literal and a header-less C string stay as they are. */
+    /** (s): C had the address of `s` and may have written into it; a null and a literal stay as they are. Never an address of C memory ({@see LowerBuiltins::ffiCall}). */
     public const MUTATED = '__nrt_str_mutated';
     public const CONCAT = '__nrt_concat';
     public const RESERVE = '__nrt_reserve';

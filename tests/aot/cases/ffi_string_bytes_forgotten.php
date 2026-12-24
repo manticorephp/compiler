@@ -49,3 +49,24 @@ $s = made(6, 'c');
 echo look($s), "\n";
 $g($s);
 echo look($s), "\n";
+
+// through an untyped parameter, a nullable one, call_user_func and a first-class callable
+function viaMixed(mixed $x): void { fb_memset($x, 0xFD, 1); }
+function viaNullable(?string $x): void { if ($x !== null) { fb_memset($x, 0xFC, 1); } }
+$s = made(6, 'd');
+echo look($s), "\n";
+viaMixed($s);
+echo look($s), "\n";
+$s = made(6, 'e');
+echo look($s), "\n";
+viaNullable($s);
+echo look($s), "\n";
+$s = made(6, 'f');
+echo look($s), "\n";
+call_user_func('fb_memset', $s, 0xFB, 1);
+echo look($s), "\n";
+$h = fb_memset(...);
+$s = made(6, 'g');
+echo look($s), "\n";
+$h($s, 0xFA, 1);
+echo look($s), "\n";

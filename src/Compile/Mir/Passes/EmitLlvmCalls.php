@@ -139,9 +139,10 @@ trait EmitLlvmCalls
      * each arg is coerced from its i64 carrier to the extern's C type, the
      * extern is called, and its result coerced back to i64. The extern is
      * declared once (deduped via libcExtra). Call sites are unchanged —
-     * they invoke `@manticore_<mangled>` like any other function.
+     * they invoke `@manticore_<mangled>` like any other function; one that hands C
+     * memory to a `string` parameter invokes the variant `$rawMask` names ({@see ffiCallee}).
      */
-    private function emitFfiWrapper(FunctionDef $fn): string
+    private function emitFfiWrapper(FunctionDef $fn, int $rawMask = 0): string
     {
         $cSym = $fn->ffiSymbol;
         // ICU renames its C API with the major version (`u_strToUpper_78`); the
@@ -170,8 +171,8 @@ trait EmitLlvmCalls
         // defined in ONE module and referenced across the .o boundary; it must stay
         // external, or `--gc-sections` drops the linkonce copy and the reference
         // goes undefined. Bodies are deterministic per C symbol → ODR-safe.
-        $ffiLinkage = $fn->isPrelude ? 'linkonce_odr ' : '';
-        $out = 'define ' . $ffiLinkage . 'i64 @manticore_' . $this->mangle($fn->name) . '(' . $paramSig . ") {\nentry:\n";
+        $ffiLinkage = $fn->isPrelude || $rawMask !== 0 ? 'linkonce_odr ' : '';
+        $out = 'define ' . $ffiLinkage . 'i64 @manticore_' . $this->mangle($fn->name) . self::ffiVariantSuffix($rawMask) . '(' . $paramSig . ") {\nentry:\n";
         $cargs = [];
         // C may write into a string it is handed: after the call its header knows nothing about the bytes any more
         $mutated = '';
@@ -183,7 +184,7 @@ trait EmitLlvmCalls
                 $r = $this->ssa->allocReg();
                 $out .= '  ' . $r . ' = inttoptr i64 ' . $src . " to ptr\n";
                 $cargs[] = 'ptr ' . $r;
-                if ($p->type->kind === Type::KIND_STRING) { $mutated .= '  call void @__mir_str_mutated(ptr ' . $r . ")\n"; }
+                if ($p->type->kind === Type::KIND_STRING && (($rawMask >> $idx) & 1) === 0) { $mutated .= '  call void @__mir_str_mutated(ptr ' . $r . ")\n"; }
             } elseif ($ct === 'double') {
                 $r = $this->ssa->allocReg();
                 $out .= '  ' . $r . ' = bitcast i64 ' . $src . " to double\n";
@@ -336,6 +337,45 @@ trait EmitLlvmCalls
      * The closure value is the struct ptr; the fn itself is the
      * top-level `__closure_N` synthesised at lowering.
      */
+    /**
+     * The wrapper a call of `$fname` with `$args` invokes. C may write into a PHP string it is handed, so the wrapper
+     * forgets what the string's header caches; an argument that is an address of C memory (`\Ffi\Ptr`, an int) has no
+     * header, and what lies in front of it is not ours to read or write. Only the call site knows which it is: it names
+     * the variant that leaves those parameters alone. An erased word is taken for a string.
+     * @param Node[] $args
+     */
+    private function ffiCallee(string $fname, array $args): string
+    {
+        $sym = $this->mangle($fname);
+        $fn = $this->ffiFns[$fname] ?? null;
+        if ($fn === null) { return $sym; }
+        $mask = 0;
+        foreach ($fn->params as $i => $p) {
+            if ($p->type->kind !== Type::KIND_STRING || $args === []) { continue; }
+            $a = $args[$i] ?? $args[\count($args) - 1];
+            $t = $a->type;
+            if ($a->kind === Node::KIND_SPREAD) { $t = $a->operand->type->element ?? Type::unknown(); }
+            elseif (!isset($args[$i])) { continue; }
+            if ($t->kind !== Type::KIND_STRING && $t->kind !== Type::KIND_CELL && $t->kind !== Type::KIND_UNKNOWN) { $mask |= 1 << $i; }
+        }
+        if ($mask === 0) { return $sym; }
+        $sym .= self::ffiVariantSuffix($mask);
+        if (!isset($this->ffiVariants[$sym])) {
+            $this->ffiVariants[$sym] = true;
+            $ssa = $this->ssa;
+            $this->ssa = new SsaBuilder();
+            $this->ssa->reset();
+            $this->dynfExtraBodies .= $this->emitFfiWrapper($fn, $mask) . "\n";
+            $this->ssa = $ssa;
+        }
+        return $sym;
+    }
+
+    private static function ffiVariantSuffix(int $rawMask): string
+    {
+        return $rawMask === 0 ? '' : '__raw' . (string)$rawMask;
+    }
+
     /** How a closure env word of static type `$t` is read back into a cell ({@see biMcReflCloCap}). */
     private function capKindOf(Type $t): int
     {
@@ -1092,7 +1132,7 @@ trait EmitLlvmCalls
                     $argList .= 'i64 ' . $val;
                 }
                 $reg = $this->ssa->allocReg();
-                $out .= '  ' . $reg . ' = call i64 @manticore_' . $this->mangle($fname) . '(' . $argList . ")\n";
+                $out .= '  ' . $reg . ' = call i64 @manticore_' . $this->ffiCallee($fname, $iv->args) . '(' . $argList . ")\n";
                 $this->lastValue = $reg;
                 $this->lastValueType = 'i64';
             } else {
@@ -7604,7 +7644,7 @@ trait EmitLlvmCalls
         $ptypes = $this->sigs->paramTypes[$c->function] ?? [];
         $ai = 0;
         $omitRefDrops = '';
-        $this->argsRenderScalars = !isset($this->ffiFnNames[$c->function]) && $ptypes !== [];
+        $this->argsRenderScalars = !isset($this->ffiFns[$c->function]) && $ptypes !== [];
         // Fresh string-temp arg carriers freed after the call: a borrow the
         // callee retains if it keeps it (the +1 convention), so the caller's
         // transient is dead once the call returns.
@@ -7832,7 +7872,7 @@ trait EmitLlvmCalls
                 if ($hold !== '') { $out .= $hold; $tmpHeld = $tmpHeld + 1; }
             }
         }
-        $out .= '  ' . $reg . ' = call i64 @manticore_' . $mangled
+        $out .= '  ' . $reg . ' = call i64 @manticore_' . $this->ffiCallee($c->function, $callArgs)
               . '(' . $argList . ")" . ($tmpHeld > 0 ? ' ;!t' : '') . "\n";
         if ($btName !== '') { $out .= $this->btPop(); }
         $out .= $omitRefDrops;

@@ -58,9 +58,10 @@ data +  0 : bytes...
 The two content bits are set only by code that scanned every byte (`Runtime\Unsafe\utf8_mark`, rc > 0) or baked into a
 literal; they are never copied from another string. They are cleared with the hash by every in-place change: `.=`
 (native `Lower` self-append, `LowerObjects` property append; LLVM `__mir_str_set_len`), `$s[i] = c` (`__nrt_x_str_set`,
-`__mir_str_set_char`), and every FFI call that takes the string (`__nrt_str_mutated`, `__mir_str_mutated`): preg_* passes
+`__mir_str_set_char`), and every FFI call handed the string (`__nrt_str_mutated`, `__mir_str_mutated`; not for a `\Ffi\Ptr` or int argument,
+which has no header): preg_* passes
 a valid subject with PCRE2_NO_UTF_CHECK, so a missed clear is an out-of-bounds read. Cases: `str_utf8_bits_mutate`,
-`ffi_string_bytes_forgotten`. `tools/check_string_header.sh` keeps the word behind the two `StrHdr` classes.
+`ffi_string_bytes_forgotten`, `ffi_c_memory_as_string`, `ffi_c_page_as_string`. `tools/check_string_header.sh` keeps the word behind the two `StrHdr` classes.
 
 `cap` is what makes amortized `.=` possible: the append happens in place when `rc == 1` and
 `len + addlen < cap`. Immortal strings (literals, arena) carry `rc = -1` and still carry a

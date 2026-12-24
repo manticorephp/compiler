@@ -296,10 +296,20 @@ return substr($buf, 0, $n);      // owned, rc-headered string — safe to return
 ```
 
 **C writing into a PHP string.** A string's header caches its hash and what is known about its bytes (valid UTF-8, ASCII
-only), and `mb_*` and `preg_*` trust it. Every FFI call forgets that cache for each `string` argument when it returns, so a
-callee may write into the buffer it was handed. Not covered: C keeping the pointer and writing after the call returned,
-and writing through an address taken with `str_bytes()` (`poke_*`, a `\Ffi\Ptr` parameter). Hand such a string to the
-filling call itself, as `string`, or fill a raw buffer and copy it with `str_from_buffer`.
+only), and `mb_*` and `preg_*` trust it. Every FFI call forgets that cache for each PHP string argument when it returns, so a
+callee may write into the buffer it was handed. Not covered:
+
+- C keeping the pointer and writing after the call returned;
+- writing through an address taken with `str_bytes()` (`poke_*`, a `\Ffi\Ptr` parameter);
+- a PHP callback that C calls after it wrote into the string and before the call returns (`qsort` over a string's own
+  bytes): in the callback, `mb_*`, `preg_*` and an array lookup may still answer for the old bytes.
+
+Hand such a string to the filling call itself, as `string`, and look at it only after the call, or fill a raw buffer and
+copy it with `str_from_buffer`.
+
+A `string` parameter also takes an address of C memory (`\Ffi\Ptr`, `int`): nothing in front of it is read or written.
+The binding must see that type, so call it by name. Through a first-class callable (`strnlen(...)`) or any PHP `string`
+variable the address passes for a PHP string.
 
 `substr` and friends allocate a properly headered string; the raw `calloc` block is left alone
 (the compiler does not refcount FFI-call results). Returning the raw buffer directly would let

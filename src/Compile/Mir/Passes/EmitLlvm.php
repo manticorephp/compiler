@@ -575,8 +575,10 @@ final class EmitLlvm implements EmitVisitor
     private array $countReadInlineNames = [];
     /** @var array<string, \Compile\Mir\FunctionDef> reified spec method name → its def, each with claimed params ({@see ResolveOverloads::claimRoute}) */
     private array $claimedFns = [];
-    /** @var array<string, bool> FFI bindings (`#[Ffi\Symbol]`): a pointer arrives as an int */
-    private array $ffiFnNames = [];
+    /** @var array<string, \Compile\Mir\FunctionDef> FFI bindings (`#[Ffi\Symbol]`): a pointer arrives as an int */
+    private array $ffiFns = [];
+    /** @var array<string, bool> wrapper variants already emitted ({@see ffiCallee}) */
+    private array $ffiVariants = [];
     /** The call being argued is a direct call to a PHP (non-FFI) function
      *  whose declared params are its own ({@see unboxCellArg}). */
     private bool $argsRenderScalars = false;
@@ -949,7 +951,7 @@ final class EmitLlvm implements EmitVisitor
             if ($fn->usesFuncArgs) { $this->rt->needsFuncArgs = true; }
             $this->definedFns[$this->mangle($fn->name)] = true;
             if ($fn->claimParams !== []) { $this->claimedFns[$fn->name] = $fn; }
-            if ($fn->ffiSymbol !== null) { $this->ffiFnNames[$fn->name] = true; }
+            if ($fn->ffiSymbol !== null) { $this->ffiFns[$fn->name] = $fn; }
             if ($fn->name === '__main') { $this->moduleHasMain = true; }
             // The demand-gated fiber prelude is present iff the program uses
             // \Fiber ⇒ settle needsFibers BEFORE the preamble emits its module
@@ -1021,6 +1023,7 @@ final class EmitLlvm implements EmitVisitor
         $this->scmpSyms = [];
         $this->scmpExtraBodies = '';
         $this->dynfThunks = [];
+        $this->ffiVariants = [];
         $this->dyncallSyms = [];
         $this->dynfTables = [];
         $this->dynfExtraBodies = '';

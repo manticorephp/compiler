@@ -55,7 +55,9 @@ final class StrHdr
      * `__mir_str_utf8(s) -> i64`: the content bits of the word ({@see \Runtime\Unsafe\utf8_flags});
      * `__mir_str_utf8_mark(s, flags)`: add them to a heap string (a literal already knows);
      * `__mir_str_mutated(s)`: C had the address of `s` and may have written into it.
-     * Each tests the header the way `__mir_strlen` does first: a null or a header-less C string answers 0 and is left alone.
+     * Each tests the header the way `__mir_strlen` does first, so a null or a literal is left alone. That test is a guess for
+     * an address of C memory, whose words may pass it and whose previous page may not be mapped: it is never handed here
+     * ({@see \Compile\Mir\Passes\EmitLlvmCalls::ffiCallee}).
      */
     public static function helpers(): string
     {

@@ -2420,8 +2420,8 @@ trait LowerBuiltins
             $d = $this->call($sym, $vals, $rt === 'void' ? '' : ($rt === 'double' ? 'f' : 'i'));
         }
         foreach ($n->args as $i => $a) {
-            // C may have written into a string it was handed
-            if ($fd->params[$i]->type->kind === Type::KIND_STRING && !($a instanceof \Compile\Mir\StringConst)) {
+            // C may have written into a string it was handed; an address of C memory (`Ffi\Ptr`, an int) has no header
+            if ($fd->params[$i]->type->kind === Type::KIND_STRING && self::kind($a->type) !== 'i' && !($a instanceof \Compile\Mir\StringConst)) {
                 $this->call(Runtime::MUTATED, [$vals[$i]], '');
             }
         }
