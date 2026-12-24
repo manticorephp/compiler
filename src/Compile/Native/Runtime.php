@@ -1400,6 +1400,13 @@ final class Runtime
         $b->at($ok);
         $l = $b->ld($s, MemoryAbi::STRING_LEN_OFFSET);
         $d = $b->call(self::ALLOC, [$b->op('mul', $l, $n)]);
+        $one = $b->block();
+        $many = $b->block();
+        $b->cbr('eq', $l, 1, true, $one, $many);
+        $b->at($one);
+        $b->call('memset', [$d, $b->ldb($s), $n], false);
+        $b->ret($d);
+        $b->at($many);
         $p = $b->f->newVreg();
         $b->mov($p, $d);
         $i = $b->k(0);
