@@ -1,0 +1,48 @@
+bool(true)
+array(0) {
+}
+bool(true)
+__construct() false -
+__unserialize(array $data) false void
+fromSeconds(int $seconds, int $nanoseconds) true Time\Duration
+fromNanoseconds(int $nanoseconds) true Time\Duration
+fromMicroseconds(int $microseconds) true Time\Duration
+fromMilliseconds(int $milliseconds) true Time\Duration
+fromMinutes(int $minutes) true Time\Duration
+fromHours(int $hours) true Time\Duration
+fromIso8601DurationString(string $specification) true Time\Duration
+negate() false Time\Duration
+absolute() false Time\Duration
+add(Time\Duration $duration) false Time\Duration
+sub(Time\Duration $duration) false Time\Duration
+multiplyBy(int $factor) false Time\Duration
+divideBy(int $divisor) false Time\Duration
+compare(Time\Duration $a, Time\Duration $b) true int
+int $seconds
+int $nanoseconds
+bool $negative
+bool(false)
+string(9) "Exception"
+DateTimeImmutable::modify falsetrue r=- t=static
+DateTimeImmutable::add falsetrue r=- t=static
+DateTimeImmutable::sub falsetrue r=- t=static
+DateTimeImmutable::setTimezone falsetrue r=- t=static
+DateTimeImmutable::setTime falsetrue r=- t=static
+DateTimeImmutable::setDate falsetrue r=- t=static
+DateTimeImmutable::setISODate falsetrue r=- t=static
+DateTimeImmutable::setTimestamp falsetrue r=- t=static
+DateTimeImmutable::setMicrosecond truefalse r=static t=-
+DateTimeImmutable::createFromInterface falsetrue r=- t=static
+DateTimeImmutable::__set_state falsetrue r=- t=static
+DateTime::modify falsetrue r=- t=DateTime
+DateTime::add falsetrue r=- t=DateTime
+DateTime::sub falsetrue r=- t=DateTime
+DateTime::setTimezone falsetrue r=- t=DateTime
+DateTime::setTime falsetrue r=- t=DateTime
+DateTime::setDate falsetrue r=- t=DateTime
+DateTime::setISODate falsetrue r=- t=DateTime
+DateTime::setTimestamp falsetrue r=- t=DateTime
+DateTime::setMicrosecond truefalse r=static t=-
+DateTime::createFromInterface falsetrue r=- t=static
+DateTime::__set_state falsetrue r=- t=DateTime
+DateTimeImmutable DateTimeImmutable 2026-01-02T03:04:05+00:00

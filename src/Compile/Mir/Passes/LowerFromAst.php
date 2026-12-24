@@ -655,6 +655,8 @@ final class LowerFromAst implements Pass
     public string $randomSrc = '';
     /** ext/bcmath (BcMath\Number) — DEMAND-GATED braced-namespace tree. */
     public string $bcmathSrc = '';
+    /** PHP 8.6 Time\Duration — DEMAND-GATED braced-namespace tree. */
+    public string $timeSrc = '';
     public string $sortDirectionSrc = '';
     /** Manticore\Overloadable — the operator-overloading interface (braced namespace). */
     public string $overloadSrc = '';

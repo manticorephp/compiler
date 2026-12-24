@@ -1,0 +1,47 @@
+"PT0S": 0,0
+"PT1S": 1,0
+"PT1H": 3600,0
+"PT1M": 60,0
+"PT1H2M3S": 3723,0
+"PT90M": 5400,0
+"PT25H": 90000,0
+"P0D": 0,0
+"PT0H0M0S": 0,0
+"PT01S": 1,0
+"P0Y0M0W0DT1S": 1,0
+"\tPT1S\n": 1,0
+",PT1S,,": 1,0
+"P0000-00-00T04:05:06": 14706,0
+"P0001-02-03T04:05:06": The ISO 8601 duration string may only contain the time (T) aspect
+"P1D": The ISO 8601 duration string may only contain the time (T) aspect
+"P1W": The ISO 8601 duration string may only contain the time (T) aspect
+"P1Y": The ISO 8601 duration string may only contain the time (T) aspect
+"P1M": The ISO 8601 duration string may only contain the time (T) aspect
+"P1DT1H": The ISO 8601 duration string may only contain the time (T) aspect
+"P1W1D": The ISO 8601 duration string may only contain the time (T) aspect
+"PT": The ISO 8601 duration string could not be parsed
+"P": The ISO 8601 duration string could not be parsed
+"": The ISO 8601 duration string could not be parsed
+"P0DT": The ISO 8601 duration string could not be parsed
+"pt1s": The ISO 8601 duration string could not be parsed
+"PT1s": The ISO 8601 duration string could not be parsed
+"PT-1S": The ISO 8601 duration string could not be parsed
+"-PT1S": The ISO 8601 duration string could not be parsed
+"PT 1S": The ISO 8601 duration string could not be parsed
+"PT1.5S": The ISO 8601 duration string could not be parsed
+"PT1,5S": The ISO 8601 duration string could not be parsed
+"PT3S2M": The ISO 8601 duration string could not be parsed
+"PT1M1M": The ISO 8601 duration string could not be parsed
+"P1D1W": The ISO 8601 duration string could not be parsed
+"PT1": The ISO 8601 duration string could not be parsed
+"PT1S x": The ISO 8601 duration string could not be parsed
+"PT1S\u0000": The ISO 8601 duration string could not be parsed
+"PT000000000001S": 1,0
+"PT0000000000001S": The ISO 8601 duration string could not be parsed
+"PT9223372035S": 9223372035,0
+"PT9223372036S": The maximum representable range is 9_223_372_035 seconds (roughly 292 years)
+"PT99999999999999999999S": The ISO 8601 duration string could not be parsed
+"PT2562047H": 9223369200,0
+"PT2562048H": The maximum representable range is 9_223_372_035 seconds (roughly 292 years)
+"P0000-13-00T00:00:00": The ISO 8601 duration string could not be parsed
+"P0000-00-00T99:99:99": The ISO 8601 duration string could not be parsed
