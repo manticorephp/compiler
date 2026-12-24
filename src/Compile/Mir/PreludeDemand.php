@@ -106,16 +106,24 @@ final class PreludeDemand
         return false;
     }
 
-    /** `X::getTrace(`, or a string literal that is exactly a trace query's name, wherever it stands: a callable `$f()` or `$e->$m()` may reach. */
-    private bool $traceLit = false;
+    private const TRACE = ['gettrace' => true, 'gettraceasstring' => true, 'debug_backtrace' => true, 'debug_print_backtrace' => true];
+
+    /** @var array<string, bool> the {@see TRACE} names used other than by a plain call: spelled by a string ({@see LiteralNames}) that may be called, or `X::name(` */
+    private array $traceNames = [];
+
+    /** The program calls `debug_backtrace`, or spells it in a string it may call. */
+    public function queriesBacktrace(): bool
+    {
+        return isset($this->traceNames['debug_backtrace']) || isset($this->calls['debug_backtrace']);
+    }
 
     /**
-     * The program queries a call stack: it calls one of the four trace functions / methods or spells one in a string literal. A
-     * dynamic call alone does not count: a name put together at run time gets an empty trace (docs/differences.md).
+     * The program queries a call stack. A dynamic call alone does not count: a name put together from run-time data gets an empty
+     * trace (docs/differences.md).
      */
     public function queriesTrace(): bool
     {
-        return $this->traceLit || $this->callsAnyMethod(['getTrace', 'getTraceAsString'])
+        return $this->traceNames !== [] || $this->callsAnyMethod(['getTrace', 'getTraceAsString'])
             || $this->callsAny(['debug_backtrace', 'debug_print_backtrace']);
     }
 
@@ -150,7 +158,14 @@ final class PreludeDemand
      */
     private static function literalUsedAsCallable(array $toks, int $i): bool
     {
-        if ($i < 1 || \preg_match('/^["\']\\\\?[A-Za-z_][A-Za-z0-9_]*["\']$/', $toks[$i]->lexeme) !== 1) { return false; }
+        return \preg_match('/^["\']\\\\?[A-Za-z_][A-Za-z0-9_]*["\']$/', $toks[$i]->lexeme) === 1 && self::callablePosition($toks, $i)
+            && ($i + 1 >= \count($toks) || $toks[$i + 1]->kind !== TokenKind::Dot);
+    }
+
+    /** @param Token[] $toks */
+    private static function callablePosition(array $toks, int $i): bool
+    {
+        if ($i < 1) { return false; }
         $p = $toks[$i - 1];
         if ($p->kind === TokenKind::Equals || $p->kind === TokenKind::Question || $p->kind === TokenKind::Colon) { return true; }
         if ($p->kind === TokenKind::Keyword) { return \strtolower($p->lexeme) === 'return'; }
@@ -457,6 +472,10 @@ final class PreludeDemand
         while ($i < $n) {
             $t = $toks[$i];
             $kind = $t->kind;
+            if ($kind === TokenKind::StringLiteral) {
+                $v = \strtolower(\ltrim(\substr($t->lexeme, 1, -1), '\\'));
+                if (isset(self::TRACE[$v]) && !LiteralNames::isData($toks, $i, $i, $n)) { $this->traceNames[$v] = true; }
+            }
             if ($kind === TokenKind::Variable) {
                 $this->vars[$t->lexeme] = true;
                 $i = $i + 1;
@@ -465,9 +484,6 @@ final class PreludeDemand
             if ($kind === TokenKind::StringLiteral) {
                 if (!$this->mysqliLit && \preg_match('/^["\']\\\\{0,2}mysqli(_\\w+)?["\']$/i', $t->lexeme) === 1 && self::literalUsedAsName($toks, $i)) {
                     $this->mysqliLit = true;
-                }
-                if (!$this->traceLit && \preg_match('/^["\']\\\\{0,2}(getTrace|getTraceAsString|debug_backtrace|debug_print_backtrace)["\']$/i', $t->lexeme) === 1) {
-                    $this->traceLit = true;
                 }
                 $this->walkInterpolation($t->lexeme);
                 if (self::literalUsedAsCallable($toks, $i)) {
@@ -505,6 +521,11 @@ final class PreludeDemand
             $pm = $i > 0 ? $toks[$i - 1]->kind : '';
             if ($pm !== TokenKind::Arrow && $pm !== TokenKind::NullsafeArrow && $pm !== TokenKind::DoubleColon) { $this->globalNames[$lower] = true; }
             if ($lower === 'pdo') { $this->noteDsnSite($toks, $i, $n); }
+            // `use function f as g;`: `g()` calls f
+            if ($i > 1 && $i + 1 < $n && $toks[$i - 1]->kind === TokenKind::Keyword && \strtolower($toks[$i - 1]->lexeme) === 'function'
+                && $toks[$i - 2]->kind === TokenKind::Keyword && \strtolower($toks[$i - 2]->lexeme) === 'use' && \strtolower($toks[$i + 1]->lexeme) === 'as') {
+                $this->calls[$lower] = true;
+            }
             if ($i + 1 >= $n || $toks[$i + 1]->kind !== TokenKind::OpenParen) {
                 $i = $i + 1;
                 continue;
@@ -527,7 +548,7 @@ final class PreludeDemand
                 $this->methods[$lower] = true;
             } elseif ($pk === TokenKind::DoubleColon) {
                 // `Foo::name(` — a static call, not the global function; `parent::getTrace()` is the method.
-                if ($lower === 'gettrace' || $lower === 'gettraceasstring') { $this->traceLit = true; }
+                if (isset(self::TRACE[$lower])) { $this->traceNames[$lower] = true; }
             } elseif ($pk === TokenKind::Keyword && ($pw === 'function' || $pw === 'new')) {
                 // a definition / a constructor.
             } else {

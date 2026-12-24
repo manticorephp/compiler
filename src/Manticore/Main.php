@@ -5792,7 +5792,7 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         || $demand->mentionsAny(['Normalizer', 'IntlException', 'IntlIterator']);
     // WeakMap / WeakReference: two global class names php owns outright.
     \Compile\Debug::$lazyObjects = $demand->mentionsAny(['newLazyGhost']);
-    \Compile\Debug::$btObjects = $demand->calls('debug_backtrace');
+    \Compile\Debug::$btObjects = $demand->queriesBacktrace();
     $useWeak = \Compile\Debug::$lazyObjects || $demand->mentionsAny(['WeakMap', 'WeakReference']);
     // (the native printers, prelude/native/printers.php, call the prelude bodies by their own names)
     $useVarDump = $demand->callsAny(['var_dump', '__mir_var_dump']);
