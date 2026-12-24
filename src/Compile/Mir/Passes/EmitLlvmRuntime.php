@@ -2869,6 +2869,12 @@ trait EmitLlvmRuntime
             } elseif ($cmpMark === 'CompareNone') {
                 // php's class has no properties: two instances are equal
                 // whatever hidden state this one keeps (a HashContext).
+            } elseif (($view = $this->resolveMethodClass($cls->name, '__mcCompareView')) !== '') {
+                // php's own compare handler (Time\Duration): the class builds its view.
+                $csym = \Compile\Mir\RuntimeLibrary::cmpViewFnSymbol((int)$id);
+                $defs .= 'define i64 ' . $csym . "(ptr %o) {\nentry:\n  %oi = ptrtoint ptr %o to i64\n"
+                    . '  %cvi = call i64 @manticore_' . $this->mangle($view) . "____mcCompareView(i64 %oi)\n  ret i64 %cvi\n}\n";
+                $cmpViewFld = 'ptr ' . $csym;
             } elseif (($hasProps || $cls->usesBag()) && !$cls->isStruct) {
                 $keyed = $this->cmpKeyProps($cls);
                 if ($keyed !== []) { $cmpGroup = \Compile\MemoryAbi::CMP_GROUP_KEYED; }

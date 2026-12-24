@@ -380,6 +380,7 @@ final class LibrarySymbols
             "pcntl.php",
             "random.php",
             "bcmath.php",
+            "time.php",
             "overloadable.php",
             // Function-only prelude files. Omitting these is invisible in a normal
             // build (they are injected on demand all the same) but makes the

@@ -3218,7 +3218,8 @@ trait LowerCells
         $plain = [];
         foreach ($this->usedClasses as $c => $_) {
             $mark = $this->cmpMark((string)$c);
-            if ($mark === '' && $this->cmpKeys((string)$c) === []) {
+            $view = $this->ct->methodFn((string)$c, '__mcCompareView');
+            if ($mark === '' && $view === '' && $this->cmpKeys((string)$c) === []) {
                 $plain[$this->ct->classId($c)] = $this->ocmpTable((string)$c);
                 continue;
             }
@@ -3246,7 +3247,11 @@ trait LowerCells
                 $b->at($n1);
                 continue;
             }
-            $this->ocmpKeyed($b, $x, $y, (string)$c, (string)$c, $mode, $same);
+            if ($view !== '') {
+                $this->ocmpView($b, $x, $y, $view, $mode);
+            } else {
+                $this->ocmpKeyed($b, $x, $y, (string)$c, (string)$c, $mode, $same);
+            }
             $b->at($n1);
         }
         if ($plain !== []) {
@@ -3263,6 +3268,32 @@ trait LowerCells
         $b->emit(new LirOp('lsli', $unc, [$order], 1));
         $b->ret($unc);
         return $b->f;
+    }
+
+    /** A class with its own compare handler (`__mcCompareView`, Time\Duration): compare the two arrays it builds. */
+    private function ocmpView(LirBuilder $b, int $x, int $y, string $view, int $mode): void
+    {
+        $vx = $b->call(self::symbol($view), [$x]);
+        $this->ocmpLeave($b);
+        $vy = $b->call(self::symbol($view), [$y]);
+        $this->ocmpLeave($b);
+        $ax = $this->ocmpBox($b, $vx, $b->k(1));
+        $ay = $this->ocmpBox($b, $vy, $b->k(1));
+        $m = $b->k((CellRuntime::K_CELL << 4) | (CellRuntime::K_CELL << 8));
+        $isO = $b->block();
+        $isE = $b->block();
+        $b->cbr('eq', $mode, ArrayRuntime::CMP_ORDER, true, $isO, $isE);
+        foreach ([[$isE, CellRuntime::EQ], [$isO, CellRuntime::CMP]] as [$blk, $fn]) {
+            $b->at($blk);
+            $r = $b->call($fn, [$ax, $ay, $m]);
+            // ponytail: an int view cannot throw; an exception here would only leak the two arrays.
+            $this->ocmpLeave($b);
+            $b->call(CellRuntime::DROP, [$ax]);
+            $this->ocmpLeave($b);
+            $b->call(CellRuntime::DROP, [$ay]);
+            $this->ocmpLeave($b);
+            $b->ret($r);
+        }
     }
 
     private const OCMP_ROW = 40;

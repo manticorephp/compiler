@@ -745,6 +745,11 @@ class ReflectionClass
             ReflectionMethod::$__row = __mc_refl_row_at($base, $i);
             ReflectionMethod::$__h = $this->h;
             $m = new ReflectionMethod($this->name, __mc_refl_row_name($base, $i));
+            // The prelude's own helpers are not part of an internal class.
+            if (\str_starts_with($m->name, '__mc') && $m->isInternal()) {
+                $i = $i + 1;
+                continue;
+            }
             // php lists a parent's PRIVATE methods nowhere but on the parent.
             if ($m->isPrivate() && \strtolower($m->class) !== \strtolower($this->name)) {
                 $i = $i + 1;
@@ -1368,8 +1373,15 @@ class ReflectionMethod extends ReflectionFunctionAbstract
     /** An internal method's return type is tentative, not real, unless it is final / static / magic. */
     private function tentativeRet(): bool
     {
-        return __mc_refl_row_rettype($this->row) !== "" && !$this->isFinal() && !$this->isStatic()
-            && \substr($this->name, 0, 2) !== "__" && $this->isInternal();
+        if (__mc_refl_row_rettype($this->row) === "" || !$this->isInternal()) { return false; }
+        // Time\Duration (8.6) declares real types, not tentative ones.
+        if (\str_starts_with($this->class, 'Time\\')) { return false; }
+        // ext/date's static and magic methods are tentative too (not the 8.3+ ones).
+        if ($this->class === 'DateTime' || $this->class === 'DateTimeImmutable') {
+            $lc = \strtolower($this->name);
+            return $lc !== 'setmicrosecond' && $lc !== 'getmicrosecond' && $lc !== '__serialize' && $lc !== '__unserialize';
+        }
+        return !$this->isFinal() && !$this->isStatic() && \substr($this->name, 0, 2) !== "__";
     }
 
     public function hasReturnType(): bool
@@ -1394,7 +1406,7 @@ class ReflectionMethod extends ReflectionFunctionAbstract
         $nullable = false;
         if (\substr($t, 0, 1) === "?") { $nullable = true; $t = \substr($t, 1); }
         $lc = \strtolower($t);
-        if ($lc === "self" || $lc === "static") { $t = $this->class; }
+        if ($lc === "self") { $t = $this->class; }
         return __mc_refl_type_of($t, $nullable);
     }
 
