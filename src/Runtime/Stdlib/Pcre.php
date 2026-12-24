@@ -64,6 +64,9 @@ final class __McPcreCache
     public static array $code = [];
     /** @var array<int, int> code => 1 when it runs in UTF mode ({@see __preg_next}) */
     public static array $utf = [];
+    /** The pattern last asked about and its $utf: a loop over one pattern reads no map. */
+    public static int $utfOf = 0;
+    public static int $utfIs = 0;
     /** @var array<int, int> code => its idle match block ({@see __preg_md}) */
     public static array $idle = [];
     /** @var array<int, int> code => 1 when the pattern has named groups, else 0 ({@see __preg_name_map}) */
@@ -184,6 +187,34 @@ function __preg_offset(int $offset, int $len): int
 }
 
 /**
+ * pcre2_match of `$subject` from byte `$pos`: the group count (> 0), or PCRE2's negative code. Under /u PCRE2 scans the
+ * subject for malformed UTF-8 first, on every call; a string whose header knows it is valid skips that
+ * (PCRE2_NO_UTF_CHECK, 0x40000000), and a scan from offset 0 that found nothing wrong teaches the header.
+ */
+function __preg_exec(int $code, int $md, string $subject, int $len, int $pos, int $opt): int
+{
+    $scan = false;
+    if (($opt & 0x40000000) === 0) {
+        if (\Runtime\Unsafe\utf8_flags($subject) < 2) {
+            if (__McPcreCache::$utfOf !== $code) {
+                __McPcreCache::$utfOf = $code;
+                __McPcreCache::$utfIs = __McPcreCache::$utf[$code];
+            }
+            $scan = $pos === 0 && __McPcreCache::$utfIs === 1;
+        } elseif ($pos >= $len || (\ord($subject[$pos]) & 0xC0) !== 0x80) {
+            // not from inside a character: that is PCRE2's to refuse (BADUTFOFFSET)
+            $opt = $opt | 0x40000000;
+        }
+    }
+    $rc = \Runtime\Pcre\exec($code, \Runtime\Unsafe\addr($subject), $len, $pos, $opt, $md, __McPcreCache::$mctx);
+    // A C int came back in a 64-bit slot: keep the low 32 bits, sign-extend.
+    $rc = $rc & 0xFFFFFFFF;
+    if ($rc >= 0x80000000) { $rc = $rc - 0x100000000; }
+    if ($scan && $rc >= -1) { \Runtime\Unsafe\utf8_mark($subject, 2); }
+    return $rc;
+}
+
+/**
  * Whether `$pattern` matches `$subject` from `$offset`: 1 for a match, 0 for none,
  * -1 when the pattern does not compile or PCRE reports anything but "no match"
  * (a bad UTF-8 subject under /u, a match limit). preg_match does the same
@@ -200,12 +231,8 @@ function __preg_test(string $pattern, string $subject, int $offset = 0): int
     $len = \strlen($subject);
     $offset = \__preg_offset($offset, $len);
     $md = \__preg_md($code, 0);
-    $rc = \Runtime\Pcre\exec($code, $subject, $len, $offset, 0, $md, __McPcreCache::$mctx);
+    $rc = \__preg_exec($code, $md, $subject, $len, $offset, 0);
     \__preg_md($code, $md);
-    $rc = $rc & 0xFFFFFFFF;
-    if ($rc >= 0x80000000) {
-        $rc = $rc - 0x100000000;
-    }
     if ($rc > 0) {
         return 1;
     }
@@ -255,12 +282,7 @@ function preg_match(string $pattern, string $subject, #[RefOut] array<int, mixed
     $len = \strlen($subject);
     $offset = \__preg_offset($offset, $len);
     $md = \__preg_md($code, 0);
-    $rc = \Runtime\Pcre\exec($code, $subject, $len, $offset, 0, $md, __McPcreCache::$mctx);
-    // A C int came back in a 64-bit slot: keep the low 32 bits, sign-extend.
-    $rc = $rc & 0xFFFFFFFF;
-    if ($rc >= 0x80000000) {
-        $rc = $rc - 0x100000000;
-    }
+    $rc = \__preg_exec($code, $md, $subject, $len, $offset, 0);
     if ($rc <= 0) {
         // -1: no match; below that an error (a bad UTF-8 subject under /u, a
         // match limit) — php answers false and records it for preg_last_error.
@@ -407,17 +429,13 @@ function __preg_next(int $code, int $md, string $subject, int $len, int $pos, in
 {
     // NO_UTF_CHECK inside a character is undefined behaviour (\C can end there).
     if ($pos < $len && (\ord($subject[$pos]) & 0xC0) === 0x80) { $opt = $opt & ~0x40000000; }
-    $rc = \Runtime\Pcre\exec($code, $subject, $len, $pos, $opt, $md, __McPcreCache::$mctx);
-    $rc = $rc & 0xFFFFFFFF;                       // C int in an i64 slot
-    if ($rc >= 0x80000000) { $rc = $rc - 0x100000000; }
+    $rc = \__preg_exec($code, $md, $subject, $len, $pos, $opt);
     if ($rc === -1 && ($opt & 0x00000008) !== 0 && $pos < $len) {
         $pos = $pos + 1;
         if (__McPcreCache::$utf[$code] === 1) {
             while ($pos < $len && (\ord($subject[$pos]) & 0xC0) === 0x80) { $pos = $pos + 1; }
         }
-        $rc = \Runtime\Pcre\exec($code, $subject, $len, $pos, 0x40000000, $md, __McPcreCache::$mctx);
-        $rc = $rc & 0xFFFFFFFF;
-        if ($rc >= 0x80000000) { $rc = $rc - 0x100000000; }
+        $rc = \__preg_exec($code, $md, $subject, $len, $pos, 0x40000000);
     }
     if ($rc <= 0) {
         __McPcreCache::$err = \__preg_errcode($rc);   // <-1 = real error; -1 = nomatch
