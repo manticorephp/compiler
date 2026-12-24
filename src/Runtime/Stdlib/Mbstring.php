@@ -126,6 +126,7 @@ function __mc_mb_u8_scan(string $s): int
 function __mc_mb_u8_width(string $s): int
 {
     $n = \strlen($s);
+    if (\Runtime\Unsafe\utf8_flags($s) === 3) { return $n; }
     $p = \Runtime\Unsafe\addr($s);
     $i = 0;
     $width = 0;
@@ -327,10 +328,24 @@ function __mc_mb_u8_mblen(int $b): int
 /** Characters under the fast count: bytes of `[0, $to)` that are not 10xxxxxx. */
 function __mc_mb_u8_fastlen(string $s, int $to): int
 {
-    $c = 0;
+    if (\Runtime\Unsafe\utf8_flags($s) === 3) { return $to; }
+    $p = \Runtime\Unsafe\addr($s);
+    $c = $to;
     $i = 0;
+    while ($i + 8 <= $to) {
+        // a word at a time: per byte, bit 0 of $t says 10xxxxxx; up to 127 words sum in the byte lanes, then across them
+        $end = $to - 8 < $i + 1008 ? $to - 8 : $i + 1008;
+        $t = 0;
+        while ($i <= $end) {
+            $w = \Runtime\Unsafe\load_i64($p, $i);
+            $t = $t + (($w >> 7) & ~($w >> 6) & 0x0101010101010101);
+            $i = $i + 8;
+        }
+        $t = ($t & 0x00FF00FF00FF00FF) + (($t >> 8) & 0x00FF00FF00FF00FF);
+        $c = $c - ((\Manticore\wrapping_mul($t, 0x0001000100010001) >> 48) & 0xFFFF);
+    }
     while ($i < $to) {
-        if ((\ord($s[$i]) & 0xC0) !== 0x80) { $c = $c + 1; }
+        if ((\Runtime\Unsafe\load_u8($p, $i) & 0xC0) === 0x80) { $c = $c - 1; }
         $i = $i + 1;
     }
     return $c;
@@ -344,6 +359,10 @@ function __mc_mb_u8_fastlen(string $s, int $to): int
 function __mc_mb_u8_offset(string $s, int $offset): int
 {
     $n = \strlen($s);
+    if (\Runtime\Unsafe\utf8_flags($s) === 3) {
+        if ($offset > $n || $offset < -$n) { return -1; }
+        return $offset < 0 ? $n + $offset : $offset;
+    }
     if ($offset < 0) {
         $pos = $n;
         while ($offset < 0) {
@@ -393,12 +412,15 @@ function __mc_mb_find(string $h, string $nd, int $offset, bool $reverse): int
     return \__mc_mb_u8_fastlen($h, $at);
 }
 
-/** Character count of UTF-8 under the decoder. */
+/** Character count of UTF-8 under the decoder; the walk leaves what it found in the header. */
 function __mc_mb_u8_len(string $s): int
 {
     $n = \strlen($s);
+    $f = \Runtime\Unsafe\utf8_flags($s);
+    if ($f >= 2) { return $f === 3 ? $n : \__mc_mb_u8_fastlen($s, $n); }
     $i = 0;
     $c = 0;
+    $ok = true;
     while (true) {
         $r = \__native_backend() && ($i >= $n || \ord($s[$i]) >= 0x80) ? $i : \__mc_mb_ascii_run($s, $i, $n);
         $c = $c + ($r - $i);
@@ -411,9 +433,11 @@ function __mc_mb_u8_len(string $s): int
             continue;
         }
         $next = \__mc_mb_u8_step($s, $i, $n);
+        if ($next < 0) { $ok = false; }
         $i = $next < 0 ? -$next : $next;
         $c = $c + 1;
     }
+    if ($ok) { \Runtime\Unsafe\utf8_mark($s, $c === $n ? 3 : 2); }
     return $c;
 }
 
@@ -441,6 +465,7 @@ function __mc_mb_seek(int $w, string $s, int $from, int $chars): int
 {
     $n = \strlen($s);
     if ($w > 0) {
+        if ($chars >= $n - $from) { return $n; }
         $at = $from + $chars * $w;
         return $at > $n ? $n : $at;
     }
@@ -496,8 +521,9 @@ function __mc_mb_substr(string $enc, int $kind, string $s, int $start, ?int $len
         $r = \__mc_mb_range(0, $u, $start, $length);
         return (string)\__mc_mb_enc8($enc, \substr($u, $r[0], $r[1] - $r[0]));
     }
-    $r = \__mc_mb_range(\__mc_mb_unit_width($enc, $kind), $s, $start, $length);
-    if ($kind === 0) { return \__mc_mb_scrub_range(0, $s, $r[0], $r[1]); }
+    $f = $kind === 0 ? \Runtime\Unsafe\utf8_flags($s) : 0;
+    $r = \__mc_mb_range($f === 3 ? 1 : \__mc_mb_unit_width($enc, $kind), $s, $start, $length);
+    if ($kind === 0 && $f < 2) { return \__mc_mb_scrub_range(0, $s, $r[0], $r[1]); }
     return \substr($s, $r[0], $r[1] - $r[0]);
 }
 
