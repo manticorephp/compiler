@@ -5099,6 +5099,8 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
     // Io\Poll (PHP 8.6 fd-readiness multiplexer) — DEMAND-GATED, namespaced class
     // tree (braced namespaces isolate it in the prelude blob).
     $ioPollSrc = prelude_src_or_empty("io_poll.php");
+    // PHP 8.6 stream error API — DEMAND-GATED.
+    $streamErrorsSrc = prelude_src_or_empty("stream_errors.php");
     // Error / exception handlers + the shutdown queue. Gated on a CALL, like
     // array_fns: the handlers hold CALLABLES, so the file cannot live in the
     // stdlib .o, and a program that never touches them must not carry the
@@ -5301,6 +5303,11 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
     // `new \Io\Poll\Context`, a `use Io\Poll\...`, or `new StreamPollHandle` all
     // mention one of these identifiers.
     $useIoPoll = $demand->mentionsAny(['StreamPollHandle', 'Poll', 'IoException']);
+    // The `error_handler` context option alone names no class of the API.
+    $useStreamErrors = $demand->mentionsAny(['StreamError', 'StreamException', 'StreamErrorMode', 'StreamErrorStore',
+            'StreamErrorCode', 'stream_last_errors', 'stream_clear_errors'])
+        || ($demand->mentions('error_handler:literal')
+            && $demand->callsAny(['stream_context_create', 'stream_context_set_option', 'stream_context_set_options']));
     // The error/shutdown family. `trigger_error` is included even though the
     // lowering rewrites it to `__mc_trigger_error` — the gate reads the SOURCE,
     // which still spells the php name.
@@ -5996,6 +6003,7 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         // the native backend has its own \Fiber (prelude/native/fiber.php, from the stdlib unit by demand)
         $lower->fiberSrc = $useFiber && CompileArgs::$backend !== "native" ? $fiberSrc : "";
         $lower->ioPollSrc = $useIoPoll ? $ioPollSrc : "";
+        $lower->streamErrorsSrc = $useStreamErrors ? $streamErrorsSrc : "";
         $lower->errorsSrc = $useErrors ? $errorsSrc : "";
         $lower->obSrc = $useOb ? $obSrc : "";
         $lower->autoloadSrc = $useAutoload ? $autoloadSrc : "";

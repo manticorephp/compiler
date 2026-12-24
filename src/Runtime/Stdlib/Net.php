@@ -756,6 +756,48 @@ function __mc_tls_handshake(\Resource $sock, string $host, bool $verifyPeer = tr
  * toggles ssl.verify_peer / verify_peer_name per-socket.
  * @return \Resource|false
  */
+/** $sock is \Resource-typed: the connect result is a cell. */
+function __mc_sockopt_apply_res(\Resource $sock, \Resource $context): void
+{
+    \__mc_sockopt_apply($sock->addr, $context);
+}
+
+/** `setsockopt` of a plain int. */
+function __mc_sockopt_int(int $fd, int $level, int $name, int $value): void
+{
+    $p = \Runtime\Libc\calloc(4, 1);
+    if ($p === null) { return; }
+    \poke_i32($p, 0, $value);
+    \Runtime\Libc\sys_setsockopt($fd, $level, $name, $p, 4);
+    \Runtime\Libc\free($p);
+}
+
+/** The context's `socket` options that are plain setsockopt calls (php 8.6). */
+function __mc_sockopt_apply(int $fd, mixed $context): void
+{
+    if (!($context instanceof \Resource) || !isset($context->options['socket'])) { return; }
+    $o = $context->options['socket'];
+    $darwin = \__mc_host_is_darwin();
+    $sol = \__mc_sock_const(0);
+    if (isset($o['so_keepalive'])) { \__mc_sockopt_int($fd, $sol, $darwin ? 8 : 9, $o['so_keepalive'] ? 1 : 0); }
+    if (isset($o['so_rcvbuf'])) { \__mc_sockopt_int($fd, $sol, $darwin ? 4098 : 8, (int)$o['so_rcvbuf']); }
+    if (isset($o['so_sndbuf'])) { \__mc_sockopt_int($fd, $sol, $darwin ? 4097 : 7, (int)$o['so_sndbuf']); }
+    // IPPROTO_TCP = 6; Darwin's TCP_KEEPALIVE is Linux's TCP_KEEPIDLE.
+    if (isset($o['tcp_keepidle'])) { \__mc_sockopt_int($fd, 6, $darwin ? 16 : 4, (int)$o['tcp_keepidle']); }
+    if (isset($o['tcp_keepintvl'])) { \__mc_sockopt_int($fd, 6, $darwin ? 257 : 5, (int)$o['tcp_keepintvl']); }
+    if (isset($o['tcp_keepcnt'])) { \__mc_sockopt_int($fd, 6, $darwin ? 258 : 6, (int)$o['tcp_keepcnt']); }
+    if (isset($o['so_linger'])) {
+        // struct linger { int l_onoff; int l_linger; }; false turns it off.
+        $lg = \Runtime\Libc\calloc(8, 1);
+        if ($lg !== null) {
+            \poke_i32($lg, 0, $o['so_linger'] === false ? 0 : 1);
+            \poke_i32($lg, 4, (int)$o['so_linger']);
+            \Runtime\Libc\sys_setsockopt($fd, $sol, \__mc_sock_const(8), $lg, 8);
+            \Runtime\Libc\free($lg);
+        }
+    }
+}
+
 function __mc_transport_connect(string $scheme, string $host, int $port, ?\Resource $context = null, float $timeout = 0.0)
 {
     if ($scheme === 'ssl' || $scheme === 'tls') {
@@ -1187,6 +1229,7 @@ function stream_socket_client(string $address, &$error_code = 0, &$error_message
     }
     if ($context !== null) {
         \__mc_attach_ctx($sock, $context);
+        \__mc_sockopt_apply_res($sock, $context);
     }
     return $sock;
 }
@@ -1235,7 +1278,7 @@ function __mc_sock_port(int $fd): int
  *
  * @return \Resource|false
  */
-function __mc_tcp_listen(string $host, int $port, int $backlog = 16, int $wantType = 1)
+function __mc_tcp_listen(string $host, int $port, int $backlog = 16, int $wantType = 1, mixed $context = null)
 {
     $res = \Runtime\Libc\calloc(8, 1);
     if ($res === null) {
@@ -1278,11 +1321,10 @@ function __mc_tcp_listen(string $host, int $port, int $backlog = 16, int $wantTy
                 // plain-TCP listener. php answers EADDRINUSE here and the scan
                 // moves on; a multi-worker server that WANTS the sharing asks
                 // for it explicitly, it is not the default.
-                $one = \Runtime\Libc\calloc(4, 1);
-                \poke_i32($one, 0, 1);
-                $sol = \__mc_sock_const(0);
-                \Runtime\Libc\sys_setsockopt($cand, $sol, \__mc_sock_const(9), $one, 4);
-                \Runtime\Libc\free($one);
+                if ((($context instanceof \Resource ? $context->options : null)['socket']['so_reuseaddr'] ?? true) !== false) {
+                    \__mc_sockopt_int($cand, \__mc_sock_const(0), \__mc_sock_const(9), 1);
+                }
+                \__mc_sockopt_apply($cand, $context);
                 $a = \peek_i64(\int_to_ptr($ai), \__mc_ai_off(4));
                 $alen = \peek_i32(\int_to_ptr($ai), \__mc_ai_off(3));
                 if (\Runtime\Libc\sys_bind($cand, \int_to_ptr($a), $alen) === 0
@@ -1380,7 +1422,7 @@ function stream_socket_server(string $address, &$error_code = 0, &$error_message
             return false;
         }
     }
-    $s = \__mc_tcp_listen($host, $port, $context === null ? 32 : \__mc_ctx_backlog($context));
+    $s = \__mc_tcp_listen($host, $port, $context === null ? 32 : \__mc_ctx_backlog($context), 1, $context);
     if ($s === false) {
         $error_code = -1;
         $error_message = 'cannot listen on ' . $address;
@@ -1878,6 +1920,12 @@ function stream_socket_enable_crypto(\Resource $stream, bool $enable, ?int $cryp
     return \__mc_tls_server_handshake($stream, $o[3], $o[4]);
 }
 
+/** STREAM_CRYPTO_STATUS_* : what the last non-blocking TLS read is waiting for. */
+function stream_socket_get_crypto_status(\Resource $stream): int
+{
+    return $stream->cryptoStatus;
+}
+
 /**
  * Shut down part of a full-duplex socket. $how is STREAM_SHUT_RD (0) /
  * STREAM_SHUT_WR (1) / STREAM_SHUT_RDWR (2), which equal SHUT_RD/WR/RDWR on both
@@ -1899,7 +1947,7 @@ function stream_socket_shutdown(\Resource $stream, int $how): bool
  * element boxing is the ordinary return path (no by-ref erasure).
  * @return array{0:\Resource,1:\Resource}|false
  */
-function stream_socket_pair(int $domain, int $type, int $protocol)
+function stream_socket_pair(int $domain, int $type, int $protocol, mixed $context = null)
 {
     $sv = \Runtime\Libc\calloc(8, 1);
     if ($sv === null) {
@@ -2035,7 +2083,7 @@ function __mc_select_poll_park(\Ffi\Ptr $pfds, int $count, float $deadline): int
  * no release flavor for the word it overwrites, so each `$read = $nr` leaked the
  * previous array.
  */
-function stream_select(?array<int, \Resource> &$read, ?array<int, \Resource> &$write, ?array<int, \Resource> &$except, ?int $sec, ?int $usec = null): int|false
+function stream_select(?array<int, \Resource> &$read, ?array<int, \Resource> &$write, ?array<int, \Resource> &$except, ?int $sec, ?int $usec = null, mixed $context = null): int|false
 {
     $POLLIN = \__mc_net_const(1);
     $POLLOUT = \__mc_net_const(2);

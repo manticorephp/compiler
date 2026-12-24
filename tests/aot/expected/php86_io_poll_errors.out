@@ -1,0 +1,16 @@
+twice: Io\Poll\HandleAlreadyWatchedException: Handle already added
+no events: TypeError: Io\Poll\Context::add(): Argument #2 ($events) must be array of Event enums
+remove: ok
+remove again: Io\Poll\InactiveWatcherException: Cannot remove inactive watcher
+modify: Io\Poll\InactiveWatcherException: Cannot modify inactive watcher
+modifyData: Io\Poll\InactiveWatcherException: Cannot modify inactive watcher
+modifyEvents: Io\Poll\InactiveWatcherException: Cannot modify inactive watcher
+backend: Io\Poll\BackendUnavailableException: Backend EventPorts not available
+closed stream: TypeError: StreamPollHandle::__construct(): Argument #1 ($stream) must be an open stream resource
+BackendUnavailableException final=false
+InactiveWatcherException final=false
+HandleAlreadyWatchedException final=false
+InvalidHandleException final=false
+FailedContextInitializationException final=false
+FailedHandleAddException final=false
+FailedPollWaitException final=false

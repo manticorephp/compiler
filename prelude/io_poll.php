@@ -341,7 +341,7 @@ namespace Io\Poll {
          */
         public function modify(array $events, mixed $data = null): void
         {
-            $this->requireActive();
+            $this->requireActive('modify');
             $old = $this->bits;
             $this->bits = __events_to_bits($events);
             $this->data = $data;
@@ -356,7 +356,7 @@ namespace Io\Poll {
          */
         public function modifyEvents(array $events): void
         {
-            $this->requireActive();
+            $this->requireActive('modify');
             $old = $this->bits;
             $this->bits = __events_to_bits($events);
             $this->context->__resync($this, $old, $this->bits);
@@ -370,7 +370,7 @@ namespace Io\Poll {
          */
         public function modifyData(mixed $data): void
         {
-            $this->requireActive();
+            $this->requireActive('modify');
             $this->data = $data;
         }
 
@@ -381,7 +381,7 @@ namespace Io\Poll {
          */
         public function remove(): void
         {
-            $this->requireActive();
+            $this->requireActive('remove');
             $this->context->__remove($this);
             $this->active = false;
             $this->context = null;
@@ -400,7 +400,7 @@ namespace Io\Poll {
         // epoll instance, where EPOLL_CTL_DEL would unwatch the fd for both.
         public function forget(): void
         {
-            $this->requireActive();
+            $this->requireActive('remove');
             $this->context->__forget($this);
             $this->active = false;
             $this->context = null;
@@ -410,10 +410,10 @@ namespace Io\Poll {
         public function __bits(): int { return $this->bits; }
         public function __setTriggered(int $bits): void { $this->triggered = $bits; }
 
-        private function requireActive(): void
+        private function requireActive(string $verb): void
         {
             if (!$this->active) {
-                throw new InactiveWatcherException("The watcher is no longer active");
+                throw new InactiveWatcherException("Cannot " . $verb . " inactive watcher");
             }
         }
     }
@@ -460,7 +460,7 @@ namespace Io\Poll {
                 $this->backend = __auto_backend();
             }
             if (!$this->backend->isAvailable()) {
-                throw new BackendUnavailableException("Requested backend is not available");
+                throw new BackendUnavailableException("Backend " . $this->backend->name . " not available");
             }
             if ($this->backend === Backend::Epoll) {
                 if (\php_uname('m') === 'x86_64') {
@@ -561,7 +561,7 @@ namespace Io\Poll {
             $bits = __events_to_bits($events);
             $fd = $this->handleFd($handle);
             if (isset($this->watchers[$fd])) {
-                throw new HandleAlreadyWatchedException("The handle is already watched by this context");
+                throw new HandleAlreadyWatchedException("Handle already added");
             }
             $w = new Watcher($handle, $bits, $data, $this);
             $this->watchers[$fd] = $w;
@@ -917,43 +917,48 @@ namespace Io\Poll {
     /**
      * Thrown when the kernel polling object cannot be created.
      */
-    final class FailedContextInitializationException extends FailedPollOperationException {}
+    class FailedContextInitializationException extends FailedPollOperationException {}
     /**
      * Thrown when registering a handle with the kernel fails.
      */
-    final class FailedHandleAddException extends FailedPollOperationException {}
+    class FailedHandleAddException extends FailedPollOperationException {}
     /**
      * Thrown when changing a watcher's registration fails.
      */
-    final class FailedWatcherModificationException extends FailedPollOperationException {}
+    class FailedWatcherModificationException extends FailedPollOperationException {}
     /**
      * Thrown when the wait system call fails.
      */
-    final class FailedPollWaitException extends FailedPollOperationException {}
+    class FailedPollWaitException extends FailedPollOperationException {}
 
     /**
      * Thrown when the requested backend is not available on this platform.
      */
-    final class BackendUnavailableException extends PollException {}
+    class BackendUnavailableException extends PollException {}
     /**
      * Thrown when an operation is used on a watcher that was already removed.
      */
-    final class InactiveWatcherException extends PollException {}
+    class InactiveWatcherException extends PollException {}
     /**
      * Thrown when a handle is added to a context that already watches it.
      */
-    final class HandleAlreadyWatchedException extends PollException {}
+    class HandleAlreadyWatchedException extends PollException {}
     /**
      * Thrown when a handle is not a supported type.
      */
-    final class InvalidHandleException extends PollException {}
+    class InvalidHandleException extends PollException {}
 }
 
 namespace {
     // A pollable wrapper around a stream resource. Global namespace, per the RFC.
     final class StreamPollHandle implements \Io\Poll\Handle
     {
-        public function __construct(private \Resource $stream) {}
+        public function __construct(private \Resource $stream)
+        {
+            if ($stream->closed) {
+                throw new \TypeError('StreamPollHandle::__construct(): Argument #1 ($stream) must be an open stream resource');
+            }
+        }
 
         public function getStream(): \Resource { return $this->stream; }
 
