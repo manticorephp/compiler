@@ -543,7 +543,7 @@ final class StdRuntime
         $b->call(Runtime::RELEASE, [$s], false);
         $b->at($write);
         $b->stb($c, $b->op('add', $d, $i));
-        $b->st($b->k(0), $d, MemoryAbi::STRING_HASH_OFFSET);
+        StrHdr::mutated($b, $d);
         $b->ret($d);
     }
 

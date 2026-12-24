@@ -166,7 +166,7 @@ final class JsonRuntime
         $b->at($ok);
         $len = $b->ld($s, self::LEN);
         $b->stb($b->k(0), $b->op('add', $s, $len));
-        $b->st($b->k(0), $s, MemoryAbi::STRING_HASH_OFFSET);
+        StrHdr::mutated($b, $s);
         $b->ret($s);
     }
 
@@ -1590,6 +1590,7 @@ final class JsonRuntime
         $nl = $b->op('sub', $j, $out);
         $b->st($nl, $out, self::LEN);
         $b->stb($b->k(0), $j);
+        StrHdr::mutated($b, $out);
         $b->ret($out);
         $b->at($bad);
         $b->ret($b->k(0));

@@ -190,7 +190,7 @@ final class Runtime
         $n = \strlen($s);
         /** @var array<int, int> $at header byte offset → field */
         $at = [
-            MemoryAbi::STRING_HASH_AT => MemoryAbi::stringHash($s),
+            MemoryAbi::STRING_HASH_AT => MemoryAbi::stringHeaderWord($s),
             MemoryAbi::STRING_CAP_AT => $n,
             MemoryAbi::STRING_LEN_AT => $n,
             MemoryAbi::STRING_RC_AT => MemoryAbi::STRING_RC_IMMORTAL,
@@ -608,7 +608,7 @@ final class Runtime
             $b->at($fill);
         }
         $zero = $b->k(0);
-        $b->st($zero, $base, MemoryAbi::STRING_HASH_AT);
+        StrHdr::fresh($b, $zero, $base);
         $b->st($cap, $base, MemoryAbi::STRING_CAP_AT);
         $b->st($len, $base, MemoryAbi::STRING_LEN_AT);
         $b->st($b->k($arena ? MemoryAbi::STRING_RC_IMMORTAL : 1), $base, MemoryAbi::STRING_RC_AT);

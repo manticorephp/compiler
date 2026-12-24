@@ -5222,14 +5222,14 @@ trait EmitLlvmBuiltins
         if ($empty) {
             $bytes = '';
             $content = 0;
-            $hash = $this->fnvHash64('');
+            $hash = \Compile\MemoryAbi::stringHeaderWord('');
         } else {
             if (\getenv('MANTICORE_STRING_GLOBAL_TRACE') !== false) {
                 \error_log('str-global: ' . $sym . ' type=' . \gettype($value));
             }
             $bytes = $this->llvmStringBytes($value);
             $content = \strlen($value);
-            $hash = $this->fnvHash64($value);
+            $hash = \Compile\MemoryAbi::stringHeaderWord($value);
         }
         $len = $content + 1;
         return $sym . ' = private unnamed_addr constant { i64, i64, i64, i64, ['

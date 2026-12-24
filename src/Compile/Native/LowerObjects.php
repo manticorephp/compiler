@@ -2472,7 +2472,7 @@ trait LowerObjects
         $nl = $this->alu('add', $ls, $extra);
         $this->emit(new LirOp('st', -1, [$nl, $s], MemoryAbi::STRING_LEN_OFFSET));
         $this->emit(new LirOp('stb', -1, [$this->kInt(0), $this->alu('add', $s, $nl)]));
-        $this->emit(new LirOp('st', -1, [$this->kInt(0), $s], MemoryAbi::STRING_HASH_OFFSET));
+        $this->emit(StrHdr::mutatedOp($this->kInt(0), $s));
         foreach ($held as $i) {
             $yes = $this->f->newBlock();
             $go = $this->f->newBlock();

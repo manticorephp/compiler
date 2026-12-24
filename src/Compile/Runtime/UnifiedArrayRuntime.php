@@ -10,6 +10,7 @@ use Codegen\Llvm\Type;
 use Codegen\Llvm\Value;
 use Compile\Debug;
 use Compile\MemoryAbi;
+use Compile\Mir\StrHdr;
 
 /**
  * The unified PhpArray runtime (`docs/design/memory-abi.md` §4).
@@ -764,7 +765,6 @@ final class UnifiedArrayRuntime
         $ro  = (string)MemoryAbi::STRING_RC_OFFSET;   // -8
         $lo  = (string)MemoryAbi::STRING_LEN_OFFSET;  // -16
         $co  = (string)MemoryAbi::STRING_CAP_OFFSET;  // -24
-        $ho  = (string)MemoryAbi::STRING_HASH_OFFSET; // -32
         $fn = $this->module->func('__mir_array_hash_str', Type::i64());
         $key = $fn->param(Type::ptr(), 'key');
         $k = $key->operand;
@@ -791,8 +791,7 @@ final class UnifiedArrayRuntime
         $hc->raw('  br i1 %bad, label %raw, label %hdr');
         // Headered: check the cache, else fall to FNV with len from the header.
         $hdr = $fn->block('hdr');
-        $hdr->raw('  %hp = getelementptr inbounds i8, ptr ' . $k . ', i64 ' . $ho);
-        $hdr->raw('  %cached = load i64, ptr %hp');
+        $hdr->raw(\rtrim(StrHdr::hash($k, '%hp', '%cached')));
         $hdr->raw('  %hit = icmp ne i64 %cached, 0');
         $hdr->raw('  br i1 %hit, label %rethit, label %fnvh');
         $rh = $fn->block('rethit');
@@ -859,8 +858,7 @@ final class UnifiedArrayRuntime
         $done->raw('  %docache = and i1 %heap, %notraw');
         $done->raw('  br i1 %docache, label %store, label %retf');
         $st = $fn->block('store');
-        $st->raw('  %hp2 = getelementptr inbounds i8, ptr ' . $k . ', i64 ' . $ho);
-        $st->raw('  store i64 %hf, ptr %hp2');
+        $st->raw(\rtrim(StrHdr::setHash($k, '%hf', '%hp2')));
         $st->raw('  br label %retf');
         $rf = $fn->block('retf');
         $rf->raw('  ret i64 %hf');
@@ -1853,7 +1851,7 @@ final class UnifiedArrayRuntime
      */
     private function scanProbeHash(Block $b, Value $key, Value $hash, Value $haveHash): Value
     {
-        $cached = $b->load(Type::i64(), $this->hdr($b, $key, MemoryAbi::STRING_HASH_OFFSET));
+        $cached = StrHdr::hashValue($b, $key);
         return $b->select(
             $b->icmp('ne', $haveHash, Value::int(Type::i64(), 0)),
             $hash,
@@ -1873,7 +1871,7 @@ final class UnifiedArrayRuntime
     private function hashPrefilter(Block $b, Value $tk, Value $effSlot, Block $match, Block $skip): void
     {
         $eff = $b->load(Type::i64(), $effSlot);
-        $cached = $b->load(Type::i64(), $this->hdr($b, $tk, MemoryAbi::STRING_HASH_OFFSET));
+        $cached = StrHdr::hashValue($b, $tk);
         $known = $b->and_(
             $b->icmp('ne', $eff, Value::int(Type::i64(), 0)),
             $b->icmp('ne', $cached, Value::int(Type::i64(), 0)),

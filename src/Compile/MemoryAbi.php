@@ -1420,6 +1420,12 @@ final class MemoryAbi
         return $h;
     }
 
+    /** The header word at {@see STRING_HASH_OFFSET} of a string baked into the binary. */
+    public static function stringHeaderWord(string $s): int
+    {
+        return self::stringHash($s);
+    }
+
     /** (a * b) mod 2^64, exact (no float overflow) — 16-bit limb multiply. */
     private static function mulmod64(int $a, int $b): int
     {

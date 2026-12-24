@@ -580,7 +580,6 @@ trait EmitLlvmRuntime
         // String-header layout constants (single source of truth: MemoryAbi).
         // base = data - HEADER; cap/len/rc live at their base-relative slots.
         $H     = (string)\Compile\MemoryAbi::STRING_HEADER_SIZE;
-        $hashAt = (string)\Compile\MemoryAbi::STRING_HASH_AT;
         $capAt = (string)\Compile\MemoryAbi::STRING_CAP_AT;
         $lenAt = (string)\Compile\MemoryAbi::STRING_LEN_AT;
         $rcAt  = (string)\Compile\MemoryAbi::STRING_RC_AT;
@@ -691,8 +690,7 @@ trait EmitLlvmRuntime
         $out .= "  store i64 %len0, ptr %lenp\n";
         $out .= "  %rcp = getelementptr inbounds i8, ptr %p, i64 " . $rcAt . "\n";
         $out .= "  store i64 1, ptr %rcp\n";
-        $out .= "  %hashp = getelementptr inbounds i8, ptr %p, i64 " . $hashAt . "\n";
-        $out .= "  store i64 0, ptr %hashp\n";                        // hash = 0 (uncomputed)
+        $out .= \Compile\Mir\StrHdr::fresh('%p', '%hashp');
         $out .= "  %d = getelementptr inbounds i8, ptr %p, i64 " . $H . "\n";
         if (\Compile\Debug::$arrRcTrace) {
             $out .= "  %srcnewfn = call ptr @__mir_bt_top()\n";
@@ -822,8 +820,7 @@ trait EmitLlvmRuntime
             $out .= "  store i64 %len0, ptr %lenp\n";
             $out .= "  %rcp = getelementptr inbounds i8, ptr %p, i64 " . $rcAt . "\n";
             $out .= "  store i64 -1, ptr %rcp\n";
-            $out .= "  %hashp = getelementptr inbounds i8, ptr %p, i64 " . $hashAt . "\n";
-            $out .= "  store i64 0, ptr %hashp\n";                    // hash = 0 (uncomputed)
+            $out .= \Compile\Mir\StrHdr::fresh('%p', '%hashp');
             $out .= "  %d = getelementptr inbounds i8, ptr %p, i64 " . $H . "\n";
             $out .= "  ret ptr %d\n";
             $out .= "}\n";
@@ -5905,7 +5902,6 @@ fin:
         $n     = (string)\Compile\MemoryAbi::OB_MAX_LEVELS;
         $arrP  = '[' . $n . ' x ptr]';
         $arrI  = '[' . $n . ' x i64]';
-        $hashOff = (string)\Compile\MemoryAbi::STRING_HASH_OFFSET;
 
         $out  = "\n@__mir_ob_depth = linkonce_odr global i64 0\n";
         $out .= '@__mir_ob_stack = linkonce_odr global ' . $arrP . " zeroinitializer\n";
@@ -6041,9 +6037,6 @@ fin:
         $out .= "  %inul = getelementptr inbounds i8, ptr %s, i64 %need\n";
         $out .= "  store i8 0, ptr %inul\n";
         $out .= "  call void @__mir_str_set_len(ptr %s, i64 %need)\n";
-        // Content changed under the same ptr → invalidate the cached hash.
-        $out .= '  %hinv = getelementptr inbounds i8, ptr %s, i64 ' . $hashOff . "\n";
-        $out .= "  store i64 0, ptr %hinv\n";
         $out .= "  ret ptr %s\n";
         $out .= "grow:\n";
         $out .= "  %la2 = call i64 @__mir_strlen(ptr %s)\n";

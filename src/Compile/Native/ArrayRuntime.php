@@ -1370,7 +1370,7 @@ final class ArrayRuntime
         $b->cbr('eq', $b->ld($e, self::H), MemoryAbi::ARRAY_KIND_STRING, true, $s, $n);
         $b->at($s);
         // a literal or an already hashed key: its cached hash without the call
-        $b->mov($h, $b->ld($k, MemoryAbi::STRING_HASH_OFFSET));
+        $b->mov($h, StrHdr::hash($b, $k));
         $calc = $b->block();
         $b->cbr('ne', $h, 0, true, $done, $calc);
         $b->at($calc);
@@ -2059,7 +2059,7 @@ final class ArrayRuntime
         $s = $b->param();
         $hit = $b->block();
         $go = $b->block();
-        $cached = $b->ld($s, MemoryAbi::STRING_HASH_OFFSET);
+        $cached = StrHdr::hash($b, $s);
         $b->cbr('ne', $cached, 0, true, $hit, $go);
         $b->at($hit);
         $b->ret($cached);
@@ -2095,7 +2095,7 @@ final class ArrayRuntime
         $ret = $b->block();
         $b->cbr('gt', $b->ld($s, MemoryAbi::STRING_RC_OFFSET), 0, true, $store, $ret);
         $b->at($store);
-        $b->st($h, $s, MemoryAbi::STRING_HASH_OFFSET);
+        StrHdr::setHash($b, $s, $h);
         $b->at($ret);
         $b->ret($h);
     }
@@ -3789,7 +3789,7 @@ final class ArrayRuntime
         $b->at($done);
         $fin = $b->ld($s, MemoryAbi::STRING_LEN_OFFSET);
         $b->stb($b->k(0), $b->op('add', $s, $fin));
-        $b->st($b->k(0), $s, MemoryAbi::STRING_HASH_OFFSET);
+        StrHdr::mutated($b, $s);
         $b->ret($s);
     }
 
