@@ -362,7 +362,6 @@ final class Interp
                         $r[$op->dst] = $res;
                         $bi = $over ? $op->t1 : $op->t2;
                         continue 3;
-                    case 'sel': $k = \count($s) - 2; $r[$op->dst] = $v(holds($op->cond, $v(0), $op->hasImm ? $op->imm : $v(1)) ? $k : $k + 1); break;
                     case 'cbr':
                         $c = holds($op->cond, $v(0), $op->hasImm ? $op->imm : $v(1));
                         $bi = $c ? $op->t1 : $op->t2;

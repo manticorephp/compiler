@@ -143,8 +143,18 @@ for ($seed = 0; $seed < $seeds; $seed++) {
     Optimize::$off['local'] = true;
     Optimize::run($h);
     $gotAll = interp($h);
-    $sels += sels($h);
-    foreach ([['gcse', $got], ['optimize', $gotAll]] as [$what, $res]) {
+    if (sels($h) !== 0) {
+        $bad++;
+        echo "optimized body with a sel, seed $seed: a caller that inlines it could not fold the branch\n";
+    }
+    $c = IfConvert::run($h);
+    $sels += sels($c);
+    if (sels($h) !== 0 || interp($h) !== $gotAll) {
+        $bad++;
+        echo "if-conversion changed its input, seed $seed\n";
+    }
+    $gotSel = interp($c);
+    foreach ([['gcse', $got], ['optimize', $gotAll], ['if-conversion', $gotSel]] as [$what, $res]) {
     if (\strncmp($want, 'fuel', 4) === 0 ? \strncmp($res, 'fuel', 4) !== 0 : $want !== $res) {
         $bad++;
         echo "MISMATCH $what seed $seed: $want vs $res\n";
@@ -260,10 +270,10 @@ foreach ([[$add, $own], [$own, $mov], [$mov, $k], [$k, null], [null, $add], [$ow
         foreach ([false, true] as $imm) {
             $p = $pick($a, $x, $y, $imm);
             $want = interp($p);
-            $did = IfConvert::run($p);
-            if (!$did || sels($p) !== 1 || interp($p) !== $want) {
+            $c = IfConvert::run($p);
+            if ($c === $p || sels($c) !== 1 || interp($c) !== $want) {
                 $bad++;
-                echo "if-conversion $i, a = $a: ", $did ? "wrong, want $want got " . interp($p) : 'not done', "\n";
+                echo "if-conversion $i, a = $a: ", $c !== $p ? "wrong, want $want got " . interp($c) : 'not done', "\n";
             }
         }
     }
@@ -273,7 +283,8 @@ foreach (['load' => [new LirOp('ld', 2, [0], 8)], 'byte load' => [new LirOp('ldb
           'shift that traps' => [new LirOp('shl', 2, [0, 1])], 'setexc' => [new LirOp('setexc', -1, [0])], 'takeexc' => [new LirOp('takeexc', 2)],
           'two ops' => [new LirOp('mov', 3, [0]), new LirOp('addi', 2, [3], 1, true)]] as $what => $arm) {
     foreach ([[$arm, null], [null, $arm], [$arm, $mov], [$mov, $arm]] as [$x, $y]) {
-        if (IfConvert::run($pick(3, $x, $y, false))) {
+        $p = $pick(3, $x, $y, false);
+        if (IfConvert::run($p) !== $p) {
             $bad++;
             echo "if-conversion of a $what arm\n";
         }
@@ -281,7 +292,8 @@ foreach (['load' => [new LirOp('ld', 2, [0], 8)], 'byte load' => [new LirOp('ldb
 }
 $p = $pick(3, $mov, [], false);
 $p->blocks[1]->ops[1] = new LirOp('ovf', 2, [0, 1], 0, false, 'add', '', 3, 3);
-if (IfConvert::run($p) || IfConvert::run($pick(3, $mov, [new LirOp('mov', 3, [0])], false))) {
+$q = $pick(3, $mov, [new LirOp('mov', 3, [0])], false);
+if (IfConvert::run($p) !== $p || IfConvert::run($q) !== $q) {
     $bad++;
     echo "if-conversion of an overflow check or of arms with two results\n";
 }
@@ -289,15 +301,15 @@ if (IfConvert::run($p) || IfConvert::run($pick(3, $mov, [new LirOp('mov', 3, [0]
 foreach ([3, 5] as $a) {
     $p = $pick($a, $add, $k, false, true);
     $want = interp($p);
-    IfConvert::run($p);
-    if (interp($p) !== $want || \count($p->blocks[1]->ops) !== 2) {
+    $c = IfConvert::run($p);
+    if (sels($c) !== 1 || interp($c) !== $want) {
         $bad++;
         echo "if-conversion around a shared arm, a = $a\n";
     }
 }
 $p = $pick(3, $mov, null, false);
 $p->fpr = [0 => true, 1 => true];
-if (IfConvert::run($p)) {
+if (IfConvert::run($p) !== $p) {
     $bad++;
     echo "if-conversion of a float compare\n";
 }

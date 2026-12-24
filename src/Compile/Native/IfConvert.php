@@ -6,6 +6,8 @@ namespace Compile\Native;
  * A two-way branch that only picks a value becomes a `sel`: `cbr T, E; T: d = op…; br J; E: d = op…; br J` (or one arm empty, `d`
  * kept) → both ops into fresh vregs, `sel d`, `br J`. An arm is at most one cheap op without effects: a load, a store, a call, a
  * division or an overflow check stays behind its branch, and so does an arm entered from elsewhere. Integer compares and values only.
+ * Made for selection only ({@see Program::select}), on a copy: the optimized body stays free of `sel`, so a caller that inlines it still
+ * folds the condition and reads the value's range off the branch.
  * ponytail: no cost model, a branch the predictor always gets right over one op costs about the same as the `sel`.
  */
 final class IfConvert
@@ -14,8 +16,8 @@ final class IfConvert
         'addi' => true, 'subi' => true, 'lsli' => true, 'lsri' => true, 'asri' => true, 'andi' => true, 'orri' => true, 'eori' => true,
         'neg' => true, 'bnot' => true];
 
-    /** Returns whether a branch went (the emptied arms are left to {@see CfgClean}). */
-    public static function run(LirFunc $f): bool
+    /** `$f` itself when nothing converts, else a converted copy. */
+    public static function run(LirFunc $f): LirFunc
     {
         /** @var array<int, LirBlock> $byId */
         $byId = [];
@@ -27,8 +29,8 @@ final class IfConvert
                 $preds[$s] = ($preds[$s] ?? 0) + 1;
             }
         }
-        $any = false;
-        foreach ($f->blocks as $b) {
+        $g = null;
+        foreach ($f->blocks as $i => $b) {
             $n = \count($b->ops);
             $t = $n > 0 ? $b->ops[$n - 1] : null;
             if ($t === null || $t->op !== 'cbr' || $t->t1 === $t->t2 || isset($f->fpr[$t->srcs[0]])) {
@@ -52,16 +54,42 @@ final class IfConvert
             }
             $d = $p->dst;
             $join = $px !== null ? $jx : $jy;
-            // (slice, not array_pop: {@see LirBlock::$ops})
-            $b->ops = $b->slice(0, $n - 1);
+            $g ??= self::copy($f);
+            // (an arm ends in a `br`, so the copy's arms are still the original's)
+            $c = $g->blocks[$i];
+            $c->ops = $b->slice(0, $n - 1);
             $srcs = $t->srcs;
-            $srcs[] = self::value($f, $b, $px, $d);
-            $srcs[] = self::value($f, $b, $py, $d);
-            $b->ops[] = (new LirOp('sel', $d, $srcs, $t->imm, $t->hasImm, '', $t->cond))->at($p);
-            $b->ops[] = new LirOp('br', -1, [], 0, false, '', '', $join);
-            $any = true;
+            $srcs[] = self::value($g, $c, $px, $d);
+            $srcs[] = self::value($g, $c, $py, $d);
+            $c->ops[] = (new LirOp('sel', $d, $srcs, $t->imm, $t->hasImm, '', $t->cond))->at($p);
+            $c->ops[] = new LirOp('br', -1, [], 0, false, '', '', $join);
         }
-        return $any;
+        if ($g === null) {
+            return $f;
+        }
+        CfgClean::run($g);
+        Dce::run($g);
+        return $g;
+    }
+
+    /** `$f` with blocks of its own (the ops, never written in place, are shared). */
+    private static function copy(LirFunc $f): LirFunc
+    {
+        $g = new LirFunc($f->name, $f->symbol);
+        foreach ($f->blocks as $b) {
+            $n = new LirBlock($b->id);
+            $n->ops = $b->ops;
+            $g->blocks[] = $n;
+        }
+        $g->nextVreg = $f->nextVreg;
+        $g->nextBlock = $f->nextBlock;
+        $g->fpr = $f->fpr;
+        $g->frameSlots = $f->frameSlots;
+        $g->cellVregs = $f->cellVregs;
+        $g->inlined = $f->inlined;
+        $g->file = $f->file;
+        $g->scopes = $f->scopes;
+        return $g;
     }
 
     /** @param array<int, int> $preds */
