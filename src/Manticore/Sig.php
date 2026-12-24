@@ -472,6 +472,7 @@ final class Sig
                     . ",\"variadic\":" . self::jsonBool($p->variadic)
                     . ",\"promoted\":" . self::jsonStr($p->promoted)
                     . ",\"attrs\":[" . self::jsonStrList($p->attributes) . "]"
+                    . ",\"doc\":" . self::jsonStr($p->docComment)
                     . "}";
             }
             $out = $out . "{\"n\":" . self::jsonStr($mm->name)
@@ -502,6 +503,7 @@ final class Sig
                 . ",\"ro\":" . self::jsonBool($pm->isReadonly)
                 . ",\"hint\":" . self::jsonStr($pm->typeHint)
                 . ",\"hasdef\":" . self::jsonBool($pm->hasDefault)
+                . ",\"sv\":" . self::jsonStr($pm->setVisibility)
                 . ",\"decl\":" . self::jsonStr($pm->declaringClass)
                 . ",\"attrs\":[" . self::jsonStrList($pm->attributes) . "]"
                 . "}";
@@ -1246,6 +1248,7 @@ final class Sig
                 self::truthy($p["byref"] ?? false),
                 self::truthy($p["variadic"] ?? false),
                 (string)$p["promoted"]);
+            $pm->docComment = (string)($p["doc"] ?? '');
             foreach ($p["attrs"] as $a) { $pm->attributes[] = (string)$a; }
             $params[] = $pm;
         }
@@ -1270,6 +1273,7 @@ final class Sig
             (string)$x["hint"],
             self::truthy($x["hasdef"] ?? false),
             (string)$x["decl"]);
+        $pm->setVisibility = (string)($x["sv"] ?? '');
         foreach ($x["attrs"] as $a) { $pm->attributes[] = (string)$a; }
         $m->propertyMeta[(string)($x["slot"] ?? $name)] = $pm;
     }

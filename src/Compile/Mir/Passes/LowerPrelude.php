@@ -162,6 +162,9 @@ trait LowerPrelude
             // whose interfaces DatePeriod implements.
             $parts[] = $this->dateTimeSrc;
         }
+        if ($this->sortDirectionSrc !== '') {
+            $parts[] = $this->sortDirectionSrc;
+        }
         if ($this->binarySrc !== '') {
             $parts[] = $this->binarySrc;
         }
@@ -1803,7 +1806,7 @@ trait LowerPrelude
             'SORT_NATURAL' => 6, 'SORT_FLAG_CASE' => 8,
             // count / array_filter
             'COUNT_NORMAL' => 0, 'COUNT_RECURSIVE' => 1, 'CASE_LOWER' => 0, 'CASE_UPPER' => 1,
-            'ARRAY_FILTER_USE_KEY' => 2, 'ARRAY_FILTER_USE_BOTH' => 1,
+            'ARRAY_FILTER_USE_VALUE' => 0, 'ARRAY_FILTER_USE_KEY' => 2, 'ARRAY_FILTER_USE_BOTH' => 1,
             'EXTR_OVERWRITE' => 0, 'EXTR_SKIP' => 1, 'EXTR_PREFIX_SAME' => 2, 'EXTR_PREFIX_ALL' => 3,
             'EXTR_PREFIX_INVALID' => 4, 'EXTR_PREFIX_IF_EXISTS' => 5, 'EXTR_IF_EXISTS' => 6,
             'EXTR_REFS' => 256,

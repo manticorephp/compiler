@@ -1,0 +1,8 @@
+string(7) "A\B\Tag"
+bool(true)
+string(3) "A\B"
+string(3) "Tag"
+string(3) "Top"
+bool(false)
+string(0) ""
+string(3) "Top"

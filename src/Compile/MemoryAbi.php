@@ -862,7 +862,9 @@ final class MemoryAbi
     public const RMETA_PARAM_ATTRS_OFFSET  = 24;
     public const RMETA_PARAM_NATTRS_OFFSET = 32;
     public const RMETA_PARAM_DEFFN_OFFSET  = 40;
-    public const RMETA_PARAM_SIZE = 48;
+    /** The parameter's doc comment, '' when it has none. The prelude reads it as the "name" at `base + 48`. */
+    public const RMETA_PARAM_DOC_OFFSET    = 48;
+    public const RMETA_PARAM_SIZE = 56;
 
     /** One attribute entry (Ф4): `{ ptr name, ptr args_factory, ptr new_factory }`.
      *  The factories are {@see \Compile\Mir\Passes\ReflectSynth}'s synthesized
@@ -914,6 +916,10 @@ final class MemoryAbi
     public const RMETA_MEM_HAS_DEFAULT = 128;
     /** A property row of the class that declares it, not a copy of an ancestor's. */
     public const RMETA_MEM_DECLARED_HERE = 256;
+    /** A property's asymmetric `protected(set)` / `private(set)`, and a virtual hooked property. */
+    public const RMETA_MEM_PROTECTED_SET = 512;
+    public const RMETA_MEM_PRIVATE_SET = 1024;
+    public const RMETA_MEM_VIRTUAL = 2048;
 
     /** `i64` — packed `rc | color | buffered`; see {@see RC_MASK}. */
     public const OBJECT_RC_WORD_OFFSET = 8;

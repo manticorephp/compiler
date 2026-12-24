@@ -476,6 +476,12 @@ function __mc_grapheme_find(string $fn, string $haystack, string $needle, int $o
     return [$ret, $uchar];
 }
 
+function grapheme_strrev(string $string): string|false
+{
+    $parts = \grapheme_str_split($string);
+    return $parts === false ? false : \implode('', \array_reverse($parts));
+}
+
 function grapheme_strlen(string $string): int|false|null
 {
     $len = \strlen($string);
