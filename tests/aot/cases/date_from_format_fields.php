@@ -10,5 +10,7 @@ $cases = [
 ];
 foreach ($cases as [$f, $v]) {
     $d = DateTime::createFromFormat($f, $v);
-    echo "$f <$v> ", $d === false ? 'false' : $d->format($f[0] === '!' || str_contains($f, '|') || str_contains($f, 'H') || $f[0] === 'U' ? 'Y-m-d H:i:s.u P' : 'Y-m-d P'), "\n";
+    // a format with no day takes it from today: print only the year
+    $dated = strpbrk($f, 'djU') !== false;
+    echo "$f <$v> ", $d === false ? 'false' : $d->format(!$dated ? 'Y P' : ($f[0] === '!' || str_contains($f, '|') || str_contains($f, 'H') || $f[0] === 'U' ? 'Y-m-d H:i:s.u P' : 'Y-m-d P')), "\n";
 }
