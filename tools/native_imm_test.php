@@ -11,6 +11,7 @@
         require $f;
     }
 });
+require __DIR__ . '/lib/zend_shims.php';
 
 use Compile\Native\Arm64\AsmText;
 use Compile\Native\LirBuilder;
