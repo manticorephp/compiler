@@ -266,3 +266,40 @@ Per function:
    native helper.
 
 Round 1 result per pilot: §38.
+
+## 10. Draft public surface
+
+A draft, not a promise: the surface stays `src/Runtime` and `prelude/` only, and `unsafe.outside-runtime` stays.
+
+### 10.1 Patterns repeated across the bodies (2026-12-24)
+
+None was extracted. Each candidate is either already one function, or its copies differ in what they report, or a shared
+form would need a per-byte callback in the loop.
+
+| pattern | where | proposed public name | a user-facing version would check | why not extracted now |
+|---|---|---|---|---|
+| return the input if nothing changes, else count, `str_alloc` exact, fill | escaping, codecs, url functions | `str_build(int $len): StringBuilder` (write, then `finish(): string`) | every write inside `$len`; no write after `finish`; the header bits forgotten on each write | the two passes differ per function; a shared driver is a callback per byte |
+| 256-byte membership or class table | `__trim_table`, `__mc_word_table`, `addcslashes`; literal tables in `addslashes`, `urlencode`, `quotemeta` | `byte_set(string $characters): ByteSet` | `$characters` with php's `a..z` rules; a table of exactly 256 bytes | the two builders that parse ranges differ on invalid `..`; a literal table is the cheapest form |
+| first / count / replace of a byte, 16 at a time with an overlapping tail | `find_byte`, `count_byte`, `replace_byte`, `flip_case`, `strrev` | `find_byte(Bytes $s, int $byte): int`, `count_byte(...)`, `replace_byte(...)` | the view's range; `0 <= $byte <= 255`; source and destination do not overlap | already one function each |
+| set scan | `strspn`, `strpbrk`, `strcspn` through `__mc_span` | `find_set(Bytes $s, ByteSet $set, bool $member): int` | the view's range | one builder already (`__mc_span`) |
+| UTF-8 step | `__mc_mb_u8_scan` (valid or not), `__mc_mb_u8_step` (mbstring's error granularity), `__mc_utf8_seq_len` (`htmlentities`' error codes) | `utf8_next(Bytes $s, int $i): int` | `$i` inside the view; a truncated tail reads nothing past it | three different error contracts, each php-visible |
+| characters = bytes that are not continuations, a word at a time | `mbstring` length and seek | `utf8_count(Bytes $s): int` | valid UTF-8 (the header bit, or a scan) | two loops with different stop rules |
+
+`Bytes` is the view of §2.1. It does not exist yet, so a public op today would take `(Ptr, int)` and could check neither:
+a public surface needs the view (bounds in every build, not only `MANTICORE_UNSAFE_CHECK`), the string's borrow tracked
+against release, and a write only into a builder the caller owns. `load_*` / `store_*`, `addr` and `str_from` over a raw
+address are not candidates.
+
+### 10.2 What blocks user code (measured 2026-12-24)
+
+The same loop (copies of the `__mc_bin2hex` and `quotemeta` bodies as user functions, 6 KB, macOS arm64), user / stdlib:
+
+| program | native | LLVM |
+|---|---|---|
+| no trace query | 1.00x / 1.00x | 7x / 4.4x |
+| queries `debug_backtrace` | 1.55x / 1.00x | 17x / 8.5x |
+
+- Native inlines the ops into user code. With a trace query the user loop also stores the frame's line number before the
+  inlined ops (a stdlib body does not); no frame is pushed per inlined call. The earlier "about 3x" no longer holds.
+- LLVM: each op is a real call into the stdlib object (§7). This is the blocker: it needs the ops inlined across the object
+  boundary (or lowered as builtins) before user code gets the speed the stdlib has.
