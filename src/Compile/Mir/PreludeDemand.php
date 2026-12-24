@@ -106,7 +106,7 @@ final class PreludeDemand
         return false;
     }
 
-    /** A string literal that is exactly a trace query's name, wherever it stands: a callable `$f()` or `$e->$m()` may reach. */
+    /** `X::getTrace(`, or a string literal that is exactly a trace query's name, wherever it stands: a callable `$f()` or `$e->$m()` may reach. */
     private bool $traceLit = false;
 
     /**
@@ -526,7 +526,8 @@ final class PreludeDemand
             if ($pk === TokenKind::Arrow || $pk === TokenKind::NullsafeArrow) {
                 $this->methods[$lower] = true;
             } elseif ($pk === TokenKind::DoubleColon) {
-                // `Foo::name(` — a static call, not the global function.
+                // `Foo::name(` — a static call, not the global function; `parent::getTrace()` is the method.
+                if ($lower === 'gettrace' || $lower === 'gettraceasstring') { $this->traceLit = true; }
             } elseif ($pk === TokenKind::Keyword && ($pw === 'function' || $pw === 'new')) {
                 // a definition / a constructor.
             } else {

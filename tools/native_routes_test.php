@@ -55,10 +55,11 @@ foreach (['(int)($x + 1)' => false, '( string ) ($x)' => false, 'f((bool)($x))' 
     }
 }
 // the shadow stack: a trace query, called or spelled as a literal, turns it on; a dynamic call alone does not
-foreach (['$f(3)' => false, '$e->$m()' => false, "\$f = 'strlen'" => false, "'get' . 'Trace'" => false, "'no getTrace here'" => false,
+foreach (['$f(3)' => false, '$e->$m()' => false, "\$f = 'strlen'" => false, '$p . "backtrace"' => false, "'debug_' . \$x . 'backtrace'" => false, "'no getTrace here'" => false,
+          'parent::getTrace()' => true, 'self::getTraceAsString()' => true, 'E::getTrace()' => true,
           '$e->getTrace()' => true, '$e?->getTraceAsString()' => true, 'debug_backtrace()' => true, '\\debug_print_backtrace()' => true,
           "run('debug_backtrace')" => true, "['bt' => '\\debug_backtrace']" => true, "[\$e, 'gettrace']" => true, '$e->{"getTraceAsString"}()' => true] as $e => $want) {
-    if ((new Compile\Mir\PreludeDemand(['<?php $r = ' . $e . ';']))->queriesTrace() !== $want) {
+    if ((new Compile\Mir\PreludeDemand(['<?php const P = \'debug_\'; define("D", "get"); class K { public const string GET = \'get\'; } $r = ' . $e . ';']))->queriesTrace() !== $want) {
         echo 'FAIL ', $e, $want ? ' does not turn' : ' turns', " the shadow stack on\n";
         exit(1);
     }

@@ -35,7 +35,7 @@ name: [builtins.md](builtins.md).
 | `resource` type | a primitive type | a real class `\Resource` ([details](#resources-are-objects)) | by design |
 | `var_dump($obj)` handle `#N`, `spl_object_id()` | 1, 2, 3 … | every object `#1`; `spl_object_id()` is an address ([details](#object-identity-and-output)) | gap |
 | Uncaught exception message | message, trace, `thrown in` | one `PHP Fatal error: Uncaught …` line ([details](#uncaught-exceptions-and-error-messages)) | gap |
-| Trace asked for through a name built at run time (`$m = 'get' . 'Trace'; $e->$m()`) | the frames | empty, unless the sources also call `getTrace()`, `getTraceAsString()`, `debug_backtrace()` or `debug_print_backtrace()`, or spell one of them as a string literal | by design |
+| Call stack of a program that never asks for one | always recorded | recorded only when the sources call `getTrace()`, `getTraceAsString()`, `debug_backtrace()` or `debug_print_backtrace()`, or spell one of them as a string literal ([details](#stack-traces-are-recorded-on-demand)) | by design / gap |
 | Line of an exception raised by the runtime | the call site | `0` | gap |
 | `php.ini`, `ini_set('memory_limit')`, extensions, PECL | yes | none; the manifest and FFI replace them ([details](#configuration)) | by design |
 | Default time zone | `UTC` | the host's zone | by design |
@@ -212,6 +212,19 @@ Consequences:
   a bare `array` parameter, a call with the wrong arity. These do not stop the build
   (an `error:` such as `unknown method ArrayObject->uasort()` builds a binary that
   traps if the line is reached); a parse error or a failed MIR check does.
+
+## Stack traces are recorded on demand
+
+Recording the call stack costs a store at every call, so a program gets it only when its sources query a trace: a call of
+`getTrace()`, `getTraceAsString()`, `debug_backtrace()` or `debug_print_backtrace()` (also
+`parent::getTrace()`), or a string literal that spells one of them. Without such a query the trace is empty:
+
+- a name built at run time (`$m = 'get' . 'Trace'; $e->$m()`) returns no frames; a function name built
+  that way is `Call to undefined function debug_backtrace()`;
+- `(string)$e`, `print_r($e)` and `var_dump($e)` show no frames where php shows them (gap, [#1077](https://github.com/manticorephp/compiler/issues/1077)).
+
+On the LLVM backend `debug_backtrace` cannot be called through a string variable at all
+([#1076](https://github.com/manticorephp/compiler/issues/1076)).
 
 ## Uncaught exceptions and error messages
 
