@@ -284,11 +284,61 @@ function mb_lcfirst(string $string, ?string $encoding = null): string
 }
 
 /**
+ * Simple case folding of well-formed UTF-8 written over a copy-sized buffer;
+ * null when some character folds to a different byte length (the Kelvin sign),
+ * which the wchar path handles.
+ */
+function __mc_mb_fold_utf8(string $s): ?string
+{
+    static $folds = [];
+    $n = \strlen($s);
+    $out = \Runtime\Unsafe\str_alloc($n);
+    $p = \Runtime\Unsafe\addr($s);
+    $d = \Runtime\Unsafe\addr($out);
+    $i = 0;
+    while ($i < $n) {
+        $b = \Runtime\Unsafe\load_u8($p, $i);
+        if ($b < 0x80) {
+            \Runtime\Unsafe\store_u8($d, $i, $b >= 65 && $b <= 90 ? $b + 32 : $b);
+            $i = $i + 1;
+            continue;
+        }
+        $len = $b < 0xE0 ? 2 : ($b < 0xF0 ? 3 : 4);
+        $cp = $b & (0x7F >> $len);
+        for ($k = 1; $k < $len; $k = $k + 1) {
+            $cp = ($cp << 6) | (\Runtime\Unsafe\load_u8($p, $i + $k) & 0x3F);
+        }
+        $f = $folds[$cp] ?? -1;
+        if ($f < 0) {
+            $f = \__mc_mb_map_simple(3, $cp, false);
+            $folds[$cp] = $f;
+        }
+        if ($len === 2) {
+            if ($f < 0x80 || $f >= 0x800) { return null; }
+            \Runtime\Unsafe\store_u8($d, $i, 0xC0 | ($f >> 6));
+        } else {
+            if ($len === 3 ? ($f < 0x800 || $f >= 0x10000) : $f < 0x10000) { return null; }
+            \Runtime\Unsafe\store_u8($d, $i, $len === 3 ? 0xE0 | ($f >> 12) : 0xF0 | ($f >> 18));
+            if ($len === 4) { \Runtime\Unsafe\store_u8($d, $i + 1, 0x80 | (($f >> 12) & 0x3F)); }
+            \Runtime\Unsafe\store_u8($d, $i + $len - 2, 0x80 | (($f >> 6) & 0x3F));
+        }
+        \Runtime\Unsafe\store_u8($d, $i + $len - 1, 0x80 | ($f & 0x3F));
+        $i = $i + $len;
+    }
+    return $out;
+}
+
+/**
  * Zend's php_mb_stripos: both strings simply case-folded into (marked) UTF-8,
  * then the ordinary UTF-8 search. -1 not found, -2 offset out of range.
  */
 function __mc_mb_ipos(string $enc, string $haystack, string $needle, int $offset, bool $reverse): int
 {
+    if ($enc === "UTF-8" && \__mc_mb_u8_valid($haystack) && \__mc_mb_u8_valid($needle)) {
+        $h = \__mc_mb_fold_utf8($haystack);
+        $n = \__mc_mb_fold_utf8($needle);
+        if ($h !== null && $n !== null) { return \__mc_mb_find($h, $n, $offset, $reverse); }
+    }
     $turkish = $enc === "ISO-8859-9";
     $h = \__mc_mb_wchars8(\__mc_mb_case_wchars(7, \__mc_mb_raw_units(\__mc_mb_dec8($enc, $haystack)), $turkish));
     $n = \__mc_mb_wchars8(\__mc_mb_case_wchars(7, \__mc_mb_raw_units(\__mc_mb_dec8($enc, $needle)), $turkish));

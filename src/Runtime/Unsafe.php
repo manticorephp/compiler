@@ -427,27 +427,38 @@ function find(Ptr $p, int $n, Ptr $q, int $m): int
         check(2, \ptr_to_int($p), 0, $n);
         check(2, \ptr_to_int($q), 0, $m);
     }
-    // the first byte by find_byte (a vector scan natively), the rest compared in place: libc memmem's setup costs more
-    // than a short needle's whole search; past 8 false starts (a periodic haystack) memmem's linear bound takes over
-    $c = \peek_u8($q, 0);
+    // one byte of the needle by find_byte (a vector scan natively), the rest compared in place: libc memmem's setup costs
+    // more than a short needle's whole search. An ASCII first byte is the pivot, and after its false starts (8, and one
+    // per 8 bytes; 8 for a needle past 64 bytes) the last byte takes over; a non-ASCII first byte is every other byte of
+    // non-Latin UTF-8, so there the last byte starts. After its false starts, memmem and its linear bound.
     $last = $n - $m;
     $pos = 0;
-    $miss = 0;
-    while ($pos <= $last && $miss < 8) {
-        $h = find_byte(offset($p, $pos), $last - $pos + 1, $c);
-        if ($h < 0) {
-            return -1;
+    $rate = $m <= 64 ? 3 : 62;
+    $at = \peek_u8($q, 0) >= 0x80 ? $m - 1 : 0;
+    while (true) {
+        $c = \peek_u8($q, $at);
+        $from = $pos;
+        $miss = 0;
+        while ($pos <= $last && $miss < 8 + (($pos - $from) >> $rate)) {
+            $h = find_byte(offset($p, $pos + $at), $last - $pos + 1, $c);
+            if ($h < 0) {
+                return -1;
+            }
+            $pos = $pos + $h;
+            $i = 0;
+            while ($i < $m && \peek_u8($p, $pos + $i) === \peek_u8($q, $i)) {
+                $i = $i + 1;
+            }
+            if ($i === $m) {
+                return $pos;
+            }
+            $pos = $pos + 1;
+            $miss = $miss + 1;
         }
-        $pos = $pos + $h;
-        $i = 1;
-        while ($i < $m && \peek_u8($p, $pos + $i) === \peek_u8($q, $i)) {
-            $i = $i + 1;
+        if ($at !== 0) {
+            break;
         }
-        if ($i === $m) {
-            return $pos;
-        }
-        $pos = $pos + 1;
-        $miss = $miss + 1;
+        $at = $m - 1;
     }
     if ($pos > $last) {
         return -1;

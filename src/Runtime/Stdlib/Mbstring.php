@@ -486,6 +486,8 @@ function __mc_mb_seek(int $w, string $s, int $from, int $chars): int
     $n = \strlen($s);
     if ($w === 0) {
         $f = \Runtime\Unsafe\utf8_flags($s);
+        // a far seek is worth validating the whole string for: the word-wise skip repays it, and the header keeps it
+        if ($f < 2 && $chars >= 256 && $chars >= ($n >> 3) && \__mc_mb_u8_valid($s)) { $f = \Runtime\Unsafe\utf8_flags($s); }
         if ($f === 2) { return \__mc_mb_u8_skip($s, $from, $chars); }
         if ($f === 3) { $w = 1; }
     }
