@@ -460,10 +460,35 @@ function __mc_mb_len(string $enc, int $kind, string $s): int
     return \intdiv(\strlen($s), \__mc_mb_unit_width($enc, $kind));
 }
 
+/** {@see __mc_mb_seek} over well-formed UTF-8: every byte that is not 10xxxxxx starts a character. */
+function __mc_mb_u8_skip(string $s, int $i, int $chars): int
+{
+    $n = \strlen($s);
+    $p = \Runtime\Unsafe\addr($s);
+    while ($chars >= 8 && $i + 8 <= $n) {
+        $x = \Runtime\Unsafe\load_i64($p, $i);
+        $x = ($x >> 7) & ~($x >> 6) & 0x0101010101010101;
+        $chars = $chars - 8 + ((\Manticore\wrapping_mul($x, 0x0101010101010101) >> 56) & 15);
+        $i = $i + 8;
+    }
+    // the last word may have ended inside a character
+    while ($i < $n && (\Runtime\Unsafe\load_u8($p, $i) & 0xC0) === 0x80) { $i = $i + 1; }
+    while ($chars > 0 && $i < $n) {
+        $i = $i + \__mc_mb_u8_mblen(\Runtime\Unsafe\load_u8($p, $i));
+        $chars = $chars - 1;
+    }
+    return $i;
+}
+
 /** Byte offset where character `$chars` starts, counting from byte `$from`; `$w` 0 walks UTF-8. */
 function __mc_mb_seek(int $w, string $s, int $from, int $chars): int
 {
     $n = \strlen($s);
+    if ($w === 0) {
+        $f = \Runtime\Unsafe\utf8_flags($s);
+        if ($f === 2) { return \__mc_mb_u8_skip($s, $from, $chars); }
+        if ($f === 3) { $w = 1; }
+    }
     if ($w > 0) {
         if ($chars >= $n - $from) { return $n; }
         $at = $from + $chars * $w;
@@ -521,9 +546,8 @@ function __mc_mb_substr(string $enc, int $kind, string $s, int $start, ?int $len
         $r = \__mc_mb_range(0, $u, $start, $length);
         return (string)\__mc_mb_enc8($enc, \substr($u, $r[0], $r[1] - $r[0]));
     }
-    $f = $kind === 0 ? \Runtime\Unsafe\utf8_flags($s) : 0;
-    $r = \__mc_mb_range($f === 3 ? 1 : \__mc_mb_unit_width($enc, $kind), $s, $start, $length);
-    if ($kind === 0 && $f < 2) { return \__mc_mb_scrub_range(0, $s, $r[0], $r[1]); }
+    $r = \__mc_mb_range(\__mc_mb_unit_width($enc, $kind), $s, $start, $length);
+    if ($kind === 0 && \Runtime\Unsafe\utf8_flags($s) < 2) { return \__mc_mb_scrub_range(0, $s, $r[0], $r[1]); }
     return \substr($s, $r[0], $r[1] - $r[0]);
 }
 
