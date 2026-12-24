@@ -5,4 +5,6 @@ same-id=yes
 hits=1
 cookie-again=no
 hits=2
+planted-adopted=no
+new-cookie=yes
 left=0

@@ -871,6 +871,9 @@ final class Lower
                         // a date: its `(array)` view is its public state ({@see LowerObjects::oviewFunction})
                         $extra[] = $ct->methodFn($n->class, '__mcJson');
                     }
+                    if ($n instanceof NewObj && $ct->has($n->class) && $ct->resolve($n->class, '__mcCompareView') !== '') {
+                        $extra[] = $ct->methodFn($n->class, '__mcCompareView');
+                    }
                     if (($n instanceof \Compile\Mir\RefAddr_ && self::typedProp($n->lvalue, $ct)) || ($n instanceof \Compile\Mir\RefCell_ && self::typedProp($n->refSource, $ct))
                         || ($n instanceof \Compile\Mir\StoreProperty && $n->value instanceof \Compile\Mir\RefCell_ && self::typedProp(new \Compile\Mir\PropertyAccess_($n->object, $n->property, $n->type), $ct))
                         || ($n instanceof Call && isset($byName[$n->function]) && self::propByRef($n, $byName[$n->function], $ct))

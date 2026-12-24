@@ -108,7 +108,7 @@ function __bcmath_ucmp(string $a, string $b): int
     if ($la !== $lb) {
         return $la < $lb ? -1 : 1;
     }
-    return $a <=> $b;
+    return \strcmp($a, $b) <=> 0;
 }
 
 function __bcmath_uadd(string $a, string $b): string

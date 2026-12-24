@@ -85,6 +85,14 @@ class SessionHandler implements SessionHandlerInterface, SessionIdInterface
     {
         return \__mc_sess_new_id((int)\ini_get('session.sid_length'), (int)\ini_get('session.sid_bits_per_character'));
     }
+
+    public function validateId(string $id): bool
+    {
+        if (\__McSession::$status !== 2) {
+            throw new \Error('Session is not active');
+        }
+        return \__mc_sess_valid_id($id) && \__mc_sess_exists(\__McSession::$openPath, $id);
+    }
 }
 
 class __McSession
@@ -107,7 +115,7 @@ class __McSession
     /** The save path the handler was opened with. */
     public static string $openPath = '';
 
-    /** What the store last handed back, so lazy_write can skip an unchanged write. */
+    /** What the store last handed back, for lazy_write; "\0" forces a write. */
     public static string $lastRead = '';
 
     /** True once the implicit end-of-request write-close is registered. */
@@ -134,6 +142,14 @@ class __McSession
  * guard away. The HANDLER is deliberately not parked — a save handler is
  * installed once for the process, exactly as php installs it.
  */
+/** A new request on this flow starts with no session ({@see \Manticore\Sapi\requestBegin}). */
+function __mc_session_request_begin(): void
+{
+    \__McSession::$status = 1;
+    \__McSession::$id = '';
+    \__McSession::$lastRead = '';
+}
+
 /** Forget a settled task's parked session half — the mirror of the park below
  *  ({@see \Manticore\Sapi\contextDrop} is the one caller). */
 function __mc_session_ctx_drop(int $id): void
@@ -284,8 +300,8 @@ function __mc_sess_h_create_id(): string
         }
     }
     $h = \__McSession::$handler;
-    if ($h !== null && $h instanceof \SessionIdInterface) {
-        $r = $h->create_sid();
+    if ($h !== null && \method_exists($h, 'create_sid')) {
+        $r = (string)\__mc_sess_call_array([$h, 'create_sid'], '', '', 0);
         if ($r !== '') {
             return $r;
         }
@@ -294,29 +310,55 @@ function __mc_sess_h_create_id(): string
 }
 
 /**
- * Whether an incoming id may be adopted. session.use_strict_mode is the switch:
- * off, any well-formed id is accepted (php's default, and what lets a client
- * pick its own); on, only an id with an existing record.
+ * The session.use_strict_mode check: whether the store knows this id. A user
+ * handler with no validate method accepts every id, as php does.
  */
 function __mc_sess_h_validate(string $id): bool
 {
-    if (!\__mc_sess_valid_id($id)) {
-        return false;
-    }
-    if ((string)\ini_get('session.use_strict_mode') !== '1') {
-        return true;
-    }
-    if (\__McSession::$useCbs && \count(\__McSession::$cbs) > 7) {
-        return (bool)\__mc_sess_call(\__McSession::$cbs[7], $id, '', 1);
+    if (\__McSession::$useCbs) {
+        return \count(\__McSession::$cbs) > 7 ? (bool)\__mc_sess_call(\__McSession::$cbs[7], $id, '', 1) : true;
     }
     $h = \__McSession::$handler;
-    if ($h !== null && $h instanceof \SessionUpdateTimestampHandlerInterface) {
-        return $h->validateId($id);
-    }
     if ($h !== null) {
-        return $h->read($id) !== '';
+        return \method_exists($h, 'validateId') ? (bool)\__mc_sess_call_array([$h, 'validateId'], $id, '', 1) : true;
     }
-    return \__mc_sess_exists(\__McSession::$openPath, $id);
+    return \__mc_sess_valid_id($id) && \__mc_sess_exists(\__McSession::$openPath, $id);
+}
+
+/** The lazy_write path for unchanged data: a handler with no updateTimestamp is written to. */
+function __mc_sess_h_update(string $id, string $data): bool
+{
+    if (\__McSession::$useCbs) {
+        return \count(\__McSession::$cbs) > 8
+            ? (bool)\__mc_sess_call(\__McSession::$cbs[8], $id, $data, 2)
+            : \__mc_sess_h_write($id, $data);
+    }
+    $h = \__McSession::$handler;
+    if ($h !== null) {
+        return \method_exists($h, 'updateTimestamp')
+            ? (bool)\__mc_sess_call_array([$h, 'updateTimestamp'], $id, $data, 2)
+            : \__mc_sess_h_write($id, $data);
+    }
+    if (\__mc_sess_exists(\__McSession::$openPath, $id)) {
+        return \touch(\__mc_sess_file(\__McSession::$openPath, $id));
+    }
+    return \__mc_sess_write(\__McSession::$openPath, $id, $data);
+}
+
+/** An E_DEPRECATED from the extension: offered to the error handler, silent without one. */
+function __mc_sess_deprecated(string $message): void
+{
+    $hook = \__mc_warning_hook();
+    if ($hook !== null) {
+        $hook(8192, $message);
+    }
+}
+
+function __mc_sess_no_nul(string $value, string $message): void
+{
+    if (\strpos($value, "\0") !== false) {
+        throw new \ValueError($message);
+    }
 }
 
 /** php's `php` serialize_handler: `key|<serialized>` runs, no separator. */
@@ -505,25 +547,27 @@ function session_start(array<string, string> $options = []): bool
         \ini_set('session.' . $k, $v);
     }
     $name = \session_name();
+    // The cookie goes out unless the adopted id is the one the client sent.
     $fresh = true;
     $id = \__McSession::$id;
     if ($id === '' && (string)\ini_get('session.use_cookies') === '1' && isset($_COOKIE[$name])) {
         $candidate = (string)$_COOKIE[$name];
-        \__McSession::$openPath = \__mc_sess_savepath();
-        if (\__mc_sess_h_validate($candidate)) {
+        if (\__mc_sess_valid_id($candidate)) {
             $id = $candidate;
             $fresh = false;
         }
-    } elseif ($id !== '') {
-        $fresh = false;
     }
     \__McSession::$openPath = \__mc_sess_savepath();
     \__mc_sess_h_open(\__McSession::$openPath, $name);
+    \__McSession::$status = 2;
+    if ($id !== '' && (string)\ini_get('session.use_strict_mode') === '1' && !\__mc_sess_h_validate($id)) {
+        $id = '';
+        $fresh = true;
+    }
     if ($id === '') {
         $id = \__mc_sess_h_create_id();
     }
     \__McSession::$id = $id;
-    \__McSession::$status = 2;
     $_SESSION = \Manticore\Sapi\Context::$empty;
     $data = \__mc_sess_h_read($id);
     \__McSession::$lastRead = $data;
@@ -554,9 +598,8 @@ function session_status(): int
 /**
  * Encode $_SESSION and hand it to the store, then close.
  *
- * session.lazy_write skips the write when the encoded form is byte-identical to
- * what was read — the point of the directive, and free to honour here because
- * the read is already kept for it.
+ * With session.lazy_write, data byte-identical to what was read only has its
+ * timestamp updated.
  */
 function session_write_close(): bool
 {
@@ -564,9 +607,10 @@ function session_write_close(): bool
         return true;
     }
     $data = \__mc_sess_encode();
-    $ok = true;
     if ($data !== \__McSession::$lastRead || (string)\ini_get('session.lazy_write') !== '1') {
         $ok = \__mc_sess_h_write(\__McSession::$id, $data);
+    } else {
+        $ok = \__mc_sess_h_update(\__McSession::$id, $data);
     }
     \__mc_sess_h_close();
     \__McSession::$status = 1;
@@ -650,6 +694,7 @@ function session_id(?string $id = null): mixed
 /** Get or set session.name, which is also the cookie's name. */
 function session_name(?string $name = null): mixed
 {
+    \__mc_sess_no_nul((string)$name, 'session_name(): Argument #1 ($name) must not contain any null bytes');
     $prev = (string)\ini_get('session.name');
     if ($name === null) {
         return $prev;
@@ -664,6 +709,7 @@ function session_name(?string $name = null): mixed
 /** Get or set session.save_path. */
 function session_save_path(?string $path = null): mixed
 {
+    \__mc_sess_no_nul((string)$path, 'session_save_path(): Argument #1 ($path) must not contain any null bytes');
     $prev = (string)\ini_get('session.save_path');
     if ($path === null) {
         return $prev;
@@ -678,6 +724,7 @@ function session_save_path(?string $path = null): mixed
 /** Get or set session.save_handler. Only `files` and `user` exist here. */
 function session_module_name(?string $module = null): mixed
 {
+    \__mc_sess_no_nul((string)$module, 'session_module_name(): Argument #1 ($module) must not contain any null bytes');
     $prev = (string)\ini_get('session.save_handler');
     if ($module === null) {
         return $prev;
@@ -696,6 +743,7 @@ function session_cache_limiter(?string $value = null): mixed
     if ($value === null) {
         return $prev;
     }
+    \__mc_sess_no_nul($value, 'session_cache_limiter(): "session.cache_limiter" must not contain null bytes');
     \ini_set('session.cache_limiter', $value);
     return $prev;
 }
@@ -714,6 +762,7 @@ function session_cache_expire(?int $value = null): mixed
 /** A new session id, without touching the current session. */
 function session_create_id(string $prefix = ''): mixed
 {
+    \__mc_sess_no_nul($prefix, 'session_create_id(): Argument #1 ($prefix) must not contain any null bytes');
     return $prefix . \__mc_sess_h_create_id();
 }
 
@@ -735,7 +784,7 @@ function session_regenerate_id(bool $delete_old_session = false): bool
         \__mc_sess_h_write($old, \__mc_sess_encode());
     }
     \__McSession::$id = \__mc_sess_h_create_id();
-    \__McSession::$lastRead = '';
+    \__McSession::$lastRead = "\0";
     \__mc_sess_send_cookie();
     return true;
 }
@@ -773,14 +822,15 @@ function session_gc(): mixed
  */
 function session_get_cookie_params(): array<string, mixed>
 {
-    $out = [];
-    $out['lifetime'] = (int)\ini_get('session.cookie_lifetime');
-    $out['path'] = (string)\ini_get('session.cookie_path');
-    $out['domain'] = (string)\ini_get('session.cookie_domain');
-    $out['secure'] = (string)\ini_get('session.cookie_secure') === '1';
-    $out['httponly'] = (string)\ini_get('session.cookie_httponly') === '1';
-    $out['samesite'] = (string)\ini_get('session.cookie_samesite');
-    return $out;
+    // One literal: stored key by key, the int `lifetime` read back as null.
+    return [
+        'lifetime' => (int)\ini_get('session.cookie_lifetime'),
+        'path' => (string)\ini_get('session.cookie_path'),
+        'domain' => (string)\ini_get('session.cookie_domain'),
+        'secure' => (string)\ini_get('session.cookie_secure') === '1',
+        'httponly' => (string)\ini_get('session.cookie_httponly') === '1',
+        'samesite' => (string)\ini_get('session.cookie_samesite'),
+    ];
 }
 
 /**
@@ -788,21 +838,30 @@ function session_get_cookie_params(): array<string, mixed>
  * first argument; that form is spelled here as the named parameters it stands
  * for, because a heterogeneous options array erases its element types.
  */
-function session_set_cookie_params(int $lifetime, ?string $path = null, ?string $domain = null, bool $secure = false, bool $httponly = false, string $samesite = ''): bool
+function session_set_cookie_params(int $lifetime, ?string $path = null, ?string $domain = null, ?bool $secure = null, ?bool $httponly = null, ?string $samesite = null): bool
 {
     if (\__McSession::$status === 2 || \headers_sent()) {
         return false;
     }
+    // Applied one by one, as php does: a refused domain leaves the path already set.
     \ini_set('session.cookie_lifetime', (string)$lifetime);
     if ($path !== null) {
+        \__mc_sess_no_nul($path, 'session_set_cookie_params(): "session.cookie_path" must not contain null bytes');
         \ini_set('session.cookie_path', $path);
     }
     if ($domain !== null) {
+        \__mc_sess_no_nul($domain, 'session_set_cookie_params(): "session.cookie_domain" must not contain null bytes');
         \ini_set('session.cookie_domain', $domain);
     }
-    \ini_set('session.cookie_secure', $secure ? '1' : '');
-    \ini_set('session.cookie_httponly', $httponly ? '1' : '');
-    \ini_set('session.cookie_samesite', $samesite);
+    if ($secure !== null) {
+        \ini_set('session.cookie_secure', $secure ? '1' : '0');
+    }
+    if ($httponly !== null) {
+        \ini_set('session.cookie_httponly', $httponly ? '1' : '0');
+    }
+    if ($samesite !== null) {
+        \ini_set('session.cookie_samesite', $samesite);
+    }
     return true;
 }
 
@@ -820,6 +879,11 @@ function session_set_save_handler(mixed $a, mixed $b = null, mixed $c = null, mi
     // too, so the object form would have swallowed php's callable form and
     // thrown on it. php 8.5 deprecates the callable form but still accepts it.
     if ($a instanceof \SessionHandlerInterface) {
+        foreach (['create_sid', 'validateId'] as $m) {
+            if (!\method_exists($a, $m)) {
+                \__mc_sess_deprecated('session_set_save_handler(): Providing an object to argument #1 ($sessionhandler) which does not have the ' . $m . '() method defined is deprecated');
+            }
+        }
         \__McSession::$handler = $a;
         \__McSession::$useCbs = false;
         \ini_set('session.save_handler', 'user');
@@ -834,6 +898,7 @@ function session_set_save_handler(mixed $a, mixed $b = null, mixed $c = null, mi
         }
         return false;
     }
+    \__mc_sess_deprecated('session_set_save_handler(): Providing individual callbacks instead of an object implementing SessionHandlerInterface is deprecated');
     $cbs = [];
     $cbs[] = $a;
     $cbs[] = $b;

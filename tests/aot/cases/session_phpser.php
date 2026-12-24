@@ -14,6 +14,8 @@ if (!is_dir($dir)) {
 }
 ini_set("session.save_path", $dir);
 ini_set("session.use_cookies", "0");
+// A hand-picked id with no record: strict mode (the 8.6 default) would replace it.
+ini_set("session.use_strict_mode", "0");
 ini_set("session.serialize_handler", "php_serialize");
 session_id("encphpser");
 

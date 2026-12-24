@@ -274,7 +274,7 @@ trait LowerPrelude
                 "<?php\n" . $this->asyncSrc, "<?php\n" . $this->bufferSrc, "<?php\n" . $this->httpSrc,
                 "<?php\n" . $this->wsSrc, "<?php\n" . $this->dsSrc, "<?php\n" . $this->randomSrc,
                 "<?php\n" . $this->bcmathSrc, "<?php\n" . $this->overloadSrc,
-                "<?php\n" . $this->wsSrc, "<?php\n" . $this->dsSrc, "<?php\n" . $this->filterSrc,
+                "<?php\n" . $this->wsSrc, "<?php\n" . $this->dsSrc, "<?php\n" . $this->filterSrc, "<?php\n" . $this->timeSrc,
             ]);
             if (!$this->includeArrayFnsExt
                 && $own->callsAny(\Compile\Mir\PreludeDemand::definedFunctions($this->arrayFnsExtSrc))) {
@@ -357,6 +357,11 @@ trait LowerPrelude
         if ($this->overloadSrc !== '') {
             $ov = \Parser\Parser::parseSource("<?php\n" . $this->overloadSrc);
             foreach ($ov->statements as $s) { $stmts[] = $s; }
+        }
+        // Time\ (PHP 8.6 Duration) — braced namespace.
+        if ($this->timeSrc !== '') {
+            $tm = \Parser\Parser::parseSource("<?php\n" . $this->timeSrc);
+            foreach ($tm->statements as $s) { $stmts[] = $s; }
         }
         // BcMath\ — braced namespace, calls the stdlib bc* functions only.
         if ($this->bcmathSrc !== '') {

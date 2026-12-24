@@ -21,7 +21,7 @@ at run time with `Call to undefined function`.
 
 ## Summary
 
-Functions **1240 / 2192** · classes **242 / 370** · codegen builtins 294 · lowered 50 · stdlib globals 1339 · prelude globals 1454
+Functions **1240 / 2192** · classes **244 / 370** · codegen builtins 294 · lowered 50 · stdlib globals 1339 · prelude globals 1458
 
 | Extension | Functions | Classes | Coverage |
 |---|---|---|---|
@@ -31,7 +31,7 @@ Functions **1240 / 2192** · classes **242 / 370** · codegen builtins 294 · lo
 | [Core](#core) | 59 / 62 | 40 / 40 | 97% |
 | [ctype](#ctype) | 11 / 11 | 0 / 0 | 100% |
 | [curl](#curl) | 32 / 35 | 3 / 6 | 85% |
-| [date](#date) | 39 / 48 | 15 / 17 | 83% |
+| [date](#date) | 39 / 48 | 17 / 17 | 86% |
 | [dba](#dba) | 1 / 15 | 0 / 1 | 6% |
 | [dom](#dom) | 1 / 2 | 23 / 51 | 45% |
 | [exif](#exif) | 0 / 4 | 0 / 0 | 0% |
@@ -168,6 +168,10 @@ Types: `Random\BrokenRandomEngineError` `Random\CryptoSafeEngine` (interface) `R
 
 Types: `Random\Engine\Mt19937` `Random\Engine\PcgOneseq128XslRr64` `Random\Engine\Secure` `Random\Engine\Xoshiro256StarStar`
 
+#### `Time\`
+
+Types: `Time\Duration` `Time\TimeException`
+
 #### `Runtime\*` — internal
 
 410 functions and 2 types under `Runtime\Libc`, `Runtime\Pcre`, `Runtime\Openssl`,
@@ -185,7 +189,7 @@ Functions (51): `array_fill__int`<sup>s</sup> `cstr_to_str`<sup>b</sup> `fn_to_p
 
 Types (3): `FdPollHandle` `FiberExit` `Resource`
 
-Internal helpers (`__*`, `manticore_*`, `mc_*`): 1824 — not user API.
+Internal helpers (`__*`, `manticore_*`, `mc_*`): 1828 — not user API.
 
 ## Per extension
 
@@ -271,21 +275,19 @@ Classes: `CURLFile` `CurlSharePersistentHandle` `CURLStringFile`
 
 ### date
 
-Functions 39 / 48 · classes 15 / 17
+Functions 39 / 48 · classes 17 / 17
 
-<details><summary>implemented (54)</summary>
+<details><summary>implemented (56)</summary>
 
 `checkdate`<sup>s</sup> `date`<sup>s</sup> `date_add`<sup>p</sup> `date_create`<sup>p</sup> `date_create_from_format`<sup>p</sup> `date_create_immutable`<sup>p</sup> `date_create_immutable_from_format`<sup>p</sup> `date_date_set`<sup>p</sup> `date_default_timezone_get`<sup>s</sup> `date_default_timezone_set`<sup>s</sup> `date_diff`<sup>p</sup> `date_format`<sup>p</sup> `date_interval_create_from_date_string`<sup>p</sup> `date_interval_format`<sup>p</sup> `date_isodate_set`<sup>p</sup> `date_modify`<sup>p</sup> `date_offset_get`<sup>p</sup> `date_parse`<sup>p</sup> `date_parse_from_format`<sup>p</sup> `date_sub`<sup>p</sup> `date_time_set`<sup>p</sup> `date_timestamp_get`<sup>p</sup> `date_timestamp_set`<sup>p</sup> `date_timezone_get`<sup>p</sup> `date_timezone_set`<sup>p</sup> `getdate`<sup>s</sup> `gmdate`<sup>s</sup> `gmmktime`<sup>s</sup> `idate`<sup>s</sup> `localtime`<sup>s</sup> `mktime`<sup>s</sup> `strtotime`<sup>s</sup> `time`<sup>s</sup> `timezone_identifiers_list`<sup>s</sup> `timezone_location_get`<sup>p</sup> `timezone_name_get`<sup>p</sup> `timezone_offset_get`<sup>p</sup> `timezone_open`<sup>p</sup> `timezone_transitions_get`<sup>p</sup>
 
-Classes: `DateError` `DateException` `DateInterval` `DateInvalidOperationException` `DateInvalidTimeZoneException` `DateMalformedIntervalStringException` `DateMalformedPeriodStringException` `DateMalformedStringException` `DateObjectError` `DatePeriod` `DateRangeError` `DateTime` `DateTimeImmutable` `DateTimeInterface` `DateTimeZone`
+Classes: `DateError` `DateException` `DateInterval` `DateInvalidOperationException` `DateInvalidTimeZoneException` `DateMalformedIntervalStringException` `DateMalformedPeriodStringException` `DateMalformedStringException` `DateObjectError` `DatePeriod` `DateRangeError` `DateTime` `DateTimeImmutable` `DateTimeInterface` `DateTimeZone` `Time\Duration` `Time\TimeException`
 
 </details>
 
-<details><summary>missing (11)</summary>
+<details><summary>missing (9)</summary>
 
 `date_get_last_errors` `date_sun_info` `date_sunrise` `date_sunset` `gmstrftime` `strftime` `timezone_abbreviations_list` `timezone_name_from_abbr` `timezone_version_get`
-
-Classes: `Time\Duration` `Time\TimeException`
 
 </details>
 

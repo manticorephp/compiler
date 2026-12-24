@@ -10,8 +10,6 @@ if (!is_dir($dir)) {
     mkdir($dir);
 }
 ini_set("session.save_path", $dir);
-ini_set("session.cookie_httponly", "1");
-ini_set("session.cookie_samesite", "Lax");
 
 // Request 1: no cookie, so the session is new and its cookie goes out.
 \Manticore\Sapi\requestBegin(["REQUEST_URI" => "/"], [], [], []);
@@ -51,6 +49,21 @@ session_write_close();
 \Manticore\Sapi\requestBegin(["REQUEST_URI" => "/"], [], [], ["PHPSESSID" => $id]);
 session_start();
 echo "hits=", $_SESSION["hits"], "\n";
+session_destroy();
+\Manticore\Sapi\requestEnd();
+
+// Strict mode, the default: a cookie with no record behind it is replaced, and
+// the replacement is sent. Nothing carries over from the request before.
+\Manticore\Sapi\requestBegin(["REQUEST_URI" => "/"], [], [], ["PHPSESSID" => "planted"]);
+session_start();
+echo "planted-adopted=", session_id() === "planted" ? "YES" : "no", "\n";
+$sent = "no";
+foreach (\Manticore\Sapi\responseHeaders() as $h) {
+    if (str_starts_with($h, "Set-Cookie: PHPSESSID=" . session_id() . ";")) {
+        $sent = "yes";
+    }
+}
+echo "new-cookie=", $sent, "\n";
 session_destroy();
 \Manticore\Sapi\requestEnd();
 

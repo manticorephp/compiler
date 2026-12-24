@@ -324,6 +324,9 @@ namespace Manticore\Sapi {
             $_FILES[$k] = $v;
         }
         $_SESSION = Context::$empty;
+        if (\function_exists('__mc_session_request_begin')) {
+            \__mc_session_request_begin();
+        }
         // $uploaded is NOT reset here: the multipart parse that registers this
         // request's temp files runs while the caller builds $files, i.e. BEFORE
         // this body. uploadsBegin() opens it, requestEnd() empties it.
