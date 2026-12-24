@@ -1720,7 +1720,7 @@ every use a cell helper (`__nrt_cell_same` / `__nrt_cell_str`, ~25 % of str_repl
 str_alloc); `strpos`, `substr_count`, `__mir_str_replace_one`, `__nat_explode` on it; shared `__mc_count_hits` /
 `__mc_replace_hits`; a typed `str_replace__s3` overload; `__unsafe_str_alloc` builtin on both backends (+ twin);
 native string free lists (`Runtime::poolPop` / `reclaim`, LLVM's classes and cap); `strtoupper` / `strtolower`
-bodies on the surface (`__mc_ascii_case`, SWAR) for calls by run-time name.
+bodies on the surface (`__mc_ascii_case`, then SWAR, vector `Runtime\Unsafe\flip_case` since) for calls by run-time name.
 
 | case | LLVM | native before | native after | after / LLVM |
 |---|---|---|---|---|

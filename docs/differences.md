@@ -206,6 +206,7 @@ Consequences:
 - **`set_error_handler()` only sees `trigger_error()`.** There are no engine warnings to
   hand it, so logging or test-harness code that converts warnings into exceptions has
   nothing to convert, and `@` has nothing to suppress. `error_reporting()` still answers `30719`.
+- `addcslashes()` with an invalid `..` range (`'z..a'`) builds the same set as php and does not warn.
 - **`E_DEPRECATED` is not raised.** Creating a dynamic property (deprecated since 8.2) is silent.
 - The static analyzer reports at *compile* time what php reports at run time:
   `bin/manticore compile` prints `warning:` / `error:` lines for a string in arithmetic,
