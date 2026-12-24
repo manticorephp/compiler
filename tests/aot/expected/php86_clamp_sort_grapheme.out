@@ -1,0 +1,30 @@
+int(3)
+int(1)
+int(2)
+float(1.5)
+float(2.5)
+string(1) "b"
+int(10)
+float(NAN)
+int(2)
+int(1)
+ValueError: clamp(): Argument #2 ($min) must be smaller than or equal to argument #3 ($max)
+ValueError: clamp(): Argument #2 ($min) must not be NAN
+ValueError: clamp(): Argument #3 ($max) must not be NAN
+Ascending
+Descending
+bool(true)
+bool(false)
+int(0)
+array(1) {
+  [2]=>
+  int(2)
+}
+string(0) ""
+string(3) "cba"
+string(6) "olléh"
+string(4) "b
+a"
+string(4) "xé"
+string(27) "!🇺🇦👨‍👩‍👧"
+string(6) "ff6261"

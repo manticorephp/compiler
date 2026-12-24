@@ -79,3 +79,15 @@ $file->fputcsv(['a'], escape: '');
 $file->fgetcsv(escape: '');
 $file->setCsvControl(escape: '');
 $file->getCsvControl();
+
+class Refl { public static $s = 1; public $i = 1; public static function st() {} public function m() {} }
+class NotRefl {}
+(new ReflectionMethod(Refl::class, 'st'))->invoke(new Refl);
+(new ReflectionMethod('Refl', 'st'))->invokeArgs(new NotRefl, []);
+(new ReflectionMethod('Refl', 'st'))->invoke(null);
+(new ReflectionMethod('Refl', 'm'))->invoke(new Refl);
+(new ReflectionProperty('Refl', 's'))->setValue('x', 5);
+(new ReflectionProperty('Refl', 's'))->setValue(null, 5);
+(new ReflectionProperty('Refl', 'i'))->setValue(new NotRefl, 5);
+(new ReflectionProperty('Refl', 'i'))->setRawValue(new NotRefl, 5);
+(new ReflectionProperty('Refl', 'i'))->setValue(new Refl, 5);

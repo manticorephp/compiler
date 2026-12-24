@@ -2219,9 +2219,12 @@ trait EmitLlvmRuntime
         /** @var string[] $defFns per param: its default-value factory, or 'null' */
         $defFns = [];
         $defs = '';
+        /** @var string[] $docs */
+        $docs = [];
         $pi = 0;
         foreach ($mm->params as $pm) {
             $names[] = $this->metaStrRef($pm->name);
+            $docs[] = $this->metaStrRef($pm->docComment);
             $hint = $pm->typeHint;
             if ($hint !== '' && $hint[0] === '?') { $hint = \substr($hint, 1); }
             $f = 0;
@@ -2261,7 +2264,7 @@ trait EmitLlvmRuntime
         }
         $pair = \Compile\Mir\RuntimeLibrary::rmetaParamTable(
             '@.rmeta.parm.' . $id . '.' . (string)$mi, $names, $types, $flags,
-            $attrs, $nattrs, $defFns);
+            $attrs, $nattrs, $defFns, $docs);
         return [$defs . $pair[0], $pair[1]];
     }
 
@@ -2325,7 +2328,10 @@ trait EmitLlvmRuntime
                 $this->strSymBytes($sym),
                 $this->memberFlags($pm->visibility, $pm->isStatic, false, false, $pm->isReadonly)
                     | ($pm->hasDefault ? \Compile\MemoryAbi::RMETA_MEM_HAS_DEFAULT : 0)
-                    | ($pm->declaringClass === '' || $pm->declaringClass === $cls->name ? \Compile\MemoryAbi::RMETA_MEM_DECLARED_HERE : 0),
+                    | ($pm->declaringClass === '' || $pm->declaringClass === $cls->name ? \Compile\MemoryAbi::RMETA_MEM_DECLARED_HERE : 0)
+                    | ($pm->setVisibility === 'protected' ? \Compile\MemoryAbi::RMETA_MEM_PROTECTED_SET : 0)
+                    | ($pm->setVisibility === 'private' ? \Compile\MemoryAbi::RMETA_MEM_PRIVATE_SET : 0)
+                    | (isset($cls->virtualProps[$pn]) ? \Compile\MemoryAbi::RMETA_MEM_VIRTUAL : 0),
                 'null', 0, 0, $extra,
                 $ap[1], $ap[2]);
             $i = $i + 1;
@@ -2346,12 +2352,14 @@ trait EmitLlvmRuntime
         $defs = '';
         $i = 0;
         foreach ($cls->constAttributes as $cn => $names) {
+            $mods = $cls->constModifiers[$cn] ?? ['public', false];
             $sym = '@.rmeta.k.' . $id . '.' . (string)$i;
             $defs .= $this->strGlobalDef($sym, (string)$cn);
             $ap = $this->attrTableFor($names, $cls->name, 'k', (string)$cn, '@.rmeta.kattr.' . $id . '.' . (string)$i);
             $defs .= $ap[0];
             $rows[] = \Compile\Mir\RuntimeLibrary::rmetaRow(
-                $this->strSymBytes($sym), 0, 'null', 0, 0, 'null', $ap[1], $ap[2]);
+                $this->strSymBytes($sym), $this->memberFlags($mods[0], false, false, $mods[1], false),
+                'null', 0, 0, 'null', $ap[1], $ap[2]);
             $i = $i + 1;
         }
         $pair = \Compile\Mir\RuntimeLibrary::rmetaTable('@.rmeta.kt.' . $id, $rows);

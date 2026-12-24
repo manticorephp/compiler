@@ -27,6 +27,8 @@ final class ParamMeta
         /** Non-empty when this param is a promoted property: its visibility. */
         public string $promoted = '',
         public array $attributes = [],
+        /** The `/** … *\/` written on the parameter, '' when none. */
+        public string $docComment = '',
     ) {}
 
     /** `?Foo` / `Foo|null` — what ReflectionNamedType::allowsNull() reports. */
