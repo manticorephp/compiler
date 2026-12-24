@@ -473,6 +473,7 @@ final class PreludeDemand
     {
         $n = \count($toks);
         $i = 0;
+        $useEnd = 0;
         while ($i < $n) {
             $t = $toks[$i];
             $kind = $t->kind;
@@ -508,6 +509,11 @@ final class PreludeDemand
                 }
             }
             if ($kind === TokenKind::Ellipsis) { $this->ellipsis = true; }
+            // `use function f as g, \h as k;`: `g()` calls f (a namespaced name counts too: harmless)
+            if ($kind === TokenKind::Keyword && \strtolower($t->lexeme) === 'use' && $i + 1 < $n && \strtolower($toks[$i + 1]->lexeme) === 'function') {
+                $useEnd = $i;
+                while ($useEnd < $n && $toks[$useEnd]->kind !== TokenKind::Semicolon) { $useEnd = $useEnd + 1; }
+            }
             // `new $cls(...)` / `new ($expr)`: the class is a run-time name.
             if ($kind === TokenKind::Keyword && \strtolower($t->lexeme) === 'new' && $i + 1 < $n
                 && ($toks[$i + 1]->kind === TokenKind::Variable || $toks[$i + 1]->kind === TokenKind::OpenParen)) {
@@ -530,11 +536,7 @@ final class PreludeDemand
             $pm = $i > 0 ? $toks[$i - 1]->kind : '';
             if ($pm !== TokenKind::Arrow && $pm !== TokenKind::NullsafeArrow && $pm !== TokenKind::DoubleColon) { $this->globalNames[$lower] = true; }
             if ($lower === 'pdo') { $this->noteDsnSite($toks, $i, $n); }
-            // `use function f as g;`: `g()` calls f
-            if ($i > 1 && $i + 1 < $n && $toks[$i - 1]->kind === TokenKind::Keyword && \strtolower($toks[$i - 1]->lexeme) === 'function'
-                && $toks[$i - 2]->kind === TokenKind::Keyword && \strtolower($toks[$i - 2]->lexeme) === 'use' && \strtolower($toks[$i + 1]->lexeme) === 'as') {
-                $this->calls[$lower] = true;
-            }
+            if ($i < $useEnd && $i + 1 < $n && \strtolower($toks[$i + 1]->lexeme) === 'as') { $this->calls[$lower] = true; }
             if ($i + 1 >= $n || $toks[$i + 1]->kind !== TokenKind::OpenParen) {
                 $i = $i + 1;
                 continue;
