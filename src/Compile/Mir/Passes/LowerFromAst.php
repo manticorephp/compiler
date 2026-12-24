@@ -655,6 +655,7 @@ final class LowerFromAst implements Pass
     public string $randomSrc = '';
     /** ext/bcmath (BcMath\Number) — DEMAND-GATED braced-namespace tree. */
     public string $bcmathSrc = '';
+    public string $sortDirectionSrc = '';
     /** Manticore\Overloadable — the operator-overloading interface (braced namespace). */
     public string $overloadSrc = '';
     /** Filter\ exceptions (ext/filter) — braced namespace, always included. */
@@ -931,6 +932,11 @@ final class LowerFromAst implements Pass
         // derived from `count($this->program->statements)` — a braced namespace
         // flattens to many statements, so the counts do not line up.
         $userStart = \count($stmts);
+        // ReflectionConstant's rows are read here: flattening below drops the braced namespaces' names.
+        $this->reflConstantDecls = [];
+        if ($this->includeReflectionConstant) {
+            $this->reflConstantRows($this->program->statements, '', $this->reflConstantDecls);
+        }
         foreach ($this->program->statements as $us) {
             if ($us->kind === 'Namespace' && $us->body !== null) {
                 foreach ($us->body->statements as $inner) { $stmts[] = $inner; }
@@ -1768,6 +1774,21 @@ final class LowerFromAst implements Pass
                 $dfn->isPrelude = true;
                 $module->addFunction($dfn);
             }
+        }
+        // ReflectionConstant's lookup: the prelude class always calls it, the rows exist when the program names the class.
+        if ($this->includeReflection) {
+            // reflecting a `#[\Deprecated]` constant is not a use of it
+            $deprecated = $this->deprecatedConsts;
+            $this->deprecatedConsts = [];
+            $rcProg = \Parser\Parser::parseSource("<?php\n" . $this->reflConstantSrc($module, $mainStmts));
+            foreach ($rcProg->statements as $dstmt) {
+                if ($dstmt->kind !== 'Function') { continue; }
+                $this->declareFn($dstmt->decl->name, $dstmt->decl);
+                $dfn = $this->lowerFunction($dstmt->decl);
+                // strong, not linkonce: another module may carry the empty prelude body
+                $this->replaceFunction($module, $dfn);
+            }
+            $this->deprecatedConsts = $deprecated;
         }
         $this->releaseAllClassMetadata($module);
         $mainStmts = $this->injectCliSuperglobals($mainStmts);
@@ -2638,6 +2659,107 @@ final class LowerFromAst implements Pass
             . "  return isset(\$__ix[\$n]);\n}\n";
     }
 
+    private function replaceFunction(Module $module, \Compile\Mir\FunctionDef $fn): void
+    {
+        foreach ($module->functions as $i => $old) {
+            if ($old->name === $fn->name) {
+                $module->functions[$i] = $fn;
+                return;
+            }
+        }
+        $module->addFunction($fn);
+    }
+
+    /** @var array<string, string> declared constant => its {@see reflConstantSrc} row */
+    private array $reflConstantDecls = [];
+
+    /** The program mentions ReflectionConstant. */
+    public bool $includeReflectionConstant = false;
+
+    /**
+     * `__mc_rconst(string $name): ?array` — `[declared name, value, flags]` (1 persistent, 2 deprecated) of a
+     * global constant, null when there is none. A declared constant answers to its full name (namespace part
+     * case-insensitive); a builtin only when a string literal of the program spells it.
+     *
+     * @param \Compile\Mir\Node[] $mainStmts
+     */
+    private function reflConstantSrc(Module $module, array $mainStmts): string
+    {
+        /** @var array<string, string> $rows name literal => the row's source */
+        $rows = [];
+        if ($this->includeReflectionConstant) {
+            /** @var array<string, bool> $names */
+            $names = [];
+            foreach ($module->functions as $fn) {
+                if ($fn->body !== null) { $this->collectConstLits($fn->body, $names); }
+            }
+            foreach ($mainStmts as $ms) { $this->collectConstLits($ms, $names); }
+            foreach ($names as $n => $_) {
+                $n = (string)$n;
+                if (\str_contains($n, '\\') || \str_contains($n, ':')) { continue; }
+                $low = \strtolower($n);
+                if ($low === 'true' || $low === 'false' || $low === 'null') {
+                    $rows[$low] = "['" . \strtoupper($n) . "', " . $low . ", 1]";
+                } elseif ($this->predefinedConstant($n) !== null) {
+                    $rows[$n] = "['" . $n . "', \\" . $n . ", " . ($n === 'E_STRICT' ? '3' : '1') . ']';
+                }
+            }
+            foreach ($this->externConstants as $n => $_) {
+                if (isset($names[$n])) { $rows[(string)$n] = "['" . $n . "', \\" . $n . ', 1]'; }
+            }
+            foreach ($this->reflConstantDecls as $n => $row) { $rows[$n] = $row; }
+        }
+        $map = '';
+        foreach ($rows as $key => $row) {
+            $map .= "  if (\$n === '" . \addcslashes((string)$key, "'\\") . "') { return " . $row . "; }\n";
+        }
+        return "function __mc_rconst(string \$n): ?array {\n  \$n = \\ltrim(\$n, '\\\\');\n"
+            . "  \$p = \\strrpos(\$n, '\\\\');\n"
+            . "  if (\$p !== false) { \$n = \\strtolower(\\substr(\$n, 0, \$p)) . \\substr(\$n, \$p); }\n"
+            . "  \$l = \\strtolower(\$n);\n  if (\$l === 'true' || \$l === 'false' || \$l === 'null') { \$n = \$l; }\n"
+            . $map . "  return null;\n}\n";
+    }
+
+    /**
+     * The rows of every `const` and literal `define()` of the program. `const X` is the parser's `define('X', …)`
+     * with the name literal anchored at the call itself ({@see \Analyze\Index::addConst}): only that form takes
+     * the namespace.
+     *
+     * @param \Parser\Ast\Stmt[] $stmts
+     * @param array<string, string> $rows
+     */
+    private function reflConstantRows(array $stmts, string $ns, array &$rows): void
+    {
+        $deprecated = [];
+        foreach ($stmts as $stmt) {
+            if ($stmt->kind === 'Namespace') {
+                if ($stmt->body === null) { $ns = $stmt->name; }
+                else { $this->reflConstantRows($stmt->body->statements, $stmt->name, $rows); }
+                continue;
+            }
+            $attrs = $stmt->kind === 'Expression' ? $this->attrNames($stmt->attributes) : [];
+            $w = new \Analyze\AstWalk(false);
+            $w->stmts([$stmt]);
+            foreach ($w->exprs as $e) {
+                if ($e->kind !== 'Call' || \count($e->args) < 2) { continue; }
+                if (\strtolower($this->constBareName($e->function)) !== 'define') { continue; }
+                $name = \ltrim($this->foldDefineName($e->args[0]), '\\');
+                if ($name === '') { continue; }
+                $lit = $e->args[0];
+                if ($lit->span->line === $e->span->line && $lit->span->column === $e->span->column && $ns !== '') {
+                    $name = $ns . '\\' . $name;
+                }
+                $p = \strrpos($name, '\\');
+                $key = $p === false ? $name : \strtolower(\substr($name, 0, $p)) . \substr($name, $p);
+                $flags = 0;
+                foreach ($attrs as $an) {
+                    if (\ltrim($an, '\\') === 'Deprecated') { $flags = 2; }
+                }
+                $rows[$key] = "['" . \addcslashes($name, "'\\") . "', \\" . $this->constBareName($name) . ', ' . (string)$flags . ']';
+            }
+        }
+    }
+
     /** @param array<string, bool> $out */
     private function collectConstLits(\Compile\Mir\Node $n, array &$out): void
     {
@@ -2729,7 +2851,7 @@ final class LowerFromAst implements Pass
                 $p->default !== null,
                 $p->byRef,
                 $p->variadic,
-                '', []);
+                '', [], $p->docComment ?? '');
         }
         return new \Compile\Mir\MethodMeta(
             $fn, 'public', false, false, false,

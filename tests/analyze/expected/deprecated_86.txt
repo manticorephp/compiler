@@ -53,5 +53,10 @@ tests/analyze/cases/deprecated_86.php:78:6: warning: Method SplFileObject::fputc
 tests/analyze/cases/deprecated_86.php:79:6: warning: Method SplFileObject::fgetcsv() is deprecated since 8.6
 tests/analyze/cases/deprecated_86.php:80:6: warning: Method SplFileObject::setCsvControl() is deprecated since 8.6
 tests/analyze/cases/deprecated_86.php:81:6: warning: Method SplFileObject::getCsvControl() is deprecated since 8.6
+tests/analyze/cases/deprecated_86.php:85:42: warning: Calling ReflectionMethod::invoke() for static method Refl::st() does not need an object parameter
+tests/analyze/cases/deprecated_86.php:86:37: warning: Calling ReflectionMethod::invokeArgs() for static method Refl::st() does not need an object parameter
+tests/analyze/cases/deprecated_86.php:89:38: warning: Calling ReflectionProperty::setValue() with a 1st argument which is not null or an object is deprecated
+tests/analyze/cases/deprecated_86.php:91:38: warning: Calling ReflectionProperty::setValue() with a given object that is not an instance of the class this property was declared in is deprecated
+tests/analyze/cases/deprecated_86.php:92:38: warning: Calling ReflectionProperty::setRawValue() with a given object that is not an instance of the class this property was declared in is deprecated
 
-Found 2 error(s), 53 warning(s).
+Found 2 error(s), 58 warning(s).

@@ -36,7 +36,16 @@ final class PropertyMeta
         public array $attributes = [],
         /** The default is an array literal: its slot does not start as null. */
         public bool $arrayDefault = false,
+        /** Asymmetric write visibility narrower than {@see $visibility}: '', 'protected' or 'private'. */
+        public string $setVisibility = '',
     ) {}
+
+    /** A `(set)` as wide as the property is dropped; a public readonly is implicitly protected(set). */
+    public static function effectiveSet(string $visibility, string $set, bool $readonly): string
+    {
+        if ($set === '') { return $readonly && $visibility === 'public' ? 'protected' : ''; }
+        return $set === $visibility || $set === 'public' ? '' : $set;
+    }
 
     /** `?Foo` / `Foo|null` — what ReflectionNamedType::allowsNull() reports. */
     public function allowsNull(): bool

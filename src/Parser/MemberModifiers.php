@@ -19,5 +19,7 @@ final class MemberModifiers
         public readonly bool $isFinal,
         public readonly bool $isAbstract,
         public readonly bool $isReadonly,
+        /** PHP 8.4 asymmetric `(set)` visibility as written, '' when absent. */
+        public readonly string $setVisibility = '',
     ) {}
 }

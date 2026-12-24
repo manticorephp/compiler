@@ -1,0 +1,143 @@
+string(5) "N\M\X"
+string(1) "X"
+string(3) "N\M"
+bool(true)
+bool(false)
+bool(true)
+Constant [ bool N\M\X ] { true }
+N\M\X
+string(5) "N\M\Y"
+string(1) "Y"
+string(3) "N\M"
+bool(true)
+bool(false)
+array(2) {
+  [0]=>
+  int(1)
+  ["a"]=>
+  bool(false)
+}
+Constant [ array N\M\Y ] { Array }
+\N\M\Y
+string(5) "N\M\X"
+string(1) "X"
+string(3) "N\M"
+bool(true)
+bool(false)
+bool(true)
+Constant [ bool N\M\X ] { true }
+n\m\X
+ReflectionException: Constant "N\M\x" does not exist
+string(5) "N\M\D"
+string(1) "D"
+string(3) "N\M"
+bool(true)
+bool(true)
+float(1.5)
+Constant [ <deprecated> float N\M\D ] { 1.5 }
+N\M\D
+string(1) "G"
+string(1) "G"
+string(0) ""
+bool(false)
+bool(false)
+NULL
+Constant [ null G ] {  }
+G
+string(1) "H"
+string(1) "H"
+string(0) ""
+bool(false)
+bool(false)
+string(1) "s"
+Constant [ string H ] { s }
+H
+string(6) "Ns\Def"
+string(3) "Def"
+string(2) "Ns"
+bool(true)
+bool(false)
+bool(false)
+Constant [ bool Ns\Def ] { false }
+Ns\Def
+string(7) "PHP_EOL"
+string(7) "PHP_EOL"
+string(0) ""
+bool(false)
+bool(false)
+string(1) "
+"
+Constant [ <persistent> string PHP_EOL ] { 
+ }
+PHP_EOL
+string(11) "PHP_INT_MAX"
+string(11) "PHP_INT_MAX"
+string(0) ""
+bool(false)
+bool(false)
+int(9223372036854775807)
+Constant [ <persistent> int PHP_INT_MAX ] { 9223372036854775807 }
+\PHP_INT_MAX
+string(8) "E_STRICT"
+string(8) "E_STRICT"
+string(0) ""
+bool(false)
+bool(true)
+int(2048)
+Constant [ <persistent, deprecated> int E_STRICT ] { 2048 }
+E_STRICT
+string(4) "TRUE"
+string(4) "TRUE"
+string(0) ""
+bool(false)
+bool(false)
+bool(true)
+Constant [ <persistent> bool TRUE ] { true }
+true
+string(4) "NULL"
+string(4) "NULL"
+string(0) ""
+bool(false)
+bool(false)
+NULL
+Constant [ <persistent> null NULL ] {  }
+NULL
+string(4) "M_PI"
+string(4) "M_PI"
+string(0) ""
+bool(false)
+bool(false)
+float(3.141592653589793)
+Constant [ <persistent> float M_PI ] { 3.1415926535898 }
+M_PI
+ReflectionException: Constant "nope" does not exist
+ReflectionException: Constant "N\nope" does not exist
+ReflectionException: Constant "N\M\PHP_EOL" does not exist
+ReflectionException: Constant "A::B" does not exist
+Constant [ public bool T ] { true }
+Constant [ public bool F ] { false }
+Constant [ protected array P ] { Array }
+Constant [ private float Q ] { 1 }
+Constant [ final public null N ] {  }
+Constant [ public string S ] { x }
+Constant [ public int I ] { 3 }
+bool(false)
+bool(true)
+bool(false)
+bool(false)
+int(2)
+bool(true)
+bool(false)
+bool(false)
+bool(true)
+int(33)
+bool(false)
+bool(false)
+bool(true)
+bool(false)
+int(4)
+bool(true)
+bool(false)
+bool(false)
+bool(false)
+int(1)

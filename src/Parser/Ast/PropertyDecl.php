@@ -30,5 +30,6 @@ final class PropertyDecl
         public readonly ?string $docComment = null,
         /** @var PropertyHook[] PHP 8.4 get/set hooks (empty for a plain property). */
         public readonly array $hooks = [],
+        public readonly string $setVisibility = '',
     ) {}
 }
