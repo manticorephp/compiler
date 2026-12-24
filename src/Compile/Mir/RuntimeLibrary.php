@@ -1379,6 +1379,7 @@ final class RuntimeLibrary
         $out .= "  store i64 %n, ptr %lp\n";
         $out .= StrHdr::mutated('%s', '%hp');
         $out .= "  ret void\n}\n";
+        $out .= StrHdr::helpers();
 
         $nH     = (string)\Compile\MemoryAbi::STRING_HEADER_SIZE;
         $nCapAt = (string)\Compile\MemoryAbi::STRING_CAP_AT;

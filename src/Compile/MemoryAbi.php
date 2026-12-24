@@ -1439,10 +1439,14 @@ final class MemoryAbi
         return $h & self::STRING_HASH_MASK;
     }
 
-    /** The header word at {@see STRING_HASH_OFFSET} of a string baked into the binary. */
+    /** The header word at {@see STRING_HASH_OFFSET} of a string baked into the binary: its hash and what is known about its bytes. */
     public static function stringHeaderWord(string $s): int
     {
-        return self::stringHash($s);
+        $h = self::stringHash($s);
+        if (\preg_match('/^[\x00-\x7F]*+$/D', $s) === 1) {
+            return $h | self::STRING_UTF8_VALID | self::STRING_UTF8_ASCII;
+        }
+        return \preg_match('//u', $s) === 1 ? $h | self::STRING_UTF8_VALID : $h;
     }
 
     /** (a * b) mod 2^64, exact (no float overflow) — 16-bit limb multiply. */

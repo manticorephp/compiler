@@ -173,6 +173,8 @@ trait EmitLlvmCalls
         $ffiLinkage = $fn->isPrelude ? 'linkonce_odr ' : '';
         $out = 'define ' . $ffiLinkage . 'i64 @manticore_' . $this->mangle($fn->name) . '(' . $paramSig . ") {\nentry:\n";
         $cargs = [];
+        // C may write into a string it is handed: after the call its header knows nothing about the bytes any more
+        $mutated = '';
         $idx = 0;
         foreach ($fn->params as $p) {
             $ct = $fn->ffiParamCTypes[$idx] ?? 'i64';
@@ -181,6 +183,7 @@ trait EmitLlvmCalls
                 $r = $this->ssa->allocReg();
                 $out .= '  ' . $r . ' = inttoptr i64 ' . $src . " to ptr\n";
                 $cargs[] = 'ptr ' . $r;
+                if ($p->type->kind === Type::KIND_STRING) { $mutated .= '  call void @__mir_str_mutated(ptr ' . $r . ")\n"; }
             } elseif ($ct === 'double') {
                 $r = $this->ssa->allocReg();
                 $out .= '  ' . $r . ' = bitcast i64 ' . $src . " to double\n";
@@ -271,12 +274,12 @@ trait EmitLlvmCalls
             $out .= '  call void @__mir_out_stream(' . $cargs[\count($cargs) - 1] . ")\n";
         }
         if ($ret === 'void') {
-            $out .= '  call ' . $callTypeTok . ' @' . $cSym . '(' . $callArgs . ")\n";
+            $out .= '  call ' . $callTypeTok . ' @' . $cSym . '(' . $callArgs . ")\n" . $mutated;
             $out .= "  call void @__mc_exc_poll()\n";
             $out .= "  ret i64 0\n";
         } else {
             $r = $this->ssa->allocReg();
-            $out .= '  ' . $r . ' = call ' . $callTypeTok . ' @' . $cSym . '(' . $callArgs . ")\n";
+            $out .= '  ' . $r . ' = call ' . $callTypeTok . ' @' . $cSym . '(' . $callArgs . ")\n" . $mutated;
             $out .= "  call void @__mc_exc_poll()\n";
             if ($ret === 'ptr') {
                 $ri = $this->ssa->allocReg();

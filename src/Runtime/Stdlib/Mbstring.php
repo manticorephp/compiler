@@ -77,12 +77,23 @@ function __mc_mb_ascii_run(string $s, int $from, int $to): int
     return $next + \Runtime\Unsafe\ascii_len(\Runtime\Unsafe\offset(\Runtime\Unsafe\addr($s), $next), $to - $next);
 }
 
-/** Whether `$s` is well-formed UTF-8: the ranges of {@see __mc_mb_u8_step}, without a call per character. */
+/** Whether `$s` is well-formed UTF-8; its header remembers a yes. */
 function __mc_mb_u8_valid(string $s): bool
+{
+    if (\Runtime\Unsafe\utf8_flags($s) >= 2) { return true; }
+    $f = \__mc_mb_u8_scan($s);
+    if ($f === 0) { return false; }
+    \Runtime\Unsafe\utf8_mark($s, $f);
+    return true;
+}
+
+/** `\Runtime\Unsafe\utf8_flags` of `$s` from its bytes alone: the ranges of {@see __mc_mb_u8_step}, without a call per character. */
+function __mc_mb_u8_scan(string $s): int
 {
     $n = \strlen($s);
     $p = \Runtime\Unsafe\addr($s);
-    $i = 0;
+    $i = \__mc_mb_ascii_run($s, 0, $n);
+    if ($i === $n) { return 3; }
     while ($i < $n) {
         $b = \Runtime\Unsafe\load_u8($p, $i);
         if ($b < 0x80) {
@@ -91,24 +102,24 @@ function __mc_mb_u8_valid(string $s): bool
             if ($i < $n && \Runtime\Unsafe\load_u8($p, $i) < 0x80) { $i = \__mc_mb_ascii_run($s, $i + 1, $n); }
             continue;
         }
-        if ($b < 0xC2 || $b > 0xF4) { return false; }
+        if ($b < 0xC2 || $b > 0xF4) { return 0; }
         if ($b < 0xE0) {
-            if ($i + 1 >= $n || (\Runtime\Unsafe\load_u8($p, $i + 1) & 0xC0) !== 0x80) { return false; }
+            if ($i + 1 >= $n || (\Runtime\Unsafe\load_u8($p, $i + 1) & 0xC0) !== 0x80) { return 0; }
             $i = $i + 2;
             continue;
         }
         $len = $b < 0xF0 ? 3 : 4;
-        if ($i + $len > $n) { return false; }
+        if ($i + $len > $n) { return 0; }
         $c = \Runtime\Unsafe\load_u8($p, $i + 1);
-        if (($c & 0xC0) !== 0x80 || (\Runtime\Unsafe\load_u8($p, $i + 2) & 0xC0) !== 0x80) { return false; }
+        if (($c & 0xC0) !== 0x80 || (\Runtime\Unsafe\load_u8($p, $i + 2) & 0xC0) !== 0x80) { return 0; }
         if ($len === 3) {
-            if (($b === 0xE0 && $c < 0xA0) || ($b === 0xED && $c > 0x9F)) { return false; }
+            if (($b === 0xE0 && $c < 0xA0) || ($b === 0xED && $c > 0x9F)) { return 0; }
         } elseif (($b === 0xF0 && $c < 0x90) || ($b === 0xF4 && $c > 0x8F) || (\Runtime\Unsafe\load_u8($p, $i + 3) & 0xC0) !== 0x80) {
-            return false;
+            return 0;
         }
         $i = $i + $len;
     }
-    return true;
+    return 2;
 }
 
 /** mb_strwidth of well-formed UTF-8. */

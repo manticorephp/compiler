@@ -302,6 +302,8 @@ final class UndefinedFunctionScan
         'str_bytes',
         'str_from_buffer',
         '__unsafe_str_alloc',
+        '__unsafe_utf8_flags',
+        '__unsafe_utf8_mark',
         '__unsafe_checked',
         '__native_backend',
         'str_repeat',

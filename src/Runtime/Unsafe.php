@@ -8,7 +8,7 @@ namespace Runtime\Unsafe;
 // `unsafe.outside-runtime`). Every body is one step over a raw-memory builtin both backends and the
 // pinned compiler already lower (str_bytes, peek_*/poke_*, int_to_ptr, ptr_offset, str_from_buffer)
 // or a direct libc call, so each body is its own bootstrap fallback; the new codegen builtins are
-// `__unsafe_str_alloc`, `__unsafe_checked` and `__native_backend` (each with a twin in Stdlib/BuiltinTwins.php).
+// `__unsafe_str_alloc`, `__unsafe_utf8_flags`, `__unsafe_utf8_mark`, `__unsafe_checked` and `__native_backend` (each with a twin in Stdlib/BuiltinTwins.php).
 // The `…16` ops are one LIR op each natively and scalar loops on LLVM, so a byte scan asks `__native_backend()`:
 // blocks there, libc memchr on LLVM.
 // `MANTICORE_UNSAFE_CHECK=1` turns on the range check of every op ({@see check}).
@@ -486,9 +486,38 @@ function str_alloc(int $len): string
     return $s;
 }
 
+/** What the header of `$s` remembers about its bytes: 0 nothing, 2 well-formed UTF-8, 3 that and ASCII only. A string C code writes through a kept address must not be asked. */
+function utf8_flags(string $s): int
+{
+    $f = \__unsafe_utf8_flags($s);
+    if (\__unsafe_checked() && $f !== 0) {
+        check_utf8($s, $f);
+    }
+    return $f;
+}
+
+/** The header of `$s` remembers `$flags` ({@see utf8_flags}): a scan of ALL its bytes found it. Any in-place change through the language or an FFI call forgets it. */
+function utf8_mark(string $s, int $flags): void
+{
+    if (\__unsafe_checked()) {
+        check_utf8($s, $flags);
+        check(-1, \str_bytes($s), 0, \strlen($s));
+    }
+    \__unsafe_utf8_mark($s, $flags);
+}
+
+/** Checked build: the content bits `$flags` of `$s` against its bytes. */
+function check_utf8(string $s, int $flags): void
+{
+    $real = \__mc_mb_u8_scan($s);
+    if ($flags !== 2 && $flags !== 3 || ($real & $flags) !== $flags) {
+        fail('the header of a ' . \strlen($s) . '-byte string says ' . ($flags === 3 ? 'ASCII' : 'valid UTF-8') . ', its bytes are not (flags ' . $flags . ', scan ' . $real . ')');
+    }
+}
+
 /**
  * `MANTICORE_UNSAFE_CHECK=1` (unsafe-stdlib.md §4): `$op` 0 / 1 records `[$p, $p + $n)` read-only / writable (a
- * string's bytes, from {@see addr} / {@see str_alloc}); 2 / 3 checks that the read / write `[$p + $off, … + $n)`
+ * string's bytes, from {@see addr} / {@see str_alloc}), -1 ends writing ({@see utf8_mark}); 2 / 3 checks that the read / write `[$p + $off, … + $n)`
  * lies inside one recorded range, else prints `UNSAFE CHECK: …` and exits 134. Called only under `__unsafe_checked()`,
  * which is a constant false in a normal build, so the unchecked ops carry none of it.
  * ponytail: ranges are keyed by start and never dropped (a freed string's range stays valid until an `addr` of a new
@@ -501,7 +530,7 @@ function check(int $op, int $p, int $off, int $n): void
     static $ranges = [];
     if ($op < 2) {
         $old = $ranges[$p] ?? -1;
-        $w = $op === 1 || ($old >= 0 && ($old >> 1) === $p + $n && ($old & 1) === 1) ? 1 : 0;
+        $w = $op === 1 || ($op === 0 && $old >= 0 && ($old >> 1) === $p + $n && ($old & 1) === 1) ? 1 : 0;
         $ranges[$p] = (($p + $n) << 1) | $w;
         return;
     }

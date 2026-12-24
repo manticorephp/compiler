@@ -33,6 +33,11 @@ base + offset; the table below is the round 1 int form, the round 2 signatures a
 | `copy(int $dst, int $src, int $n): void` | `memcpy` (`n` ≤ 0: nothing) | libc `memcpy` | libc `memcpy` |
 | `str_from(int $p, int $n): string` | fresh string, copy of `[p, p+n)` | `str_from_buffer` → `__mir_str_new` | `str_from_buffer` → `__nrt_x_str_from` |
 | `str_alloc(int $len): string` | fresh unshared string of `$len` unspecified bytes, NUL at `[len]`, to fill through `addr()` | builtin `__unsafe_str_alloc` → pooled `__mir_str_alloc(len+1)` + NUL store | builtin → `__nrt_str_alloc` (pooled, see §8) |
+| `utf8_flags(string $s): int` | what the header remembers of the bytes: 0 nothing, 2 well-formed UTF-8, 3 and ASCII only | builtin `__unsafe_utf8_flags` → `__mir_str_utf8` | builtin: a load and a shift |
+| `utf8_mark(string $s, int $flags): void` | remember it, after a scan of ALL the bytes; a literal is baked with it | builtin `__unsafe_utf8_mark` → `__mir_str_utf8_mark` | builtin → `__nrt_str_mark` |
+
+A checked build (§4) scans the string whenever a flag is read or set, and fails when the header lies
+(`UNSAFE CHECK: the header of a N-byte string says …`). What forgets the flags: `docs/design/memory-abi.md` §2.
 
 Every op except `str_alloc` is a one-line PHP body over a raw-memory builtin that both backends **and the pinned
 release** already lower (`str_bytes`, `peek_*` / `poke_*`, `int_to_ptr` / `ptr_to_int`, `str_from_buffer`; the FFI

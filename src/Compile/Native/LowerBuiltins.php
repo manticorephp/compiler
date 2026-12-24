@@ -899,6 +899,16 @@ trait LowerBuiltins
         if (($name === '__unsafe_checked' || $name === '__native_backend') && $argc === 0) {
             return $this->kInt(self::backendTruth($n) === true ? 1 : 0);
         }
+        if (($name === '__unsafe_utf8_flags' || $name === '__unsafe_utf8_mark') && self::kind($a[0]->type) === 's' && !$this->freshStr($a[0])) {
+            $s = $this->expr($a[0]);
+            if ($name === '__unsafe_utf8_mark') {
+                $this->call(Runtime::MARK, [$s, $this->intVal($a[1])], '');
+                return $this->kInt(0);
+            }
+            $w = $this->f->newVreg();
+            $this->emit(StrHdr::wordOp($w, $s));
+            return $this->aluK('lsri', $w, MemoryAbi::STRING_UTF8_SHIFT);
+        }
         if ($name === '__unsafe_str_alloc' && $argc === 1) {
             $this->intLike($a[0]);
             return $this->call(Runtime::ALLOC, [$this->expr($a[0])], 's');
@@ -2408,6 +2418,12 @@ trait LowerBuiltins
             $this->emit(new LirOp('call', $d, $vals, $vfix, true, $sym));
         } else {
             $d = $this->call($sym, $vals, $rt === 'void' ? '' : ($rt === 'double' ? 'f' : 'i'));
+        }
+        foreach ($n->args as $i => $a) {
+            // C may have written into a string it was handed
+            if ($fd->params[$i]->type->kind === Type::KIND_STRING && !($a instanceof \Compile\Mir\StringConst)) {
+                $this->call(Runtime::MUTATED, [$vals[$i]], '');
+            }
         }
         foreach ($rel as $v) {
             $this->release($v);

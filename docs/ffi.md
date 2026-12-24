@@ -295,6 +295,12 @@ $n   = fread($buf, 1, $size, $fp);
 return substr($buf, 0, $n);      // owned, rc-headered string — safe to return
 ```
 
+**C writing into a PHP string.** A string's header caches its hash and what is known about its bytes (valid UTF-8, ASCII
+only), and `mb_*` and `preg_*` trust it. Every FFI call forgets that cache for each `string` argument when it returns, so a
+callee may write into the buffer it was handed. Not covered: C keeping the pointer and writing after the call returned,
+and writing through an address taken with `str_bytes()` (`poke_*`, a `\Ffi\Ptr` parameter). Hand such a string to the
+filling call itself, as `string`, or fill a raw buffer and copy it with `str_from_buffer`.
+
 `substr` and friends allocate a properly headered string; the raw `calloc` block is left alone
 (the compiler does not refcount FFI-call results). Returning the raw buffer directly would let
 `rc_release` run on a header-less block and corrupt the heap.

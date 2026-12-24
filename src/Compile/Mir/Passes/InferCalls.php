@@ -375,7 +375,7 @@ trait InferCalls
             || $n === 'peek_i8' || $n === 'manticore_tag' || $n === 'manticore_unbox_int'
             || $n === 'peek_u32' || $n === 'peek_u16' || $n === 'peek_u8'
             || $n === 'poke_i64' || $n === 'poke_i32' || $n === 'poke_i16'
-            || $n === 'poke_i8' || $n === 'poke_f64'
+            || $n === 'poke_i8' || $n === 'poke_f64' || $n === '__unsafe_utf8_flags' || $n === '__unsafe_utf8_mark'
             || $n === 'array_unshift' || $n === '__str_byte_at') {
             return Type::int_();
         }

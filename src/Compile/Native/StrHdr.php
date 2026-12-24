@@ -36,6 +36,20 @@ final class StrHdr
         $b->st($b->op('orr', $h, $b->ld($s, MemoryAbi::STRING_HASH_OFFSET)), $s, MemoryAbi::STRING_HASH_OFFSET);
     }
 
+    /** `$dst` := the word of `$s`, for `Lower*` ({@see MemoryAbi::STRING_UTF8_SHIFT} brings its content bits down). */
+    public static function wordOp(int $dst, int $s): LirOp
+    {
+        return new LirOp('ld', $dst, [$s], MemoryAbi::STRING_HASH_OFFSET);
+    }
+
+    /** Add the content bits `$flags` (2 = valid UTF-8, 3 = and ASCII only) to the heap string `$s`. */
+    public static function mark(LirBuilder $b, int $s, int $flags): void
+    {
+        $f = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $f, [$flags], MemoryAbi::STRING_UTF8_SHIFT));
+        $b->st($b->op('orr', $f, $b->ld($s, MemoryAbi::STRING_HASH_OFFSET)), $s, MemoryAbi::STRING_HASH_OFFSET);
+    }
+
     /** The bytes or the length of `$s` changed in place: nothing cached about the old content survives. */
     public static function mutated(LirBuilder $b, int $s): void
     {

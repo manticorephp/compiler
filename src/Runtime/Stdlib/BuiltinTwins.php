@@ -96,6 +96,18 @@ function __unsafe_str_alloc(int $len): string
     return \str_repeat("\0", $len);
 }
 
+/** The bootstrap twin of the `__unsafe_utf8_flags` builtin: an older compiler's header knows nothing. */
+function __unsafe_utf8_flags(string $s): int
+{
+    return 0;
+}
+
+/** The bootstrap twin of the `__unsafe_utf8_mark` builtin: dropped. */
+function __unsafe_utf8_mark(string $s, int $flags): int
+{
+    return 0;
+}
+
 /** The bootstrap twin of the `__unsafe_checked` builtin: an older compiler builds the unchecked `Runtime\Unsafe`. */
 function __unsafe_checked(): bool
 {

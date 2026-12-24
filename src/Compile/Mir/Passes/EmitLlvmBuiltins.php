@@ -286,6 +286,8 @@ trait EmitLlvmBuiltins
         if ($name === '__str_byte_at')                { return $this->biStrByteAt($args); }
         if ($name === 'str_from_buffer')              { return $this->biStrFromBuffer($args); }
         if ($name === '__unsafe_str_alloc')           { return $this->biUnsafeStrAlloc($args); }
+        if ($name === '__unsafe_utf8_flags')          { return $this->biUnsafeUtf8Flags($args); }
+        if ($name === '__unsafe_utf8_mark')           { return $this->biUnsafeUtf8Mark($args); }
         if ($name === '__unsafe_checked')             { return $this->finishI64('', \Compile\Debug::$unsafeCheck ? '1' : '0'); }
         if ($name === '__native_backend')             { return $this->finishI64('', '0'); }
         if ($name === 'str_bytes')                    { return $this->biStrBytes($args); }
@@ -2425,6 +2427,29 @@ trait EmitLlvmBuiltins
         $this->lastValue = $r;
         $this->lastValueType = 'ptr';
         return $out;
+    }
+
+    /**
+     * `__unsafe_utf8_flags(string $s): int` — what the string's header knows about its bytes ({@see \Runtime\Unsafe\utf8_flags}).
+     * @param Node[] $args
+     */
+    private function biUnsafeUtf8Flags(array $args): string
+    {
+        $out = $this->emitPtrArg($args[0]);
+        $r = $this->ssa->allocReg();
+        return $this->finishI64($out . '  ' . $r . ' = call i64 @__mir_str_utf8(ptr ' . $this->lastValue . ")\n", $r);
+    }
+
+    /**
+     * `__unsafe_utf8_mark(string $s, int $flags): void`
+     * @param Node[] $args
+     */
+    private function biUnsafeUtf8Mark(array $args): string
+    {
+        $out = $this->emitPtrArg($args[0]);
+        $s = $this->lastValue;
+        $out .= $this->emitIntArg($args[1]);
+        return $this->finishI64($out . '  call void @__mir_str_utf8_mark(ptr ' . $s . ', i64 ' . $this->lastValue . ")\n", '0');
     }
 
     /**
