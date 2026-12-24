@@ -124,7 +124,7 @@ trait LowerClasses
             $m->isStatic,
             $m->isAbstract,
             $m->isFinal,
-            (string)$this->methodDeclReturnType($m),
+            $this->methodDeclReturnType($m) ?? '', // not `(string)`: the pinned 0.19.0 leaves a null `?string` call result null under the cast
             $params,
             $this->attrNames($m->attributes),
             $declaringClass,
