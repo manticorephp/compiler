@@ -108,6 +108,9 @@ final class ClassDef
      *  @var array<string, string[]> */
     public array $constAttributes = [];
 
+    /** @var array<string, array{string, bool}> constant => [visibility, final], beside {@see $constAttributes} */
+    public array $constModifiers = [];
+
     /** `final class` / `abstract class` — PHP reports these, and nothing in MIR
      *  recorded them because dispatch never needed to ask. */
     public bool $isFinal = false;

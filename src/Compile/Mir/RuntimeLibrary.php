@@ -206,7 +206,7 @@ final class RuntimeLibrary
     /** One parameter entry: `{ ptr name, ptr type, i64 flags }`. */
     public static function rmetaParamType(): string
     {
-        return '{ ptr, ptr, i64, ptr, i64, ptr }';
+        return '{ ptr, ptr, i64, ptr, i64, ptr, ptr }';
     }
 
     /** One attribute entry: `{ ptr name, ptr args_fn, ptr new_fn, i64 target,
@@ -254,12 +254,14 @@ final class RuntimeLibrary
      * @param string[] $attrsIr per param: its attribute table symbol, or 'null'
      * @param int[]    $nattrs  per param: how many attribute rows that table has
      * @param string[] $defFns  per param: `@<mangled default factory>`, or 'null'
+     * @param string[] $docsIr  per param: the doc-comment data-ptr IR
      * @return string[] [globalDef, tableSym|'null'] — both STRINGS (the count is
      *   `count($params)`, computed by the caller). A heterogeneous return tuple
      *   would erase to vec[cell] and mis-decode under the native self-host.
      */
     public static function rmetaParamTable(string $sym, array $namesIr, array $typesIr, array $flags,
-                                           array $attrsIr = [], array $nattrs = [], array $defFns = []): array
+                                           array $attrsIr = [], array $nattrs = [], array $defFns = [],
+                                           array $docsIr = []): array
     {
         $n = \count($flags);
         if ($n === 0) { return ['', 'null']; }
@@ -270,7 +272,7 @@ final class RuntimeLibrary
             $df = $defFns[$i] ?? 'null';
             $items[] = self::rmetaParamType() . ' { ptr ' . $namesIr[$i] . ', ptr ' . $typesIr[$i]
                  . ', i64 ' . (string)$flags[$i]
-                 . ', ptr ' . $at . ', i64 ' . (string)$an . ', ptr ' . $df . ' }';
+                 . ', ptr ' . $at . ', i64 ' . (string)$an . ', ptr ' . $df . ', ptr ' . $docsIr[$i] . ' }';
         }
         $def = $sym . ' = linkonce_odr constant [' . (string)$n . ' x ' . self::rmetaParamType()
              . '] [' . \implode(', ', $items) . "]\n";

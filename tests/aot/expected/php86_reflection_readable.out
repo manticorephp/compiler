@@ -1,0 +1,198 @@
+pu m=1 ps=0 pt=0 v=0 f=0
+  null: 11 11 11 
+  A: 11 11 11 
+  B: 11 11 11 
+  U: 11 11 11 
+  \a: 11 11 11 
+  Nope: Error:Class "Nope" not found Error:Class "Nope" not found Error:Class "Nope" not found 
+  wrong: ReflectionException:Given object is not an instance of the class this property was declared in ReflectionException:Given object is not an instance of the class this property was declared in 
+pr m=2 ps=0 pt=0 v=0 f=0
+  null: 00 00 00 
+  A: 11 11 11 
+  B: 11 11 11 
+  U: 00 00 00 
+  \a: 11 11 11 
+  Nope: Error:Class "Nope" not found Error:Class "Nope" not found Error:Class "Nope" not found 
+  wrong: ReflectionException:Given object is not an instance of the class this property was declared in ReflectionException:Given object is not an instance of the class this property was declared in 
+pv m=4 ps=0 pt=0 v=0 f=0
+  null: 00 00 00 
+  A: 11 11 11 
+  B: 00 00 00 
+  U: 00 00 00 
+  \a: 11 11 11 
+  Nope: Error:Class "Nope" not found Error:Class "Nope" not found Error:Class "Nope" not found 
+  wrong: ReflectionException:Given object is not an instance of the class this property was declared in ReflectionException:Given object is not an instance of the class this property was declared in 
+ut m=1 ps=0 pt=0 v=0 f=0
+  null: 11 01 01 
+  A: 11 01 01 
+  B: 11 01 01 
+  U: 11 01 01 
+  \a: 11 01 01 
+  Nope: Error:Class "Nope" not found Error:Class "Nope" not found Error:Class "Nope" not found 
+  wrong: ReflectionException:Given object is not an instance of the class this property was declared in ReflectionException:Given object is not an instance of the class this property was declared in 
+ro m=2177 ps=0 pt=1 v=0 f=0
+  null: 10 00 00 
+  A: 11 01 01 
+  B: 11 01 01 
+  U: 10 00 00 
+  \a: 11 01 01 
+  Nope: Error:Class "Nope" not found Error:Class "Nope" not found Error:Class "Nope" not found 
+  wrong: ReflectionException:Given object is not an instance of the class this property was declared in ReflectionException:Given object is not an instance of the class this property was declared in 
+roi m=2177 ps=0 pt=1 v=0 f=0
+  null: 10 10 10 
+  A: 11 10 10 
+  B: 11 10 10 
+  U: 10 10 10 
+  \a: 11 10 10 
+  Nope: Error:Class "Nope" not found Error:Class "Nope" not found Error:Class "Nope" not found 
+  wrong: ReflectionException:Given object is not an instance of the class this property was declared in ReflectionException:Given object is not an instance of the class this property was declared in 
+ps m=4129 ps=1 pt=0 v=0 f=1
+  null: 10 10 10 
+  A: 11 11 11 
+  B: 10 10 10 
+  U: 10 10 10 
+  \a: 11 11 11 
+  Nope: Error:Class "Nope" not found Error:Class "Nope" not found Error:Class "Nope" not found 
+  wrong: ReflectionException:Given object is not an instance of the class this property was declared in ReflectionException:Given object is not an instance of the class this property was declared in 
+pt m=2049 ps=0 pt=1 v=0 f=0
+  null: 10 10 10 
+  A: 11 11 11 
+  B: 11 11 11 
+  U: 10 10 10 
+  \a: 11 11 11 
+  Nope: Error:Class "Nope" not found Error:Class "Nope" not found Error:Class "Nope" not found 
+  wrong: ReflectionException:Given object is not an instance of the class this property was declared in ReflectionException:Given object is not an instance of the class this property was declared in 
+ppr m=4130 ps=1 pt=0 v=0 f=1
+  null: 00 00 00 
+  A: 11 11 11 
+  B: 10 10 10 
+  U: 00 00 00 
+  \a: 11 11 11 
+  Nope: Error:Class "Nope" not found Error:Class "Nope" not found Error:Class "Nope" not found 
+  wrong: ReflectionException:Given object is not an instance of the class this property was declared in ReflectionException:Given object is not an instance of the class this property was declared in 
+pp m=4 ps=0 pt=0 v=0 f=0
+  null: 00 00 00 
+  A: 11 11 11 
+  B: 00 00 00 
+  U: 00 00 00 
+  \a: 11 11 11 
+  Nope: Error:Class "Nope" not found Error:Class "Nope" not found Error:Class "Nope" not found 
+  wrong: ReflectionException:Given object is not an instance of the class this property was declared in ReflectionException:Given object is not an instance of the class this property was declared in 
+qq m=2 ps=0 pt=0 v=0 f=0
+  null: 00 00 00 
+  A: 11 11 11 
+  B: 11 11 11 
+  U: 00 00 00 
+  \a: 11 11 11 
+  Nope: Error:Class "Nope" not found Error:Class "Nope" not found Error:Class "Nope" not found 
+  wrong: ReflectionException:Given object is not an instance of the class this property was declared in ReflectionException:Given object is not an instance of the class this property was declared in 
+pubro m=129 ps=0 pt=0 v=0 f=0
+  null: 11 01 01 
+  A: 11 01 01 
+  B: 11 01 01 
+  U: 11 01 01 
+  \a: 11 01 01 
+  Nope: Error:Class "Nope" not found Error:Class "Nope" not found Error:Class "Nope" not found 
+  wrong: ReflectionException:Given object is not an instance of the class this property was declared in ReflectionException:Given object is not an instance of the class this property was declared in 
+zr m=130 ps=0 pt=0 v=0 f=0
+  null: 00 00 00 
+  A: 11 01 01 
+  B: 11 01 01 
+  U: 00 00 00 
+  \a: 11 01 01 
+  Nope: Error:Class "Nope" not found Error:Class "Nope" not found Error:Class "Nope" not found 
+  wrong: ReflectionException:Given object is not an instance of the class this property was declared in ReflectionException:Given object is not an instance of the class this property was declared in 
+pz m=4257 ps=1 pt=0 v=0 f=1
+  null: 10 00 00 
+  A: 11 01 01 
+  B: 10 00 00 
+  U: 10 00 00 
+  \a: 11 01 01 
+  Nope: Error:Class "Nope" not found Error:Class "Nope" not found Error:Class "Nope" not found 
+  wrong: ReflectionException:Given object is not an instance of the class this property was declared in ReflectionException:Given object is not an instance of the class this property was declared in 
+vg m=513 ps=0 pt=0 v=1 f=0
+  null: 10 10 10 
+  A: 10 10 10 
+  B: 10 10 10 
+  U: 10 10 10 
+  \a: 10 10 10 
+  Nope: Error:Class "Nope" not found Error:Class "Nope" not found Error:Class "Nope" not found 
+  wrong: ReflectionException:Given object is not an instance of the class this property was declared in ReflectionException:Given object is not an instance of the class this property was declared in 
+vs m=513 ps=0 pt=0 v=1 f=0
+  null: 01 01 01 
+  A: 01 01 01 
+  B: 01 01 01 
+  U: 01 01 01 
+  \a: 01 01 01 
+  Nope: Error:Class "Nope" not found Error:Class "Nope" not found Error:Class "Nope" not found 
+  wrong: ReflectionException:Given object is not an instance of the class this property was declared in ReflectionException:Given object is not an instance of the class this property was declared in 
+hb m=1 ps=0 pt=0 v=0 f=0
+  null: 11 11 11 
+  A: 11 11 11 
+  B: 11 11 11 
+  U: 11 11 11 
+  \a: 11 11 11 
+  Nope: Error:Class "Nope" not found Error:Class "Nope" not found Error:Class "Nope" not found 
+  wrong: ReflectionException:Given object is not an instance of the class this property was declared in ReflectionException:Given object is not an instance of the class this property was declared in 
+hu m=1 ps=0 pt=0 v=0 f=0
+  null: 11 11 11 
+  A: 11 11 11 
+  B: 11 11 11 
+  U: 11 11 11 
+  \a: 11 11 11 
+  Nope: Error:Class "Nope" not found Error:Class "Nope" not found Error:Class "Nope" not found 
+  wrong: ReflectionException:Given object is not an instance of the class this property was declared in ReflectionException:Given object is not an instance of the class this property was declared in 
+sp m=17 ps=0 pt=0 v=0 f=0
+  null: 11 ReflectionException:null is expected as object argument for static properties ReflectionException:null is expected as object argument for static properties 
+  A: 11 ReflectionException:null is expected as object argument for static properties ReflectionException:null is expected as object argument for static properties 
+  B: 11 ReflectionException:null is expected as object argument for static properties ReflectionException:null is expected as object argument for static properties 
+  U: 11 ReflectionException:null is expected as object argument for static properties ReflectionException:null is expected as object argument for static properties 
+  \a: 11 ReflectionException:null is expected as object argument for static properties ReflectionException:null is expected as object argument for static properties 
+  Nope: Error:Class "Nope" not found ReflectionException:null is expected as object argument for static properties ReflectionException:null is expected as object argument for static properties 
+  wrong: ReflectionException:null is expected as object argument for static properties ReflectionException:null is expected as object argument for static properties 
+spv m=20 ps=0 pt=0 v=0 f=0
+  null: 00 ReflectionException:null is expected as object argument for static properties ReflectionException:null is expected as object argument for static properties 
+  A: 11 ReflectionException:null is expected as object argument for static properties ReflectionException:null is expected as object argument for static properties 
+  B: 00 ReflectionException:null is expected as object argument for static properties ReflectionException:null is expected as object argument for static properties 
+  U: 00 ReflectionException:null is expected as object argument for static properties ReflectionException:null is expected as object argument for static properties 
+  \a: 11 ReflectionException:null is expected as object argument for static properties ReflectionException:null is expected as object argument for static properties 
+  Nope: Error:Class "Nope" not found ReflectionException:null is expected as object argument for static properties ReflectionException:null is expected as object argument for static properties 
+  wrong: ReflectionException:null is expected as object argument for static properties ReflectionException:null is expected as object argument for static properties 
+sps m=4145 ps=1 pt=0 v=0 f=1
+  null: 10 ReflectionException:null is expected as object argument for static properties ReflectionException:null is expected as object argument for static properties 
+  A: 11 ReflectionException:null is expected as object argument for static properties ReflectionException:null is expected as object argument for static properties 
+  B: 10 ReflectionException:null is expected as object argument for static properties ReflectionException:null is expected as object argument for static properties 
+  U: 10 ReflectionException:null is expected as object argument for static properties ReflectionException:null is expected as object argument for static properties 
+  \a: 11 ReflectionException:null is expected as object argument for static properties ReflectionException:null is expected as object argument for static properties 
+  Nope: Error:Class "Nope" not found ReflectionException:null is expected as object argument for static properties ReflectionException:null is expected as object argument for static properties 
+  wrong: ReflectionException:null is expected as object argument for static properties ReflectionException:null is expected as object argument for static properties 
+un m=1 ps=0 pt=0 v=0 f=0
+  null: 11 01 11 
+  A: 11 01 11 
+  B: 11 01 11 
+  U: 11 01 11 
+  \a: 11 01 11 
+  Nope: Error:Class "Nope" not found Error:Class "Nope" not found Error:Class "Nope" not found 
+  wrong: ReflectionException:Given object is not an instance of the class this property was declared in ReflectionException:Given object is not an instance of the class this property was declared in 
+P.a C: 2 11 
+P.a C2: 2 11 
+C.a P: 2 11 
+C2.a P: 2 11 
+C2.a Sib: 2 00 
+C2.a C2: 2 11 
+C.m null: 4129 10 
+C.m C: 4129 11 
+C.k null: 4129 10 
+C.n null: 2177 10 
+M.p: 10 10 11 
+M.r: 10 00 01 
+M.x: 11 11 11 
+M.z: 11 01 01 
+M.vg: 10 10 10 
+N.x: 10 10 11 
+N.y: 11 11 11 
+F.x: 10 00 11 
+Y.x: 10 isset(x) 10 11 
+G.x: 00 00 11 
+S.x: 01 01 11 
+S.y: 11 11 11 

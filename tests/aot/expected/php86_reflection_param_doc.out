@@ -1,0 +1,32 @@
+a string(10) "/** one */"
+Parameter #0 [ <required> int $a ]
+b string(10) "/** two */"
+Parameter #1 [ <optional> int $b = 1 ]
+c string(12) "/** three */"
+Parameter #2 [ <optional> $c = 2 ]
+d string(11) "/** four */"
+Parameter #3 [ <optional> $d = 3 ]
+e string(11) "/** five */"
+Parameter #4 [ <optional> $e = 4 ]
+f bool(false)
+Parameter #5 [ <optional> $f = 5 ]
+g string(10) "/** six */"
+Parameter #6 [ <optional> $g = 6 ]
+h string(9) "/** s2 */"
+Parameter #7 [ <optional> $h = 7 ]
+i bool(false)
+Parameter #8 [ <optional> $i = 1 ]
+p string(8) "/** p */"
+Parameter #0 [ <optional> int $p = 0 ]
+string(9) "/** fn */"
+string(9) "/** cl */"
+a string(8) "/** a */"
+b string(8) "/** b */"
+c string(8) "/** c */"
+d string(8) "/** d */"
+e bool(false)
+g string(8) "/** y */"
+h string(8) "/** h */"
+string(8) "/** b */"
+string(8) "/** c */"
+string(8) "/** e */"

@@ -718,7 +718,7 @@ trait LowerFns
                 $p->default !== null,
                 $p->byRef,
                 $p->variadic,
-                '', $this->attrNames($p->attributes));
+                '', $this->attrNames($p->attributes), $p->docComment ?? '');
         }
         return new \Compile\Mir\MethodMeta(
             $fnName, 'public', false, false, false,
