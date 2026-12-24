@@ -458,7 +458,7 @@ trait LowerObjects
             $this->retainFlavor($this->own->storeRetainFlavor($val, null), $v, $val);
         }
         $a = $this->staticSlot($n->global, $k);
-        $drop = $this->own->releaseFlavor($dt);
+        $drop = $this->own->staticSlotFlavor($dt);
         $old = $drop !== '' ? $this->ldw($a, 0) : -1;
         $this->emit(new LirOp($k === 'f' ? 'stf' : 'st', -1, [$v, $a], 0));
         if ($old >= 0) {
@@ -4866,7 +4866,7 @@ trait LowerObjects
         $cands = $this->ct->concreteOf($t) ?? [];
         $fn = $this->ct->methodFn($c, $magic);
         foreach ($cands as $k) {
-            if ($this->ct->methodFn($k, $magic) !== $fn || $this->ct->classes[$k]->propertyOffset($prop) >= 0) {
+            if ($this->ct->methodFn($k, $magic) !== $fn || $this->ct->classes[$k]->propertyOffset($prop) >= 0 && $fn !== '') {
                 // ponytail: subclasses that override the magic method or declare the property are refused
                 $this->reject('magic ' . $magic . ' over differing classes of ' . $c, '');
             }

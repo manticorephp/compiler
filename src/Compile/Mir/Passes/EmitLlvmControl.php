@@ -935,7 +935,6 @@ trait EmitLlvmControl
         if (\Compile\Mir\Ownership::cellArithMints($arm)) { return true; }
         if ($k === Node::KIND_CALL) {
             $fn = $arm->function;
-            if ($this->sigs->returnsByRef[$fn] ?? false) { return false; }
             if ($flavor === 'str') { return true; }
             return isset($this->sigs->paramTypes[$fn]);
         }
@@ -1534,9 +1533,25 @@ trait EmitLlvmControl
         return $out;
     }
 
+    /**
+     * A by-ref foreach or a conditional `=&` rebinds `$v`: from there on a `static` / `global` name of a function is
+     * a reference local (its slot, planted by the prologue, holds the cell's address until the binding runs). Top
+     * level keeps the cell: functions read it.
+     */
+    private function leaveGlobalForRef(string $v, Type $type): void
+    {
+        if ($this->frame->name === '__main' || !isset($this->locals->globalBacked[$v])
+            || !isset($this->locals->slots[$v])) { return; }
+        unset($this->locals->globalBacked[$v]);
+        $this->locals->refLocals[$v] = true;
+        $this->locals->refParamTypes[$v] = $type;
+    }
+
     private function emitForeach(Foreach_ $n): string
     {
         $fe = $n;
+        $first = $fe->bindRef && $fe->body instanceof \Compile\Mir\Block ? ($fe->body->stmts[0] ?? null) : null;
+        if ($first instanceof \Compile\Mir\RefAddr_) { $this->leaveGlobalForRef($first->target, $first->lvalue->type); }
         if ($fe->byRef && ($this->isGeneratorType($fe->array->type)
             || ($this->isTraversableType($fe->array->type)
                 && !\str_starts_with($fe->array->type->class ?? '', 'Manticore\\Ds\\')

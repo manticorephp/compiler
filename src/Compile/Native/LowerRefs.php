@@ -386,6 +386,10 @@ trait LowerRefs
     private const PROP_SEL = "\0propsel";
     /** @var array<int, Type[]> */
     private array $postSel = [];
+    /** {@see postPush} marker: a property copy to store back ({@see copyBox}) */
+    private const DYN_BACK = "\0dynb";
+    /** @var array<int, array{string, Node}> entry → [value local, store] */
+    private array $postStore = [];
     /** {@see postPush} marker + local name: a typed local passed through a temp box ({@see refArg}) */
     private const BOX_BACK = "\0boxb:";
     public const TREF_ASSIGN = '__nat_tref_assign';
@@ -794,19 +798,60 @@ trait LowerRefs
         $fl = $this->own->boxValueFlavor($t);
         if ($fl === 'closure') {
             $fl = $k === 'o' ? 'obj' : ($k === 'c' ? 'cell' : $fl);
+        } elseif ($fl === 'cell' && $k === 'a') {
+            // an erased binding whose class is an array holds the raw buffer: a cell drop reads it as a number and leaks it
+            $fl = 'vec';
         }
         return RefRuntime::relFor($fl);
     }
 
-    /** Every exit: give back the boxes this frame holds. */
+    /** How many of {@see refExit}'s releases a normal exit has made already: a pad built now does the rest. */
+    private int $refGiven = 0;
+
+    /**
+     * Every exit: give back the boxes this frame holds, and a closure body its env. A destructor run here throws out
+     * of the frame, past its own trys, and the pad gives back only what comes after it.
+     */
     private function refExit(): void
     {
+        /** @var string[] $rel */
+        $rel = [];
+        /** @var int[] $of */
+        $of = [];
         foreach ($this->refOwn as $name => $o) {
-            $this->call($this->boxRel($name), [$o], '');
+            $rel[] = $this->boxRel($name);
+            $of[] = $o;
         }
         foreach ($this->thunkOwn as $o) {
-            $this->call(CellRuntime::DROP, [$o], '');
+            $rel[] = CellRuntime::DROP;
+            $of[] = $o;
         }
+        if ($this->envHeld) {
+            $rel[] = ObjectRuntime::RELEASE;
+            $of[] = $this->cloEnv;
+        }
+        $n = \count($rel);
+        if ($this->mergeX >= 0) {
+            for ($i = $this->refGiven; $i < $n; $i++) {
+                $this->call($rel[$i], [$of[$i]], '');
+            }
+            return;
+        }
+        $hl = $this->hLanding;
+        $live = $this->stmtLive;
+        $lc = $this->loopCur;
+        $this->hLanding = [];
+        $this->stmtLive = [];
+        // (the exit has released the loops' copies; the pad's tail leaves the arena)
+        $this->loopCur = [];
+        for ($i = 0; $i < $n; $i++) {
+            $this->refGiven = $i + 1;
+            $this->call($rel[$i], [$of[$i]], '');
+        }
+        $this->refGiven = 0;
+        $this->hLanding = $hl;
+        $this->stmtLive = $live;
+        $this->loopCur = $lc;
     }
 
     // ── reads and stores ──────────────────────────────────────────────
@@ -891,6 +936,9 @@ trait LowerRefs
             $this->trefCheck($this->boxAt($name), $v);
         }
         $drop = $this->own->refSlotDropFlavor($this->rp->binding[$name] ?? $n->type, isset($this->rp->cell[$name]));
+        if ($k === 'a' && ($drop === '' || $drop === 'cell') && isset($this->refOwn[$name]) && !isset($this->rp->cell[$name])) {
+            $drop = 'vec';
+        }
         $old = $drop !== '' ? $this->ldw($this->boxAt($name), 0) : -1;
         $this->refPut($name, $v);
         if ($old >= 0) {
@@ -1330,6 +1378,135 @@ trait LowerRefs
         return false;
     }
 
+    /** 0: no class holds `$prop` in a cell slot; 1: a cell slot and none of value class `$k`; 2: both. */
+    private function cellSlots(string $prop, string $k): int
+    {
+        $cell = false;
+        $own = false;
+        foreach ($this->ct->classes as $cls => $cd) {
+            if ($cd->propertyOffset($prop) < 0) {
+                continue;
+            }
+            $sk = self::kind($this->slotType((string)$cls, $prop));
+            $own = $own || $sk === $k;
+            $cell = $cell || $sk === 'c';
+        }
+        return !$cell ? 0 : ($own ? 2 : 1);
+    }
+
+    /**
+     * A fresh box holding a copy of property read `$read` (the box's value word is the slot the callee writes); its
+     * pointer goes to frame slot `$fs`, and after the call `$store` (its value the local `$tv`) takes it back
+     * ({@see DYN_BACK}), so the property's own type and write rules apply.
+     */
+    private function copyBox(Node $read, int $fs): int
+    {
+        [$c, $raw] = $this->boxNode($read);
+        $this->cellCoOwn($read, $c, $raw);
+        $box = $this->call(RefRuntime::NEW, [$c], 'i');
+        $this->emit(new LirOp('st', -1, [$box, $fs], 0));
+        return $box;
+    }
+
+    /**
+     * A frame slot for {@see copyBox}, zeroed (no copy made), with its store back owed: the slot and the entry whose
+     * `postStore` the caller fills. Pushed before the captures, so it runs before they are released.
+     * @return array{int, int}
+     */
+    private function pushCopyBack(): array
+    {
+        $slot = $this->slotTop++;
+        $this->f->frameSlots = \max($this->f->frameSlots, $this->slotTop);
+        $this->emit(new LirOp('st', -1, [$this->kInt(0), $this->fslot($slot)], 0));
+        $this->postPush(self::DYN_BACK, $slot, false);
+        return [$slot, \count($this->postName) - 1];
+    }
+
+    /** `$x` evaluated once into a temp holding its own count until the call returns ({@see __bd} entries). */
+    private function captureArg(Node $x): LoadLocal
+    {
+        $k = self::kind($x->type);
+        $v = $this->expr($x);
+        if ($k === 'o' ? !$this->freshObj($x) : ($k === 's' && !$this->freshStr($x))) {
+            $this->call($k === 'o' ? ObjectRuntime::RETAIN : Runtime::RETAIN, [$v], '');
+        } elseif ($k === 'c' && !\in_array($x->kind, [Node::KIND_CALL, Node::KIND_METHOD_CALL, Node::KIND_STATIC_CALL, Node::KIND_INVOKE], true)) {
+            $this->cellRetain($v);
+        }
+        $tmp = '__bd' . (string)$this->biTmp++;
+        $this->localKind[$tmp] = $k;
+        $this->emit(new LirOp('mov', $this->local($tmp), [$v]));
+        $slot = $this->slotTop++;
+        $this->f->frameSlots = \max($this->f->frameSlots, $this->slotTop);
+        $this->emit(new LirOp('st', -1, [$v, $this->fslot($slot)], 0));
+        $this->postPush($tmp, $slot, false);
+        return new LoadLocal($tmp, $x->type);
+    }
+
+    /**
+     * `$o->$name` passed by reference. A writable cell property of the class answers its slot (its box when the
+     * callee keeps it), a bag name its element promoted to a box; readonly / hooked names raise, as php. Any other
+     * name (typed, undeclared, erased receiver) goes through {@see copyBox}.
+     */
+    private function dynPropRefAddr(\Compile\Mir\DynProp_ $n, string $cls, bool $keeps): int
+    {
+        $tv = '__bv' . (string)$this->biTmp++;
+        $this->localKind[$tv] = 'c';
+        [$slot, $at] = $this->pushCopyBack();
+        // receiver and name once: the guards, the arms and the store back read the captures
+        $n = new \Compile\Mir\DynProp_($this->captureArg($n->object), $this->captureArg($n->name), $n->type);
+        $this->postStore[$at] = [$tv, new \Compile\Mir\StoreDynProp_($n->object, $n->name, new LoadLocal($tv, Type::cell()), Type::cell())];
+        foreach (\Compile\Mir\Passes\VivifyRefArgs::dynRefGuards($this->ct->classes, $cls, $n->object, $n->name) as $guard) {
+            $this->stmt($guard);
+        }
+        $mark = \count($this->tmpV);
+        [$nm, $fresh] = $this->dynName($n->name);
+        $d = $this->cellJoinVreg('i');
+        $join = $this->f->newBlock();
+        $copy = $this->f->newBlock();
+        $cd = $cls === '' ? null : $this->ct->classes[$cls];
+        foreach ($cd === null ? [] : $cd->propertyNames as $prop) {
+            $meta = $cd->propertyMeta[$prop] ?? null;
+            $ro = (bool)($cd->propertyReadonly[$prop] ?? false);
+            $hooked = ($cd->propHooks[$prop] ?? []) !== [];
+            $hit = $this->f->newBlock();
+            $next = $this->f->newBlock();
+            $this->strIsLitBytes($nm, $cd->propDisplayName($prop), $hit, $next);
+            $this->start($hit);
+            if ($ro || $hooked) {
+                // (the guards raised for a receiver that has it)
+                $this->br($copy);
+            } elseif (self::kind($this->slotType($cls, $prop)) !== 'c'
+                || ($meta !== null && !$this->visibleFrom($meta->visibility, $meta->declaringClass))) {
+                // (a name not visible here raises in the copy's read)
+                $this->br($copy);
+            } else {
+                $pa = new \Compile\Mir\PropertyAccess_($n->object, $prop, Type::cell());
+                $this->emit(new LirOp('mov', $d, [$keeps ? $this->propBox($pa, $n) : $this->propSlotAddr($pa, $n)]));
+                $this->br($join);
+            }
+            $this->start($next);
+        }
+        if ($cd !== null && $cd->hasBag) {
+            $this->late[self::BAGSLOT] = true;
+            $s = $this->call(self::BAGSLOT, [$this->expr($n->object)], 'i');
+            $box = $this->call(RefRuntime::BOX . '_s', [$s, $nm], 'i');
+            $this->stamp($this->ldw($s, 0), MemoryAbi::ARRAY_ELEM_HINT_CELL);
+            $this->emit(new LirOp('mov', $d, [$box]));
+            $this->br($join);
+        } else {
+            $this->br($copy);
+        }
+        $this->start($copy);
+        $this->emit(new LirOp('mov', $d, [$this->copyBox(new \Compile\Mir\DynProp_($n->object, $n->name, Type::cell()), $this->fslot($slot))]));
+        $this->br($join);
+        $this->start($join);
+        $this->truncTmp($mark);
+        if ($fresh) {
+            $this->release($nm);
+        }
+        return $d;
+    }
+
     /**
      * The address of property slot `$p` of a declared class (no hook, no magic, not readonly) on a local's object, read
      * as class `$k` ('' = the slot's own); a cell slot holding a REF answers its box's value word. Null receivers
@@ -1343,7 +1520,7 @@ trait LowerRefs
             $p = clone $p;
             $obj = $p->object = new LoadLocal($this->bindCellRecv($this->cellOf($obj)), Type::cell());
         }
-        if ($obj instanceof LoadLocal && self::kind($obj->type) === 'c' && $k !== '' && $k !== 'c' && $this->ct->classes !== []) {
+        if ($obj instanceof LoadLocal && self::kind($obj->type) === 'c' && $k !== '' && $this->ct->classes !== []) {
             // an erased receiver (`$o->i` of a `mixed $o`): a switch on its class, each class whose slot is of the
             // parameter's class hands that slot's address; any other class raises (php would bind a dynamic / magic one)
             $prop = $p->property;
@@ -1390,7 +1567,7 @@ trait LowerRefs
                 $key = fn(string $cls): string => ($g = $inner($cls)) === 'no' ? 'no' : $g . ':' . $this->slotType($cls, $prop)->toString();
             }
             $backIdx = \array_flip(\array_keys($backs));
-            $addr = $this->cellObjSwitch($this->cellOf($obj), 'i', $key, function (string $cls, Node $recv, int $cid) use ($key, $prop, $multi, $backIdx, $selFs): int {
+            $addr = $this->cellObjSwitch($this->cellOf($obj), 'i', $key, function (string $cls, Node $recv, int $cid) use ($key, $prop, $k, $multi, $backIdx, $selFs): int {
                 if ($key($cls) === 'no') {
                     $this->raiseClassMsg($cid, 'Cannot pass property ', '::$' . $prop . ' by reference');
                     return $this->kInt(0);
@@ -1402,6 +1579,9 @@ trait LowerRefs
                 $this->refInit($cls, $prop, $o);
                 $a = $this->f->newVreg();
                 $this->emit(new LirOp('addi', $a, [$o], $this->slotOf($cls, $prop), true));
+                if ($k === 'c') {
+                    $this->slotDeref($a);
+                }
                 return $a;
             }, null, 'Attempt to modify property "' . $prop . '" on ');
             if ($multi) {
@@ -1444,16 +1624,25 @@ trait LowerRefs
         $this->refInit($c, $p->property, $o);
         $a = $this->f->newVreg();
         $this->emit(new LirOp('addi', $a, [$o], $this->slotOf($c, $p->property), true));
-        if ($pk === 'c' && Program::$refCells) {
-            $w = $this->ldw($a, 0);
-            $ref = $this->f->newBlock();
-            $go = $this->f->newBlock();
-            $this->refTest($w, $ref, $go);
-            $this->start($ref);
-            $this->emit(new LirOp('mov', $a, [$this->refBoxOf($w)]));
-            $this->start($go);
+        if ($pk === 'c') {
+            $this->slotDeref($a);
         }
         return $a;
+    }
+
+    /** A cell slot address `$a` holding a REF becomes its box's value word. */
+    private function slotDeref(int $a): void
+    {
+        if (!Program::$refCells) {
+            return;
+        }
+        $w = $this->ldw($a, 0);
+        $ref = $this->f->newBlock();
+        $go = $this->f->newBlock();
+        $this->refTest($w, $ref, $go);
+        $this->start($ref);
+        $this->emit(new LirOp('mov', $a, [$this->refBoxOf($w)]));
+        $this->start($go);
     }
 
     /**
@@ -1908,6 +2097,12 @@ trait LowerRefs
             $this->emit(new LirOp('mov', $this->local($tmp), [$v]));
             $root = new LoadLocal($tmp, $p->type);
         }
+        if ($root instanceof \Compile\Mir\DynProp_ && $levels === []
+            && (($dk = self::kind($root->object->type)) === 'o' || $dk === 'c')) {
+            $dc = $dk === 'o' ? $this->objClass($root->object) : '';
+            $addr = $this->dynPropRefAddr($root, $this->ct->has($dc) ? $dc : '', $ctx !== null && RefPlan::keeps($ctx, $p));
+            return $pk === 'c' || $pk === '' ? $addr : $this->refConvert($addr, $p, $ctx, $pi, $line);
+        }
         if ($root instanceof \Compile\Mir\PropertyAccess_ && $levels === []) {
             // a property: its slot's address (the callee keeps it: the cell slot's box)
             if ($ctx !== null && RefPlan::keeps($ctx, $p)) {
@@ -1915,6 +2110,24 @@ trait LowerRefs
                     $this->reject('by-ref argument ' . $root->property . ' to kept $' . $p->name, $p->type->toString());
                 }
                 return $this->propBox($root, $a);
+            }
+            $cs = $pk !== 'c' && $pk !== '' && self::kind($root->object->type) === 'c' ? $this->cellSlots($root->property, $pk) : 0;
+            if ($cs === 2) {
+                // classes of an erased receiver disagree on the slot (cell / the param's class): a copy, converted
+                // through the box and stored back by the receiver's class
+                $tv = '__bv' . (string)$this->biTmp++;
+                $this->localKind[$tv] = 'c';
+                [$slot, $at] = $this->pushCopyBack();
+                $obj = $this->captureArg($root->object);
+                $this->postStore[$at] = [$tv, new \Compile\Mir\StoreProperty($obj, $root->property, new LoadLocal($tv, Type::cell()), Type::cell())];
+                foreach (\Compile\Mir\Passes\VivifyRefArgs::dynRefGuards($this->ct->classes, '', $obj, new \Compile\Mir\StringConst($root->property, Type::string_())) as $guard) {
+                    $this->stmt($guard);
+                }
+                return $this->refConvert($this->copyBox(new \Compile\Mir\PropertyAccess_($obj, $root->property, $root->type), $this->fslot($slot)), $p, $ctx, $pi, $line);
+            }
+            if ($cs === 1) {
+                // an erased receiver: the cell slot of whichever class it holds, converted as a typed receiver's is
+                return $this->refConvert($this->propSlotAddr($root, $a, 'c'), $p, $ctx, $pi, $line);
             }
             $rc = $root->object->type->class ?? '';
             $pt = $this->ct->has($rc) && isset($this->ct->classes[$rc]->propertyTypes[$root->property]) ? ($this->trefDeclType($rc, $root->property) ?? $root->type) : $root->type;
@@ -2646,6 +2859,24 @@ trait LowerRefs
                 $ll = new LoadLocal(\substr($name, \strlen(self::BOX_BACK)), $this->postPt[$i]);
                 $this->dynWriteBack([[$ll, $this->postSrc[$i], -1]], !$normal);
                 $this->call((string)RefRuntime::relFor('cell'), [$this->postSrc[$i]], '');
+                continue;
+            }
+            if ($name === self::DYN_BACK) {
+                [$tv, $store] = $this->postStore[$i];
+                $box = $this->ldw($this->fslot($this->postSlot[$i]), 0);
+                $do = $this->f->newBlock();
+                $done = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$box], 0, true, '', 'eq', $done->id, $do->id));
+                $this->start($do);
+                // on the throw edge the pending exception steps aside, or the store's own checks would skip it
+                $x = $normal ? -1 : $this->f->newVreg();
+                if ($x >= 0) { $this->emit(new LirOp('takeexc', $x)); }
+                $this->emit(new LirOp('mov', $this->local($tv), [$this->cellElemRead($this->ldw($box, 0))]));
+                $this->expr($store);
+                $this->call((string)RefRuntime::relFor('cell'), [$box], '');
+                if ($x >= 0) { $this->emit(new LirOp('setexc', -1, [$x])); }
+                $this->br($done);
+                $this->start($done);
                 continue;
             }
             if ($name === self::PROP_BACK) {

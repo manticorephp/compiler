@@ -71,6 +71,8 @@ trait EmitLlvmExceptions
     /** The frame owns reference boxes ({@see EmitLlvmModule::newOwnedBoxIr}): every
      *  unwind out of it gives their counts back, whatever else is live. */
     private bool $ehBoxes = false;
+    /** How many of the frame's box releases a leave has made already: a pad built now does the rest ({@see ehLeaveMark}). */
+    private int $ehBoxesGiven = 0;
     /** The frame keeps a list of the call temps it owns across a call ({@see ehTmpPush}). */
     private bool $ehTmpOn = false;
     /** This function's temp list slots are declared ({@see ehTmpDecl}). */
@@ -102,7 +104,7 @@ trait EmitLlvmExceptions
         $this->ehFn = $fn;
         foreach ($fn->ownStmtNodes as $si => $st) { $this->ehStmtIdx[\spl_object_id($st)] = $si; }
         $this->ehPersonality = $fn->ownStmtNodes !== [] || $this->ehNeedsPads($fn->body)
-            || (!$resume && !$fn->returnsByRef && $this->ehMayOwnBoxes($fn->body));
+            || (!$resume && ($this->frame->holdsEnv || (!$fn->returnsByRef && $this->ehMayOwnBoxes($fn->body))));
         // ponytail: a generator's resume body keeps no temp list (its pads are laid out by EmitLlvmGenerator); add it there when a generator calls a variadic that throws.
         $this->ehTmpOn = !$resume && !$fn->isGenerator && $this->ehMayHoldCallTemps($fn->body);
         if ($this->ehTmpOn) { $this->ehPersonality = true; }
@@ -126,6 +128,8 @@ trait EmitLlvmExceptions
             foreach (\Compile\Mir\Walk::children($n) as $c) {
                 if ($c->kind === Node::KIND_SPREAD || $c->kind === Node::KIND_ARRAY_LIT || ($c->type !== null && $c->type->isArray())) { return true; }
             }
+            // the callee an invoke owns or holds for the call
+            if ($k === Node::KIND_INVOKE && $this->invokeMayHoldCallee($n)) { return true; }
         }
         foreach (\Compile\Mir\Walk::children($n) as $c) {
             if ($this->ehMayHoldCallTemps($c)) { return true; }
@@ -221,7 +225,10 @@ trait EmitLlvmExceptions
         $n = \count($lines);
         for ($i = 0; $i < $n; $i = $i + 1) {
             $l = $lines[$i];
-            if (\strlen($l) < 8 || $l[0] !== ' ' || \strpos($l, 'call ') === false || \strpos($l, ' ;!') !== false) { continue; }
+            if (\strlen($l) < 8 || $l[0] !== ' ' || \strpos($l, 'call ') === false) { continue; }
+            // an operand's call marked "no pad" unwinds past the listed temps as well
+            if (\str_ends_with($l, ' ;!e0')) { $l = \substr($l, 0, \strlen($l) - 5); }
+            if (\strpos($l, ' ;!') !== false) { continue; }
             if (!$this->ehLineMayThrow($l)) { continue; }
             $lines[$i] = $l . ' ;!t';
         }
@@ -351,7 +358,7 @@ trait EmitLlvmExceptions
         $oldSsa = $this->ssa;
         $this->ssa = new \Compile\Mir\SsaBuilder();
         $body = 'define linkonce_odr void ' . $sym . "(i64 %w) noinline cold {\nentry:\n"
-            . $this->rcReleaseReg('%w', $flavor) . "  ret void\n}\n\n";
+            . ($flavor === 'callable' ? $this->callableWordDropIr('%w') : $this->rcReleaseReg('%w', $flavor)) . "  ret void\n}\n\n";
         $this->ssa = $oldSsa;
         $this->dynamicMethodHelpers[$key] = $body;
         return $sym;
@@ -387,18 +394,53 @@ trait EmitLlvmExceptions
     private function ehFrameBoxesReady(): void
     {
         $this->ehBoxes = $this->ehOn && !$this->frame->returnsByRef
-            && ($this->locals->ownedBoxes !== [] || $this->locals->elemRefBoxes !== []);
+            && ($this->frame->holdsEnv || $this->locals->ownedBoxes !== [] || $this->locals->elemRefBoxes !== []);
     }
 
-    /** The frame's box releases, for a cleanup pad ({@see emitOwnedBoxReleases} without the hand-out). */
+    /** A resume body with `@unb.` words releases them on every unwind out of it, as a frame does its boxes. */
+    private function ehGenBoxesReady(): void
+    {
+        if ($this->gen->unbound === [] || $this->ehFn === null) { return; }
+        $this->ehPersonality = true;
+        $this->ehOn = true;
+        $this->ehBoxes = true;
+    }
+
+    /**
+     * One step of a normal leave whose destructors may throw: its unwind gives back what the leave still holds, the
+     * boxes after the first `$given` and the env. The env itself goes last and unmarked: nothing is left then.
+     */
+    private function ehLeaveMark(string $text, int $given): string
+    {
+        if (!$this->ehBoxes || $this->gen->inGenerator || $this->ssa !== $this->ehSsa
+            || $this->nothrow === null || !$this->nothrow->releasesRaise()) { return $text; }
+        $this->ehBoxesGiven = $given;
+        $out = $this->ehMark($text, []);
+        $this->ehBoxesGiven = 0;
+        return $out;
+    }
+
+    /**
+     * The frame's box releases, for a cleanup pad ({@see emitOwnedBoxReleases} without the hand-out); the env's own is
+     * the last drop of a raising pad ({@see ehRaisingPad}).
+     */
     private function ehBoxReleases(): string
     {
-        $out = $this->byRefParamWriteBackIr();
-        foreach ($this->locals->ownedBoxes as $name => $_) { $out .= $this->ownedBoxReleaseIr($name, false); }
+        $skip = $this->ehBoxesGiven;
+        $out = $skip > 0 ? '' : $this->byRefParamWriteBackIr();
+        if ($this->gen->inGenerator) { $out .= $this->genUnboundDropsIr(); }
+        foreach ($this->locals->ownedBoxes as $name => $_) {
+            if ($skip > 0) { $skip = $skip - 1; continue; }
+            $out .= $this->ownedBoxReleaseIr($name, false);
+        }
         foreach ($this->locals->elemRefBoxes as $ename => $eo) {
+            if ($skip > 0) { $skip = $skip - 1; continue; }
             $eb = $this->ssa->allocReg();
             $out .= '  ' . $eb . ' = load ptr, ptr ' . $eo . "\n";
             $out .= '  call void @__mir_ref_release(ptr ' . $eb . ")\n";
+        }
+        if ($this->frame->holdsEnv && ($this->nothrow === null || !$this->nothrow->releasesRaise())) {
+            $out .= "  call void @__mir_closure_release(ptr %env)\n";
         }
         return $out;
     }
@@ -542,6 +584,7 @@ trait EmitLlvmExceptions
             if (\strlen($l) < 8 || $l[0] !== ' ') { continue; }
             if (\strpos($l, 'call ') === false) { continue; }
             if (\str_ends_with($l, ' ;!t')) {
+                if ($pad === 0) { continue; }
                 $l = \substr($l, 0, \strlen($l) - 4);
             } elseif (\strpos($l, ' ;!') !== false) {
                 continue;
@@ -552,6 +595,27 @@ trait EmitLlvmExceptions
             $changed = true;
         }
         return $changed ? \implode("\n", $lines) : $text;
+    }
+
+    /**
+     * What no node of a closure body marked, sent to the pad that gives the env back: the emitter's own raises and
+     * the php calls of a non-call node (a property hook, `__get`, `__toString`). Not the releases: an exit's own
+     * release of the env is one of them.
+     */
+    private function ehMarkFrame(string $text): string
+    {
+        if (!$this->ehOn || !$this->frame->holdsEnv || \strpos($text, 'call ') === false) { return $text; }
+        $tag = '';
+        $lines = \explode("\n", $text);
+        foreach ($lines as $i => $line) {
+            $l = (string)$line;
+            if (\strlen($l) < 8 || $l[0] !== ' ' || \strpos($l, 'call ') === false || \strpos($l, ' ;!') !== false) { continue; }
+            if (!$this->ehLineMayThrow($l)) { continue; }
+            if (!$this->ehRaiseCallee($this->ehCallee) && !\str_starts_with($this->ehCallee, '@manticore_')) { continue; }
+            if ($tag === '') { $tag = ' ;!e' . (string)$this->ehPadFor([]); }
+            $lines[$i] = $l . $tag;
+        }
+        return $tag === '' ? $text : \implode("\n", $lines);
     }
 
     /** A raise the emitter synthesises: `@__mc_throw`, or a php-bodied `__mir_*_error` thrower. */
@@ -622,7 +686,7 @@ trait EmitLlvmExceptions
      */
     private function ehPadFor(array $live): int
     {
-        $key = '';
+        $key = $this->ehBoxesGiven > 0 ? (string)$this->ehBoxesGiven . '|' : '';
         foreach ($live as $name => $op) {
             if ($this->ownOpSlot($op) === '') { continue; }
             // By op identity: the drop IR comes from the op (slot, flavor, type), and
@@ -718,6 +782,7 @@ trait EmitLlvmExceptions
         $cur = $this->ssa->allocReg();
         $drops = $this->ssa->allocLabel('ehlp.drops');
         $out = $lbl . ":\n  " . $lp . " = landingpad { ptr, i32 } cleanup\n" . $this->ehTmpDrainIr();
+        if ($this->frame->holdsEnv) { $out .= "  call void @__mir_closure_release(ptr %env)\n"; }
         $out .= '  ' . $ex . ' = extractvalue { ptr, i32 } ' . $lp . ", 0\n";
         $out .= '  br label %' . $drops . "\n";
         /** @var string[] catch while the original is in flight, per drop */
@@ -789,6 +854,9 @@ trait EmitLlvmExceptions
             $out .= '  call void ' . $this->ehRaiseDropHelper($this->rcReleaseFlavor($ops[$i]))
                 . '(ptr ' . $slots[$i] . ', ptr ' . $ex . ', ptr ' . $cur . ")\n";
         }
+        if ($this->frame->holdsEnv) {
+            $out .= '  call void ' . $this->ehRaiseDropHelper('env') . '(ptr %env, ptr ' . $ex . ', ptr ' . $cur . ")\n";
+        }
         $last = $this->ssa->allocReg();
         $none = $this->ssa->allocReg();
         $out .= '  ' . $last . ' = load ptr, ptr ' . $cur . "\n";
@@ -801,7 +869,8 @@ trait EmitLlvmExceptions
     }
 
     /**
-     * `void (ptr slot, ptr ex, ptr cur)`: drop `slot` by `$flavor` while our
+     * `void (ptr slot, ptr ex, ptr cur)`: drop `slot` by `$flavor` (`env`: the
+     * closure env `slot` itself) while our
      * exception `ex` unwinds. A Throwable the drop raises becomes the newest in
      * `*cur`: the first one takes `ex` as its deepest `previous`, a later one
      * takes `*cur`'s ({@see ehRaisingPad}).
@@ -818,7 +887,8 @@ trait EmitLlvmExceptions
         $later = $this->ssa->allocLabel('ehr.later');
         $body = 'define linkonce_odr void ' . $sym . '(ptr %s, ptr %ex, ptr %cur) noinline cold'
             . " {\nentry:\n  br label %ehr.d\n";
-        $body .= $this->ehInvokeRegion("ehr.d:\n" . $this->rcReleaseSlot('%s', $flavor), $pad, -1);
+        $body .= $this->ehInvokeRegion("ehr.d:\n" . ($flavor === 'env' ? "  call void @__mir_closure_release(ptr %s)\n"
+            : $this->rcReleaseSlot('%s', $flavor)), $pad, -1);
         $body .= "  ret void\n";
         $body .= $this->ehPad($pad);
         $obj = $this->ehPadObj;

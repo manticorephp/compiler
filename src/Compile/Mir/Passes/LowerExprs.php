@@ -187,6 +187,7 @@ trait LowerExprs
                 $rest = [];
                 $ci = 1;
                 while ($ci < \count($expr->args)) { $rest[] = $expr->args[$ci]; $ci = $ci + 1; }
+                $this->invokeByValue = true;
                 return $this->lowerInvoke(new \Parser\Ast\Invoke($expr->args[0], $rest, $expr->span));
             }
             // `call_user_func_array($cb, [$a, $b])` — a LITERAL array spreads
@@ -1332,6 +1333,29 @@ trait LowerExprs
             // go through a buffer the callee already grew or replaced. php
             // evaluates the value first and reads the container after it.
             if ($this->runsCode($value) && !$this->dimRootIsLocal($target)) {
+                // A REF-cell value must stay the store's own operand: the
+                // emitter REBINDS the slot only for that node, and a temp
+                // holding the REF made it write the new reference THROUGH the
+                // old one (`$this->p[$k] = &$a[array_key_last($a)]`). Only the
+                // source's key runs code; that is what goes first.
+                if ($value->kind === Node::KIND_REF_CELL) {
+                    $src = \Compile\Mir\Walk::children($value)[0];
+                    if ($src->kind === Node::KIND_ARRAY_ACCESS) {
+                        $sk = \Compile\Mir\Walk::children($src);
+                        if ($this->runsCode($sk[1])) {
+                            $name = '__lv_' . (string)$this->lvCounter;
+                            $this->lvCounter = $this->lvCounter + 1;
+                            $this->valueTemps[] = $name;
+                            $tmp = new StoreLocal($name, $sk[1], $sk[1]->type);
+                            $ref = new \Compile\Mir\RefCell_(
+                                new ArrayAccess_($sk[0], new LoadLocal($name, Type::unknown()), $src->type),
+                                $value->type,
+                            );
+                            return new Block([$tmp, new StoreElement($arr, $idx, $ref, $value->type)], $value->type);
+                        }
+                    }
+                    return new StoreElement($arr, $idx, $value, $value->type);
+                }
                 $name = '__lv_' . (string)$this->lvCounter;
                 $this->lvCounter = $this->lvCounter + 1;
                 $this->valueTemps[] = $name;

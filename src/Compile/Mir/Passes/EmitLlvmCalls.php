@@ -373,13 +373,18 @@ trait EmitLlvmCalls
         $out .= '  ' . $buf . ' = getelementptr inbounds i8, ptr ' . $base
               . ', i64 ' . (string)$hdr . "\n";
         $this->rt->needsClosureRc = true;
+        $flavors = $this->closureCaptureFlavors($cl);
+        $refcap = false;
+        foreach ($flavors as $fl) {
+            if (self::closureRefcapKind($fl) !== 0) { $refcap = true; }
+        }
         $out .= $this->closureHdrStore($buf, \Compile\MemoryAbi::STRING_HASH_OFFSET,
-            (string)(\Compile\MemoryAbi::CLOSURE_TAG_MAGIC | ($shape << \Compile\MemoryAbi::CLOSURE_SHAPE_SHIFT)));
+            (string)(\Compile\MemoryAbi::CLOSURE_TAG_MAGIC | ($shape << \Compile\MemoryAbi::CLOSURE_SHAPE_SHIFT)
+                | ($refcap ? \Compile\MemoryAbi::CLOSURE_REFCAP_BIT : 0)));
         // The per-closure retain/drop pair; both null when the closure owns
         // nothing through its env, which keeps release a plain free.
         $dropV = '0';
         $retV = '0';
-        $flavors = $this->closureCaptureFlavors($cl);
         if ($this->closureOwnsCaptures($flavors)) {
             $this->closureDrops[$fnName] = $flavors;
             $dropReg = $this->ssa->allocReg();
@@ -455,6 +460,8 @@ trait EmitLlvmCalls
             $this->closureCapKinds[$fnName][$i] = ($cl->captureByRef[$i] ?? false) ? \Compile\MemoryAbi::RMETA_CAP_UNSUPPORTED : $this->capKindOf($c->type);
             $i = $i + 1;
         }
+        // Every capture is in place: the collector may walk the env from here.
+        if ($refcap) { $out .= '  call void @__mir_closure_birth(ptr ' . $buf . ")\n"; }
         $this->lastValue = $buf;
         $this->lastValueType = 'ptr';
         return $out;
@@ -555,6 +562,20 @@ trait EmitLlvmCalls
         return $flavors;
     }
 
+    /**
+     * The closure-cycle pass's node kind for a by-ref capture of flavor
+     * `$flavor`: a box whose value it can follow — 2 a closure, 3 an array,
+     * 4 a cell — or 0 (a box holding nothing that can close a cycle, or one
+     * whose value's flavor this frame does not know).
+     */
+    private static function closureRefcapKind(string $flavor): int
+    {
+        if ($flavor === 'ref:closure') { return 2; }
+        if (\preg_match('/^ref:(arr|vec|assoc)/', $flavor) === 1 && !\str_ends_with($flavor, 'buf')) { return 3; }
+        if ($flavor === 'ref:cell') { return 4; }
+        return 0;
+    }
+
     /** @param string[] $flavors  Does this env own anything? */
     private function closureOwnsCaptures(array $flavors): bool
     {
@@ -602,6 +623,10 @@ trait EmitLlvmCalls
                 $out .= "declare extern_weak void @__manticore_cc_child_apply(ptr, i64)\n";
                 $out .= "declare extern_weak void @__cc_closure_walk(i64, i64)\n";
                 $out .= "declare extern_weak void @__cc_closure_free(i64)\n";
+                foreach (['__cc_cg_box(i64, i64, i64)', '__cc_cg_ptr(i64, i64)', '__cc_cg_cell(i64, i64)'] as $cg) {
+                    $this->weakSyms[\substr($cg, 0, (int)\strpos($cg, '('))] = true;
+                    $out .= 'declare extern_weak void @' . $cg . "\n";
+                }
             }
         }
         foreach ($this->closureDrops as $fnName => $flavors) {
@@ -621,12 +646,33 @@ trait EmitLlvmCalls
         // the cycle collector's walk actions over the captured objects (the env
         // is a transparent edge of the object holding its sole reference); -1
         // is the collector freeing that holder, which already reclaimed the
-        // captured objects through the walk and so skips them.
+        // captured objects through the walk and so skips them; 5 / 6 are the
+        // closure-cycle pass's count / mark walks over boxes, envs and arrays.
         $out = 'define internal void @manticore_' . $this->mangle($fnName . $suffix)
              . ($retain ? "(ptr %env) {\nentry:\n" : "(ptr %env, i64 %a) {\nentry:\n");
         if (!$retain) {
             $out .= "  %ccwalk = icmp ult i64 %a, 4\n";
-            $out .= "  br i1 %ccwalk, label %walk, label %rel\n";
+            $out .= "  br i1 %ccwalk, label %walk, label %cgchk\n";
+            // Modes 5 / 6: the closure-cycle pass counting / marking the edges
+            // out of this env ({@see EmitLlvmRuntime::ccClosureCycleIr}).
+            $out .= "cgchk:\n";
+            $out .= "  %cgw = icmp sgt i64 %a, 4\n";
+            $out .= "  br i1 %cgw, label %cg, label %rel\n";
+            $out .= "cg:\n";
+            $j = 0;
+            foreach ($flavors as $flavor) {
+                $j = $j + 1;
+                $bk = self::closureRefcapKind($flavor);
+                $cgfn = $bk !== 0 ? '__cc_cg_box' : ($flavor === 'cell' ? '__cc_cg_cell'
+                    : ($flavor === 'closure' || $flavor === 'arr' ? '__cc_cg_ptr' : ''));
+                if ($cgfn === '') { continue; }
+                $wg = $this->ssa->allocReg();
+                $out .= '  ' . $wg . ' = getelementptr inbounds i64, ptr %env, i64 ' . (string)$j . "\n";
+                $wv = $this->ssa->allocReg();
+                $out .= '  ' . $wv . ' = load i64, ptr ' . $wg . "\n";
+                $out .= '  call void @' . $cgfn . '(i64 ' . $wv . ($bk !== 0 ? ', i64 ' . (string)$bk : '') . ", i64 %a)\n";
+            }
+            $out .= "  ret void\n";
             $out .= "walk:\n";
             $j = 0;
             foreach ($flavors as $flavor) {
@@ -2198,29 +2244,44 @@ trait EmitLlvmCalls
             $this->lastValueType = 'i64';
         }
         $out .= $this->coerceToPtr();
-        // `($this->hooks[$k])()` calls an env the ELEMENT owns, and the body
-        // may take it off its slot (a hook that unregisters itself), which now
-        // gives the count back. Hold one for the call, as php does.
-        $calleeCallOwned = $this->calleeIsOwnedCall($iv->callee);
-        if (!$this->invokePinsCallee($iv, $iv->callee)) {
-            // A closure LITERAL callee (`(function () use ($x) {…})()`) is a fresh +1
-            // nobody else binds, and so is a conditional's (`($cb ?? $default)()` retains
-            // the arm it picked): give it back once the call returns. A generator closure
-            // holds its own env in the frame ({@see EmitLlvmGenerator}), so it is no exception.
-            if ($iv->callee->kind === Node::KIND_CLOSURE || $this->condOwnsResult($iv->callee) || $calleeCallOwned) {
-                $this->rt->needsClosureRc = true;
-                $env = $this->lastValue;
-                $out .= $this->emitClosureStructInvoke($n, $env);
-                return $out . '  call void @__mir_closure_release(ptr ' . $env . ")\n";
-            }
-            return $out . $this->emitClosureStructInvoke($n, $this->lastValue);
+        $env = $this->lastValue;
+        // A closure LITERAL callee (`(function () use ($x) {…})()`) is a fresh +1
+        // nobody else binds, and so is a conditional's (`($cb ?? $default)()` retains
+        // the arm it picked) or a call's: give it back once the call returns. A generator
+        // closure holds its own env in the frame ({@see EmitLlvmGenerator}), so it is no exception.
+        $owned = $iv->callee->kind === Node::KIND_CLOSURE || $this->condOwnsResult($iv->callee)
+            || $this->calleeIsOwnedCall($iv->callee);
+        if (!$owned && !$this->invokeHoldsCallee($iv)) {
+            return $out . $this->emitClosureStructInvoke($n, $env);
         }
         $this->rt->needsClosureRc = true;
-        $env = $this->lastValue;
-        $out .= '  call void @__mir_closure_retain(ptr ' . $env . ")\n";
-        $out .= $this->emitClosureStructInvoke($n, $env);
-        $out .= '  call void @__mir_closure_release(ptr ' . $env . ")\n";
-        return $out;
+        if (!$owned) { $out .= '  call void @__mir_closure_retain(ptr ' . $env . ")\n"; }
+        $w = $this->ssa->allocReg();
+        $out .= '  ' . $w . ' = ptrtoint ptr ' . $env . " to i64\n";
+        $list = $this->ehTmpPush($w, 'closure');
+        $call = $this->emitClosureStructInvoke($n, $env);
+        $out .= $list === '' ? $call : $list . $this->ehTmpMarkCalls($call) . $this->ehTmpPop(1);
+        return $out . '  call void @__mir_closure_release(ptr ' . $env . ")\n";
+    }
+
+    /**
+     * Must the call site keep a BORROWED callee alive? The body holds its own env
+     * ({@see \Compile\Mir\ClosureEnvHold}); what is left is an argument that may drop
+     * the callee before the body is entered (`$cb(reset())`), and a by-ref return,
+     * whose address is read out of the env after the body is done with it.
+     */
+    private function invokeHoldsCallee(Invoke_ $iv): bool
+    {
+        if (\Compile\Mir\ClosureEnvHold::argsRunCode($iv->args)) { return true; }
+        $fn = $iv->callee->type->class ?? '';
+        return $fn !== '' && isset($this->closureCaptures[$fn])
+            ? ($this->sigs->returnsByRef[$fn] ?? false) : $this->anyClosureReturnsByRef();
+    }
+
+    /** Whether the frame of `$n` (an invoke) may list its callee as a call temp ({@see EmitLlvmExceptions::ehTmpPush}). */
+    private function invokeMayHoldCallee(Invoke_ $n): bool
+    {
+        return $n->callee->kind !== Node::KIND_LOAD_LOCAL || $this->invokeHoldsCallee($n);
     }
 
     /**
@@ -2334,6 +2395,16 @@ trait EmitLlvmCalls
                 && $this->calleeIsOwnedCall($n->callee) ? 'callable' : ''))));
         $out .= $this->coerceToI64();
         $raw = $this->lastValue;
+        if ($calleeFlavor === '' && \str_starts_with($raw, '%') && $this->invokeHoldsCallee($n)) {
+            $this->rt->needsClosureRc = true;
+            $this->rt->needsTagged = true;
+            $hp = $this->ssa->allocReg();
+            $out .= '  ' . $hp . ' = inttoptr i64 ' . $raw . " to ptr\n  call void @__mir_closure_retain(ptr " . $hp . ")\n";
+            $calleeFlavor = 'callable';
+        }
+        $list = $calleeFlavor !== '' && \str_starts_with($raw, '%') ? $this->ehTmpPush($raw, $calleeFlavor) : '';
+        $head = $out . $list;
+        $out = '';
         /** @var array<string, string> $owned */
         $owned = [];
         $n = $this->hoistFreshInvokeArgs($n, $out, $owned);
@@ -2343,6 +2414,7 @@ trait EmitLlvmCalls
             $out .= $this->emitErasedInvokeArms($n, $raw);
         }
         $out .= $this->releaseHoistedArgs($owned);
+        $out = $head . ($list === '' ? $out : $this->ehTmpMarkCalls($out) . $this->ehTmpPop(1));
         if ($calleeFlavor !== '' && \str_starts_with($raw, '%')) {
             $resReg = $this->lastValue;
             $resTy = $this->lastValueType;
@@ -2375,9 +2447,12 @@ trait EmitLlvmCalls
         if (\getenv('MANTICORE_ERINV_SHARED') === '0') { return 'off'; }
         if ($n->srcArgc === -2) { return 'srcArgc-2'; }
         if ($this->rawRefCall) { return 'ref-bind'; }
-        foreach ($n->args as $a) {
+        $refGate = $this->closureRefGate(\count($n->args));
+        foreach ($n->args as $i => $a) {
             if ($a->kind === Node::KIND_SPREAD) { return 'spread'; }
             if ($this->erinvSlotArg($a)) { continue; }
+            // a value at a by-reference slot needs the call site: whether it is one php refuses is known only there
+            if (($refGate & (1 << $i)) !== 0 && !$this->isByRefAddressable($a)) { return 'by-ref value'; }
             $k = $a->type->kind;
             // `$this` cannot be reassigned, so no by-reference parameter can write it back.
             $isThis = $a->kind === Node::KIND_LOAD_LOCAL && $a->name === 'this' && $k === Type::KIND_OBJ;
@@ -2717,24 +2792,27 @@ trait EmitLlvmCalls
     private function hoistFreshInvokeArgs(Invoke_ $n, string &$out, array &$owned): Invoke_
     {
         $need = false;
-        foreach ($n->args as $a) {
+        // a value at a by-reference slot stays where it is: hoisted, it would be a variable php refuses nothing for
+        $refGate = $this->closureRefGate(\count($n->args));
+        foreach ($n->args as $i => $a) {
             $o = $a->kind === Node::KIND_SPREAD ? $this->asSpreadNode($a)->operand : $a;
-            if ($this->invokeArgRunsCode($o)) { $need = true; }
+            if ($this->invokeArgRunsCode($o) && ($refGate & (1 << $i)) === 0) { $need = true; }
         }
         if (!$need) { return $n; }
         $args = [];
-        foreach ($n->args as $a) {
+        foreach ($n->args as $i => $a) {
             if ($a->kind === Node::KIND_SPREAD) {
                 $sp = $this->asSpreadNode($a);
                 $args[] = $this->invokeArgRunsCode($sp->operand)
                     ? new \Compile\Mir\Spread_($this->dynHoistOperand($sp->operand, $out, $owned, false), $a->type)
                     : $a;
             } else {
-                $args[] = $this->invokeArgRunsCode($a) ? $this->dynHoistOperand($a, $out, $owned, true) : $a;
+                $args[] = $this->invokeArgRunsCode($a) && ($refGate & (1 << $i)) === 0 ? $this->dynHoistOperand($a, $out, $owned, true) : $a;
             }
         }
         $n2 = new Invoke_($n->callee, $args, $n->type);
         $n2->line = $n->line;
+        $n2->byValue = $n->byValue;
         return $n2;
     }
 
@@ -3104,20 +3182,6 @@ trait EmitLlvmCalls
      * payload masked out of a NaN-boxed cell. `$unboxResult` is false when the
      * caller merges arms and unboxes once at the join.
      */
-    /**
-     * Does this invoke hold its own count on the closure it calls? Yes for a
-     * closure read straight out of a SLOT that gives its count back on
-     * overwrite / `unset` — an element or a property: the body may clear its
-     * own slot (a hook that unregisters itself), and php keeps the closure
-     * alive for the call. Also why such a callee is no borrow of its property.
-     */
-    private function invokePinsCallee(Invoke_ $iv, Node $c): bool
-    {
-        if ($iv->callee !== $c) { return false; }
-        if ($c->kind !== Node::KIND_ARRAY_ACCESS && $c->kind !== Node::KIND_PROPERTY_ACCESS) { return false; }
-        return $this->isClosureValueType($c->type);
-    }
-
     private function emitClosureStructInvoke(Invoke_ $n, string $struct, bool $unboxResult = true): string
     {
         $iv = $n;
@@ -3207,6 +3271,9 @@ trait EmitLlvmCalls
         $pi = 0;
         $padDrops = '';
         $erasedArgDrops = '';
+        /** @var array<int, array{0: string, 1: string}> $heldArgs [word, release flavor] of the temporaries a refused
+         *  later argument must give back before it throws */
+        $heldArgs = [];
         /** @var string[] $intArgBoxes */
         $intArgBoxes = [];
         /** @var string[] $argRegs the argument words, in call order */
@@ -3390,7 +3457,12 @@ trait EmitLlvmCalls
                 // `$f($cellLocal)` on `array &$a` dereference the tag bits.
                 $rpi = $capCnt + $pi;
                 if ($this->isByRefAddressable($a) && $this->byRefNeedsCellUnbox($a, $calleeParams, $rpi)) {
-                    $out .= $this->emitByRefCellUnboxArg($a, $calleeParams[$rpi] ?? null);
+                    // a user closure's scalar parameter refuses php's null, as a function's does
+                    // (an implicitly nullable `int &$p = null` takes it)
+                    $errCtx = $this->frame->isPrelude ? '' : '{closure}(): Argument #' . (string)($pi + 1)
+                        . ' ($' . (string)($this->sigs->paramNames[$fn][$rpi] ?? '') . ') ';
+                    $out .= $this->emitByRefCellUnboxArg($a, $calleeParams[$rpi] ?? null, $errCtx,
+                        ($this->sigs->paramDefaults[$fn][$rpi] ?? null) instanceof \Compile\Mir\NullConst);
                     $invReboxSlots[] = $this->refBoxSlot;
                     $invReboxTmps[] = $this->refBoxTmp;
                 } elseif ($this->isByRefAddressable($a) && $this->byRefNeedsCellBox($a, $calleeParams, $rpi)) {
@@ -3400,11 +3472,33 @@ trait EmitLlvmCalls
                     $invBoxTypes[] = $a->type;
                 } elseif ($this->isByRefAddressable($a)) {
                     $out .= $this->byRefAddrOf($a);
+                } elseif (!$this->frame->isPrelude && !$iv->byValue && VivifyRefArgs::isSendValue($a)) {
+                    $out .= $this->emitNode($a);
+                    $af = $this->freshRcArgFlavor($a) ?: ($this->isFreshStringTemp($a) ? 'str' : '');
+                    if ($af !== '') {
+                        $out .= $this->coerceToI64();
+                        $out .= $this->rcReleaseReg($this->lastValue, $af);
+                    }
+                    $out .= $this->releaseHeldArgs($heldArgs);
+                    $out .= $this->emitThrowIf('true', 'Error', '{closure}(): Argument #' . (string)($pi + 1)
+                        . ' ($' . (string)($this->sigs->paramNames[$fn][$rpi] ?? '') . ') could not be passed by reference');
+                    $this->lastValue = '0';
+                    $this->lastValueType = 'i64';
                 } else {
                     // Not an lvalue — back it with a throwaway slot so the
                     // callee's write lands somewhere (PHP discards it).
                     $out .= $this->emitRefValueSlot($a, $calleeParams[$capCnt + $pi] ?? null, -1, $pi);
                     $padDrops .= $this->lastRefSlotDrop;
+                    $af = $this->freshRcArgFlavor($a) ?: ($this->isFreshStringTemp($a) ? 'str' : '');
+                    if ($af !== '' && $this->lastRefSlotDrop === '') {
+                        // a later argument php refuses throws before the call: the temporary in this slot goes then
+                        $slot = $this->lastValue;
+                        $sp = $this->ssa->allocReg();
+                        $word = $this->ssa->allocReg();
+                        $out .= '  ' . $sp . ' = inttoptr i64 ' . $slot . " to ptr\n  " . $word . ' = load i64, ptr ' . $sp . "\n";
+                        $heldArgs[] = [$word, $af];
+                        $this->lastValue = $slot;
+                    }
                 }
                 $out .= $this->coerceToI64();
                 $argList .= ', i64 ' . $this->lastValue;
@@ -3418,7 +3512,9 @@ trait EmitLlvmCalls
             // nothing, since the value operand must be computed regardless (an
             // argument is evaluated exactly once, `$f($i++)` included).
             if ($dynMask !== '' && ($refGate & (1 << $pi)) !== 0) {
-                $out .= $this->emitDynByRefArg($a, $dynMask, $pi, $dynRawMask);
+                $out .= $this->emitDynByRefArg($a, $dynMask, $pi, $dynRawMask, $dynFp, !$iv->byValue && VivifyRefArgs::isSendValue($a), $heldArgs);
+                $erasedArgDrops .= $this->dynRefDrop;
+                if ($this->dynRefHeld !== '') { $heldArgs[] = [$this->dynRefHeld, 'cell']; }
                 $argList .= ', i64 ' . $this->lastValue;
                 $argRegs[] = $this->lastValue;
                 $argTypes .= ', i64';
@@ -3461,13 +3557,17 @@ trait EmitLlvmCalls
                 $st = $this->lastValueType;
                 $out .= $this->coerceToI64();
                 $erasedArgDrops .= $this->rcReleaseReg($this->lastValue, $af);
+                $heldArgs[] = [$this->lastValue, $af];
                 $this->lastValue = $sv;
                 $this->lastValueType = $st;
             }
             // One representation for a known and a dynamic callee
             // ({@see closureArgRepr}); only a KNOWN cell param refines it.
             $out .= $this->closureArgRepr($a->type, $known ? $pt : null, $a);
-            if ($ownsBox) { $erasedArgDrops .= $this->cellBoxTempDrop($a->type, $this->lastValue, $a); }
+            if ($ownsBox) {
+                $erasedArgDrops .= $this->cellBoxTempDrop($a->type, $this->lastValue, $a);
+                $heldArgs[] = [$this->lastValue, 'cell'];
+            }
             // The box an INT arg became is this call site's own ({@see
             // EmitLlvmBuiltins::cellBoxTempDrop}): given back once the callee ran.
             if ($a->type->kind === Type::KIND_INT && $this->isCellBoxableArg($a->type)) {
@@ -3492,6 +3592,7 @@ trait EmitLlvmCalls
                 ? '  store i64 ' . (string)$faN . ", ptr @__mir_fa_argc\n" : '');
         $reg = $this->ssa->allocReg();
         $fpReg = '';
+        $callDrops = '';
         if ($known) {
             // The closure ABI carries no arity, so a trailing param the call
             // omits must be supplied here, exactly as a named call pads it:
@@ -3501,7 +3602,7 @@ trait EmitLlvmCalls
             $out .= $this->emitClosureDefaultPad($fn, $capCnt, $pi);
             $out .= '  ' . $reg . ' = call i64 @manticore_' . $this->mangle($fn) . '(' . $argList
                   . $this->lastPadArgs . ")\n";
-            $out .= $padDrops . $this->lastPadDrops;
+            $callDrops = $padDrops . $this->lastPadDrops;
         } elseif ($dynSpread === -1 && !$this->frame->isPrelude
             && ($this->closurePadCandidates($pi) !== [] || $this->closurePackCandidates($pi) !== [])) {
             $fpi = $dynFp;
@@ -3512,7 +3613,7 @@ trait EmitLlvmCalls
             $fpReg = $fpi;
             if (\count($argRegs) === $pi) { $out .= $this->emitDynFuncArgsSurplus($fpi, $argRegs); }
             $out .= $this->emitDynClosurePaddedCall($fpi, $argList, $argTypes, $pi, $struct, $argRegs);
-            $out .= $padDrops;
+            $callDrops = $padDrops;
             $reg = $this->lastValue;
         } else {
             // Dynamic dispatch: load the fn ptr from struct slot 0 and call
@@ -3531,11 +3632,10 @@ trait EmitLlvmCalls
             // overwrite it ({@see EmitLlvmModule::closureArityPrologue}).
             $out .= $this->cloArityStore($fpi, $pi);
             $out .= '  ' . $reg . ' = call i64 (' . $argTypes . ') ' . $fp . '(' . $argList . ")\n";
-            $out .= $padDrops;
+            $callDrops = $padDrops;
         }
         if ($btClosure) { $out .= $this->btPop(); }
         $out .= $this->faPop();
-        foreach ($intArgBoxes as $ib) { $out .= $this->rcReleaseReg($ib, 'cell'); }
         $out .= $this->emitDynByRefRebox($dynReboxSlots, $dynReboxTmps, $dynReboxBits, $dynReboxUnbox);
         $out .= $this->emitByRefCellRebox($invReboxSlots, $invReboxTmps);
         $bi = 0;
@@ -3543,7 +3643,9 @@ trait EmitLlvmCalls
             $out .= $this->emitByRefCellWriteBack($btmp, $invBoxSlots[$bi], $invBoxTypes[$bi]);
             $bi = $bi + 1;
         }
-        $out .= $erasedArgDrops;
+        // The call's temps go only once a by-ref result has been read: the address may point into one.
+        foreach ($intArgBoxes as $ib) { $callDrops .= $this->rcReleaseReg($ib, 'cell'); }
+        $callDrops .= $erasedArgDrops;
         $this->lastValue = $reg;
         $this->lastValueType = 'i64';
         // A by-REFERENCE closure returns the ADDRESS of an lvalue rather than a
@@ -3560,16 +3662,9 @@ trait EmitLlvmCalls
                 if ($n->type->kind === Type::KIND_CELL) {
                     $this->markCellOpaque($this->lastValue);
                 }
-                return $out;
+                return $out . $callDrops;
             }
-            $p = $this->ssa->allocReg();
-            $out .= '  ' . $p . ' = inttoptr i64 ' . $reg . " to ptr\n";
-            $d = $this->ssa->allocReg();
-            $out .= '  ' . $d . ' = load i64, ptr ' . $p . "\n";
-            // Value context takes a COPY ({@see byRefValueCopyRetainIr}).
-            $out .= $this->byRefValueCopyRetainIr($d);
-            $this->lastValue = $d;
-            $this->lastValueType = 'i64';
+            $out .= $this->byRefReturnReadIr($reg, $n->type) . $callDrops;
             if ($n->type->kind === Type::KIND_CELL) {
                 $this->markCellOpaque($this->lastValue);
             }
@@ -3596,7 +3691,7 @@ trait EmitLlvmCalls
                 if ($n->type->kind === Type::KIND_CELL) {
                     $this->markCellOpaque($this->lastValue);
                 }
-                return $out;
+                return $out . $callDrops;
             }
             // Value context: only the by-ref arm may dereference — the other
             // arm's word is a plain value and inttoptr'ing it would fault.
@@ -3610,13 +3705,8 @@ trait EmitLlvmCalls
             $out .= '  ' . $slot . " = alloca i64\n";
             $out .= '  br i1 ' . $isRef . ', label %' . $dL . ', label %' . $vL . "\n";
             $out .= $dL . ":\n";
-            $p = $this->ssa->allocReg();
-            $out .= '  ' . $p . ' = inttoptr i64 ' . $reg . " to ptr\n";
-            $d = $this->ssa->allocReg();
-            $out .= '  ' . $d . ' = load i64, ptr ' . $p . "\n";
-            // Value context takes a COPY ({@see byRefValueCopyRetainIr}).
-            $out .= $this->byRefValueCopyRetainIr($d);
-            $out .= '  store i64 ' . $d . ', ptr ' . $slot . "\n";
+            $out .= $this->byRefReturnReadIr($reg, $n->type);
+            $out .= '  store i64 ' . $this->lastValue . ', ptr ' . $slot . "\n";
             $out .= '  br label %' . $eL . "\n";
             $out .= $vL . ":\n";
             // The uniform-ABI unbox belongs to THIS arm only: a by-ref return
@@ -3634,7 +3724,7 @@ trait EmitLlvmCalls
             $out .= '  br label %' . $eL . "\n";
             $out .= $eL . ":\n";
             $r = $this->ssa->allocReg();
-            $out .= '  ' . $r . ' = load i64, ptr ' . $slot . "\n";
+            $out .= '  ' . $r . ' = load i64, ptr ' . $slot . "\n" . $callDrops;
             $this->lastValue = $r;
             $this->lastValueType = 'i64';
             if ($n->type->kind === Type::KIND_FLOAT) {
@@ -3651,6 +3741,7 @@ trait EmitLlvmCalls
             }
             return $out;
         }
+        $out .= $callDrops;
         // The closure returned a scalar as a tagged cell (uniform ABI). Unbox
         // to the invoke's static type — a known closure types it from the sig
         // (string/int/float/…); a dynamic one is cell ({@see inferInvoke}) and
@@ -4422,20 +4513,22 @@ trait EmitLlvmCalls
      * Leaves the scratch address in `lastValue` and the caller-slot / scratch
      * pair in {@see $refBoxSlot} / {@see $refBoxTmp} for the post-call rebox.
      */
-    private function emitByRefCellUnboxArg(Node $a, ?Type $pt = null, string $errCtx = ''): string
+    private function emitByRefCellUnboxArg(Node $a, ?Type $pt = null, string $errCtx = '', bool $nullOk = false): string
     {
         $out = '';
         // A user function's non-nullable scalar parameter refuses php's null, and a key the
         // address-taking below would VIVIFY is one: the test runs first, on a pure element read,
         // and raises once the key exists, as php does.
         $unset = '';
-        if ($errCtx !== '' && $pt !== null && ($this->isByRefScalarParam($pt) || $pt->kind === Type::KIND_STRING)
+        if ($errCtx !== '' && !$nullOk && $pt !== null && ($this->isByRefScalarParam($pt) || $pt->kind === Type::KIND_STRING)
             && $this->isPureElementRead($a)) {
             $out .= $this->emitNode(new \Compile\Mir\Isset_([$a], Type::bool_()));
             $unset = $this->ssa->allocReg();
             $out .= '  ' . $unset . ' = icmp eq i64 ' . $this->lastValue . ", 0\n";
         }
+        $dynMark = \count($this->dynBack);
         $out .= $this->byRefAddrOf($a);
+        $dynIdx = \count($this->dynBack) > $dynMark ? \count($this->dynBack) - 1 : -1;
         if ($unset !== '') {
             $addr = $this->lastValue;
             $eb = $this->refElemBase;
@@ -4458,6 +4551,17 @@ trait EmitLlvmCalls
             $dv = $this->ssa->allocReg();
             $out .= '  ' . $dv . ' = call i64 @__mir_elem_decode(ptr ' . $this->lastValue . ', i64 ' . $cv . ")\n";
             $cv = $dv;
+        }
+        if ($nullOk && $pt !== null && $pt->kind === Type::KIND_INT) {
+            // the parameter takes a null (`int &$p = null`): as int 0 for the guard, every other type still refused
+            $this->rt->needsTagged = true;
+            $isNull = $this->ssa->allocReg();
+            $out .= '  ' . $isNull . ' = icmp eq i64 ' . $cv . ', ' . (string)\Compile\MemoryAbi::CELL_NULL . "\n";
+            $zero = $this->ssa->allocReg();
+            $out .= '  ' . $zero . " = call i64 @__manticore_box_int(i64 0)\n";
+            $nz = $this->ssa->allocReg();
+            $out .= '  ' . $nz . ' = select i1 ' . $isNull . ', i64 ' . $zero . ', i64 ' . $cv . "\n";
+            $cv = $nz;
         }
         $decelled = false;
         $scalar = $pt !== null && $this->isByRefScalarParam($pt);
@@ -4515,6 +4619,12 @@ trait EmitLlvmCalls
         $this->byRefScalarTmps[$tmp] = ($scalar || ($pt !== null && $this->isByRefPtrParam($pt))) ? $pt : null;
         $out .= '  store i64 ' . $raw . ', ptr ' . $tmp . "\n";
         $this->byRefElemBase[$tmp] = $elemBase;
+        if ($dynIdx >= 0) {
+            $this->dynBackTmps[$dynIdx] = $tmp;
+            $out .= '  store i64 1, ptr ' . $this->dynBackConv[$dynIdx] . "\n";
+        } else {
+            $out .= $this->noteThrowBack($slotAddr, $tmp, null);
+        }
         $taddr = $this->ssa->allocReg();
         $out .= '  ' . $taddr . ' = ptrtoint ptr ' . $tmp . " to i64\n";
         $this->refBoxSlot = $slotAddr;
@@ -4710,9 +4820,13 @@ trait EmitLlvmCalls
      * missing key, and doing that unconditionally would add a key php never
      * creates whenever the mask bit turns out to be 0. A named compile error is
      * the honest answer; a silently mutated array is not.
+     *
+     * @param array<int, array{0: string, 1: string}> $heldArgs [word, release flavor] of temporaries a refused send releases
      */
-    private function emitDynByRefArg(Node $a, string $maskReg, int $pi, string $rawMask = ''): string
+    private function emitDynByRefArg(Node $a, string $maskReg, int $pi, string $rawMask = '', string $fpReg = '', bool $sendValue = false, array $heldArgs = []): string
     {
+        $this->dynRefDrop = '';
+        $this->dynRefHeld = '';
         $this->dynRefSlot = '';
         $this->dynRefTmp = '';
         $this->dynRefBit = '';
@@ -4724,7 +4838,9 @@ trait EmitLlvmCalls
         $out .= $this->closureArgRepr($a->type, null, $a);
         $val = $this->lastValue;
 
-        $pure = ($a->kind === Node::KIND_LOAD_LOCAL && isset($this->locals->slots[$a->name]))
+        // a spilled temporary ({@see SpillFreshBases}) is a value, not the caller's variable
+        $spill = $a->kind === Node::KIND_LOAD_LOCAL && \str_starts_with($a->name, '__fb_');
+        $pure = (!$spill && $a->kind === Node::KIND_LOAD_LOCAL && isset($this->locals->slots[$a->name]))
             || ($a->kind === Node::KIND_LOAD_LOCAL && isset($this->locals->refLocals[$a->name]))
             // A module cell (a global, a superglobal, a `static`) is a slot like
             // a frame local's: its address is free and a CELL one takes the
@@ -4732,7 +4848,7 @@ trait EmitLlvmCalls
             || ($a->kind === Node::KIND_LOAD_LOCAL && isset($this->locals->globalBacked[$a->name]))
             || ($a->kind === Node::KIND_PROPERTY_ACCESS && $this->isByRefAddressable($a));
         if (!$pure) {
-            if ($this->isByRefAddressable($a)) {
+            if (!$spill && $this->isByRefAddressable($a)) {
                 // `$a[$k]` at a slot some closure declares by-ref. Its address
                 // can be taken, but not for free: `__mir_array_ref_slot`
                 // VIVIFIES a missing key, so computing it unconditionally would
@@ -4765,11 +4881,24 @@ trait EmitLlvmCalls
                 $this->lastValueType = 'i64';
                 return $out;
             }
-            // Not an lvalue at all — php refuses to bind one to a by-ref param,
-            // and the known-closure path already backs it with a throwaway slot.
+            // Not an lvalue. The scratch owns a count of the value: the callee's write releases the old one, so
+            // whatever is in it after the call is given back. A call result passes as that copy (php: a Notice);
+            // anything else is php's Error when the callee takes it by reference.
+            $owned = $this->closureArgOwnsBox($a->type, null) || $this->freshRcArgFlavor($a) !== '' || $this->isFreshStringTemp($a);
+            if ($sendValue) {
+                $out .= $this->emitDynSendValueError($maskReg, $fpReg, $pi, $owned ? \array_merge($heldArgs, [[$val, 'cell']]) : $heldArgs);
+            }
+            if (!$owned) {
+                $this->rt->needsTagged = true;
+                $out .= '  call void @__mir_cell_retain(i64 ' . $val . ")\n";
+            }
             $tmp = $this->ssa->allocReg();
             $out .= '  ' . $tmp . " = alloca i64\n";
             $out .= '  store i64 ' . $val . ', ptr ' . $tmp . "\n";
+            $left = $this->ssa->allocReg();
+            $this->dynRefDrop = '  ' . $left . ' = load i64, ptr ' . $tmp . "\n"
+                . '  call void @__mir_cell_drop(i64 ' . $left . ")\n";
+            $this->dynRefHeld = $val;
             $addrT = $this->ssa->allocReg();
             $out .= '  ' . $addrT . ' = ptrtoint ptr ' . $tmp . " to i64\n";
             $out .= $this->dynByRefSelect($maskReg, $pi, $addrT, $val);
@@ -4871,6 +5000,49 @@ trait EmitLlvmCalls
         return $out;
     }
 
+    /**
+     * php's `Error` for a by-value expression reaching a by-reference parameter of the closure run-time `$fpReg` names,
+     * raised when the mask says so. The parameter's name comes from the closure the pointer matches.
+     *
+     * @param array<int, array{0: string, 1: string}> $held
+     */
+    private function emitDynSendValueError(string $maskReg, string $fpReg, int $pi, array $held): string
+    {
+        $out = $this->dynByRefBit($maskReg, $pi);
+        $bit = $this->lastIsRef;
+        /** @var array<string, string> $names closure → its parameter's name */
+        $names = [];
+        foreach ($this->closureCaptures as $cname => $capCnt) {
+            if (($this->closureOwnRefMask($cname, $capCnt) & (1 << $pi)) !== 0) {
+                $names[$cname] = (string)($this->sigs->paramNames[$cname][$capCnt + $pi] ?? '');
+            }
+        }
+        $msg = static fn (string $p): string => '{closure}(): Argument #' . (string)($pi + 1)
+            . ($p === '' ? '' : ' ($' . $p . ')') . ' could not be passed by reference';
+        $fail = $this->ssa->allocLabel('sendval.throw');
+        $ok = $this->ssa->allocLabel('sendval.ok');
+        $out .= '  br i1 ' . $bit . ', label %' . $fail . ', label %' . $ok . "\n" . $fail . ":\n" . $this->releaseHeldArgs($held);
+        $first = (string)(\reset($names) ?: '');
+        if ($fpReg !== '' && \count(\array_unique($names)) > 1) {
+            foreach ($names as $cname => $p) {
+                if ($p === $first) { continue; }
+                $is = $this->ssa->allocReg();
+                $out .= '  ' . $is . ' = icmp eq i64 ' . $fpReg . ', ptrtoint (ptr @manticore_' . $this->mangle($cname) . " to i64)\n";
+                $out .= $this->emitThrowIf($is, 'Error', $msg($p));
+            }
+        }
+        $out .= $this->emitThrowIf('true', 'Error', $msg($first));
+        return $out . '  br label %' . $ok . "\n" . $ok . ":\n";
+    }
+
+    /** @param array<int, array{0: string, 1: string}> $held [word, release flavor] */
+    private function releaseHeldArgs(array $held): string
+    {
+        $out = '';
+        foreach ($held as [$word, $flavor]) { $out .= $this->rcReleaseReg($word, $flavor); }
+        return $out;
+    }
+
     /** Named fatal when the runtime mask binds `$pi` by reference but the
      *  caller's variable is concretely typed. {@see emitDynByRefArg} */
     private function dynByRefTypedGuard(string $maskReg, int $pi, Type $t): string
@@ -4927,6 +5099,10 @@ trait EmitLlvmCalls
     private string $dynRefBit = '';
     /** The scratch holds a CELL the post-call step unboxes into a concrete array slot ({@see emitDynByRefRebox}). */
     private bool $dynRefUnbox = false;
+    /** IR that releases what a by-value argument's scratch holds after the call ('' = none). */
+    private string $dynRefDrop = '';
+    /** The scratch's word, owned until the call returns ('' = none). */
+    private string $dynRefHeld = '';
     /** The `%isref` predicate {@see dynByRefSelect} just produced. */
     private string $lastIsRef = '';
 
@@ -5247,7 +5423,7 @@ trait EmitLlvmCalls
      */
     private function byRefNeedsCellUnbox(Node $a, array $ptypes, int $ai): bool
     {
-        if ($a->type->kind !== Type::KIND_CELL) { return false; }
+        if ($a->type->kind !== Type::KIND_CELL && !$this->isBoxedViewArg($a)) { return false; }
         $pt = $ptypes[$ai] ?? null;
         if ($pt === null) { return false; }
         $pk = $pt->kind;
@@ -5312,7 +5488,7 @@ trait EmitLlvmCalls
     private function byRefNeedsCellBox(Node $a, array $ptypes, int $ai): bool
     {
         $pt = $ptypes[$ai] ?? null;
-        if ($pt === null || $pt->kind !== Type::KIND_CELL) { return false; }
+        if ($pt === null || $pt->kind !== Type::KIND_CELL || $this->isBoxedViewArg($a)) { return false; }
         $ak = $a->type->kind;
         return $ak === Type::KIND_INT || $ak === Type::KIND_BOOL
             || $ak === Type::KIND_FLOAT || $ak === Type::KIND_STRING
@@ -5360,6 +5536,7 @@ trait EmitLlvmCalls
         $out .= '  store i64 ' . $this->lastValue . ', ptr ' . $tmp . "\n";
         $taddr = $this->ssa->allocReg();
         $out .= '  ' . $taddr . ' = ptrtoint ptr ' . $tmp . " to i64\n";
+        $out .= $this->noteThrowBack($slotAddr, $tmp, $a->type);
         $this->refBoxSlot = $slotAddr;
         $this->refBoxTmp = $tmp;
         $this->lastValue = $taddr;
@@ -5542,10 +5719,6 @@ trait EmitLlvmCalls
                 return $this->coerceToI64() . $this->rcReleaseReg($this->lastValue, $bf);
             }
             if (!isset($this->sigs->paramTypes[$fname])) { return ''; }
-            // Value context derefs the address and takes a +1 copy
-            // ({@see byRefValueCopyRetainIr}). Only an array copy is counted; a raw
-            // string/object word is not retained there, so releasing it would double-free.
-            if (($this->sigs->returnsByRef[$fname] ?? false) && $s->type->kind !== Type::KIND_ARRAY) { return ''; }
         } elseif ($k === Node::KIND_NEW_OBJ) {
             // `new C();` in statement position: nobody binds the +1, php destroys it here.
         } elseif ($k !== Node::KIND_METHOD_CALL && $k !== Node::KIND_STATIC_CALL && $k !== Node::KIND_INVOKE) {
@@ -7006,7 +7179,10 @@ trait EmitLlvmCalls
                 $this->lastValueType = 'double';
             }
             $wb .= $this->boxToCell($pt);
-            $wb .= '  call void ' . $this->cellPropertyWriteHelper($a->property, '', true)
+            // The temp holds its own count, so a cell slot gives its old value back (`$dropBoxed`); not for a
+            // refcounted type the seed took no count on.
+            $ownsTemp = $fl !== '' || \in_array($pt->kind, [Type::KIND_INT, Type::KIND_FLOAT, Type::KIND_BOOL], true);
+            $wb .= '  call void ' . $this->cellPropertyWriteHelper($a->property, '', true, false, false, $ownsTemp)
                  . '(ptr ' . $objp . ', i64 ' . $this->lastValue . ")\n";
             $this->lastRefSlotDrop .= $wb;
         }
@@ -7645,7 +7821,9 @@ trait EmitLlvmCalls
         $out .= $this->faPush($c->function, $c->srcArgc, $c->args, 0, $spreadPack);
         // The call's own temps are listed for an unwind, which skips the releases below.
         $tmpHeld = 0;
-        if (!($this->sigs->returnsByRef[$c->function] ?? false)) {
+        // ponytail: `$r = &f(temp)` still leaks the temp, the reference may point into it
+        $dropsTemps = !($this->sigs->returnsByRef[$c->function] ?? false) || !$this->rawRefCall;
+        if ($dropsTemps) {
             foreach ($rcArgRegs as $ti => $rg) {
                 $hold = $this->ehTmpPush($rg, $rcArgFlavs[$ti]);
                 if ($hold !== '') { $out .= $hold; $tmpHeld = $tmpHeld + 1; }
@@ -7677,9 +7855,16 @@ trait EmitLlvmCalls
             $out .= $this->emitByRefCellWriteBack($ctmp, $cellBoxSlots[$ci], $cellBoxTypes[$ci]);
             $ci = $ci + 1;
         }
+        // By-ref-returning callee yields an address. In value context
+        // (everything but a `$r = &fn()` bind) deref it to the value, which takes
+        // its own count here: the address may point into an argument freed below.
+        if (($this->sigs->returnsByRef[$c->function] ?? false) && !$this->rawRefCall) {
+            $out .= $this->byRefReturnReadIr($reg, $this->sigs->returnType[$c->function] ?? $n->type);
+            $reg = $this->lastValue;
+        }
         // Free fresh string-temp args now the callee has read (and retained
-        // if kept) them. Skipped when the call returns one of them by ref.
-        if (!($this->sigs->returnsByRef[$c->function] ?? false)) {
+        // if kept) them. Skipped when the caller binds the returned address.
+        if ($dropsTemps) {
             $out .= $this->freeStrArgTemps($argTemps);
             foreach ($cellBoxDrops as $cbd) {
                 $out .= $this->cellBoxTempDrop($cbd[0]->type, $cbd[1], $cbd[0]);
@@ -7693,18 +7878,6 @@ trait EmitLlvmCalls
         }
         $this->lastValue = $reg;
         $this->lastValueType = 'i64';
-        // By-ref-returning callee yields an address. In value context
-        // (everything but a `$r = &fn()` bind) deref it to the value.
-        if (($this->sigs->returnsByRef[$c->function] ?? false) && !$this->rawRefCall) {
-            $p = $this->ssa->allocReg();
-            $out .= '  ' . $p . ' = inttoptr i64 ' . $reg . " to ptr\n";
-            $dv = $this->ssa->allocReg();
-            $out .= '  ' . $dv . ' = load i64, ptr ' . $p . "\n";
-            // Value context takes a COPY ({@see byRefValueCopyRetainIr}).
-            $out .= $this->byRefValueCopyRetainIr($dv);
-            $this->lastValue = $dv;
-            $reg = $dv;
-        }
         // If the inferred return type is float, bitcast the i64
         // back to a usable double for the caller side.
         if ($n->type->kind === Type::KIND_FLOAT) {

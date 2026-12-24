@@ -1,0 +1,21 @@
+[]NULL
+[5]5
+NULL
+NULL
+NULL
+bool(true)
+NULL
+NULL
+NULL
+string(1) "x"
+array(1) {
+  [0]=>
+  int(1)
+}
+object(C)#1 (0) {
+}
+bool(false)
+float(1.5)
+bool(true)
+string(5) "unset"
+3

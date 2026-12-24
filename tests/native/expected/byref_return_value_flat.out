@@ -1,0 +1,12 @@
+function discard 20200 flat
+method discard 20200 flat
+function argument 181820200 flat
+method argument 242400000 flat
+function concat 181800000 flat
+method concat 242400000 flat
+function assign 303020200 flat
+method assign 242420200 flat
+conditional 121200000 flat
+return, element 303000000 flat
+echo 242400000 flat
+3000 q 3000

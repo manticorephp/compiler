@@ -135,6 +135,7 @@ trait LowerExceptions
         $this->padTails = [];
         // a refusal thrown out of a pad (NBE_REFUSE_ALL) leaves this set: the next function would merge into its vreg
         $this->mergeX = -1;
+        $this->refGiven = 0;
         $this->padX = -1;
         $this->siteIds = [];
         $this->outIds = [];
@@ -189,7 +190,7 @@ trait LowerExceptions
                 unset($drops[$name]);
             }
         }
-        $key = '';
+        $key = (string)$this->refGiven . '|';
         foreach ($drops as $name => $op) {
             $key .= $name . '#' . (string)\spl_object_id($op) . ',';
         }
@@ -261,6 +262,21 @@ trait LowerExceptions
     {
         $this->tmpV = \array_slice($this->tmpV, 0, $mark);
         $this->tmpK = \array_slice($this->tmpK, 0, $mark);
+    }
+
+    /** Stop holding `$v` alone: it is being released. */
+    private function unholdTmp(int $v): void
+    {
+        $vs = [];
+        $ks = [];
+        foreach ($this->tmpV as $i => $held) {
+            if ($held !== $v) {
+                $vs[] = $held;
+                $ks[] = $this->tmpK[$i];
+            }
+        }
+        $this->tmpV = $vs;
+        $this->tmpK = $ks;
     }
 
     /** Hold `$v` while later operands run when it is a fresh temp of `$n` (string, array, object). */
@@ -399,7 +415,7 @@ trait LowerExceptions
     {
         $nh = \count($this->hLanding);
         $toLoop = $nh > 0 ? $this->hLoops[$nh - 1] : 0;
-        $key = ($nh > 0 ? 'h' . (string)$this->hLanding[$nh - 1] : 'r') . '|';
+        $key = ($nh > 0 ? 'h' . (string)$this->hLanding[$nh - 1] : 'r' . (string)$this->refGiven) . '|';
         foreach ($this->tmpV as $i => $v) {
             $key .= $this->tmpK[$i] . (string)$v . ',';
         }
@@ -471,7 +487,8 @@ trait LowerExceptions
      */
     private function holdFrameArgs(int $x): void
     {
-        if ($this->fd->isPrelude || $this->fd->isGenerator || StdlibSource::owns($this->fn) || isset(self::$dynHelpers[$this->fn]) || isset(self::$cellHelpers[$this->fn])
+        // (a thunk is no php frame: its `__env` is the callee, maybe dropped by the body it called)
+        if ($this->fd->isPrelude || $this->fd->isGenerator || isset(self::$thunks[$this->fd->name]) || StdlibSource::owns($this->fn) || isset(self::$dynHelpers[$this->fn]) || isset(self::$cellHelpers[$this->fn])
             || !$this->ct->has('Exception') || !$this->ct->has('Error')) {
             return;
         }
@@ -481,7 +498,12 @@ trait LowerExceptions
         }
         /** @var array<int, array{0: int, 1: string}> $args */
         $args = [];
-        foreach ($this->fd->params as $p) {
+        $caps = \count(self::closureCaps($this->fd) ?? []);
+        foreach ($this->fd->params as $pi => $p) {
+            if ($pi < $caps) {
+                // a capture is no argument: the env alone holds it
+                continue;
+            }
             $k = $this->localKind[$p->name] ?? '';
             if ($p->name !== 'this' && !$p->byRef && !$this->isRef($p->name) && isset($this->locals[$p->name]) && ($k === 'o' || $k === 'a' || $k === 'c')) {
                 $args[] = [$this->locals[$p->name], $k];

@@ -1,0 +1,14 @@
+<?php
+// An object whose property holds a closure capturing that object by reference is never collected on the LLVM backend.
+// issue: #1032
+class O { public ?Closure $cb = null; public array $pad; public function __construct() { $this->pad = range(1, 50); } }
+function once(): void
+{
+    $o = new O;
+    $o->cb = function () use (&$o) { return $o; };
+}
+function spin(int $n): void { for ($i = 0; $i < $n; $i++) { once(); if ($i % 1000 === 0) { gc_collect_cycles(); } } }
+spin(2000);
+$m = memory_get_peak_usage();
+spin(40000);
+echo memory_get_peak_usage() - $m < 8000000 ? "flat" : "leak", "\n";

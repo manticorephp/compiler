@@ -280,16 +280,59 @@ final class LocalSlots
         }
     }
 
+    /** The `$v = &$xs[$k]` heading a by-ref foreach bound per element, else null. */
+    private static function boundForeachRef(Node $n): ?RefAddr_
+    {
+        if (!$n instanceof Foreach_ || !$n->bindRef || !$n->body instanceof Block) {
+            return null;
+        }
+        $first = $n->body->stmts[0] ?? null;
+        return $first instanceof RefAddr_ ? $first : null;
+    }
+
+    /**
+     * Each local under `$n` that a reference binding rebinds on some paths only (a closure's body is its own
+     * frame): a by-ref foreach bound per element, or a `=&` that is not a direct statement of the body. The
+     * emitter's ref-local model is textual, so such a name must be a reference on every path.
+     *
+     * @param array<string, Type> $out
+     */
+    public static function boundRefTypes(Node $n, array &$out, bool $direct = true): void
+    {
+        $bound = self::boundForeachRef($n);
+        if ($bound !== null) {
+            $out[$bound->target] = $bound->lvalue->type;
+        } elseif (!$direct && $n instanceof RefAddr_) {
+            $out[$n->target] = $n->erased ? Type::unknown() : $n->lvalue->type;
+        } elseif (!$direct && $n instanceof RefBind_) {
+            $out[$n->target] = $n->call->type;
+        }
+        $direct = $direct && $n instanceof Block;
+        foreach (Walk::children($n) as $c) {
+            self::boundRefTypes($c, $out, $direct);
+        }
+    }
+
+    public function noteByRefCaptured(string $name, Type $type): void
+    {
+        $prev = $this->byRefCaptured[$name] ?? null;
+        $this->byRefCaptured[$name] = ($prev === null || $prev->kind === $type->kind) ? $type : Type::cell();
+    }
+
     public function collectByRefCaptured(Node $n): void
     {
+        // A by-ref foreach bound per element makes `$v` a reference on whichever path reaches it, or on none
+        // (an empty array, a branch not taken): `$v` lives in a box from entry, as a by-ref captured local does.
+        $bound = self::boundForeachRef($n);
+        if ($bound !== null) {
+            $this->noteByRefCaptured($bound->target, $bound->lvalue->type);
+        }
         if ($n->kind === Node::KIND_CLOSURE) {
             $cl = $n;
             $i = 0;
             foreach ($cl->captures as $c) {
                 if (($cl->captureByRef[$i] ?? false) && $c->kind === Node::KIND_LOAD_LOCAL) {
-                    $prev = $this->byRefCaptured[$c->name] ?? null;
-                    $this->byRefCaptured[$c->name] = ($prev === null || $prev->kind === $c->type->kind)
-                        ? $c->type : Type::cell();
+                    $this->noteByRefCaptured($c->name, $c->type);
                 }
                 $i = $i + 1;
             }

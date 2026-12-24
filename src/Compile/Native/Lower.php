@@ -1234,6 +1234,8 @@ final class Lower
         $this->cloEnv = -1;
         $caps = self::closureCaps($fd);
         $first = $this->genPhase === 1 ? $this->genParams($fd, $caps) : ($caps === null ? 0 : $this->closureEntry($fd, $caps, $ng));
+        // the body keeps its env for the call ({@see refExit}); a generator's creator counts each capture into its frame
+        $this->envHeld = $this->genPhase === 0 && $caps !== null && $caps !== [] && \Compile\Mir\ClosureEnvHold::needed($fd);
         foreach ($fd->params as $pi => $p) {
             if ($pi < $first) {
                 continue;
@@ -1270,6 +1272,10 @@ final class Lower
                 continue;
             }
             $this->emit(new LirOp('param', $this->local($p->name), [], $k === 'f' ? $nf++ : $ng++));
+        }
+        // (after every `param`: the call clobbers the argument registers)
+        if ($this->envHeld) {
+            $this->call(ObjectRuntime::RETAIN, [$this->cloEnv], '');
         }
         if ($this->genPhase === 2) {
             $this->genCreate($fd);

@@ -156,6 +156,9 @@ final class LoadLocal extends Node
      *  `own_share` +1 is taken right here, on the word just read. Not a child. */
     public ?MemoryOp_ $ownShare = null;
 
+    /** The read in a param's planted entry store: the word as it arrived, in the param's type. */
+    public bool $arriving = false;
+
     public function accept(EmitVisitor $v): string
     {
         return $v->visitLoadLocal($this);
@@ -1244,6 +1247,10 @@ final class Invoke_ extends Node
     /** See {@see Call::$srcArgc}; -2: a known closure (EmitLlvm skips the erased-callee object arm). Declared LAST. */
     public int $srcArgc = -1;
 
+    /** Spelled `call_user_func($f, …)`: php passes its arguments by value, so none is a `ZEND_SEND_VAL` refusal.
+     *  Declared LAST. */
+    public bool $byValue = false;
+
     public function accept(EmitVisitor $v): string
     {
         return $v->visitInvoke($this);
@@ -1343,6 +1350,10 @@ final class Ternary extends Node
     ) {
         parent::__construct(Node::KIND_TERNARY, $type);
     }
+
+    /** Spelled so in the source (`?:`, `&&`, `||`, `??`), not a desugaring's own branch: php sends its result by
+     *  value. Declared LAST. */
+    public bool $source = false;
 
     public function accept(EmitVisitor $v): string
     {

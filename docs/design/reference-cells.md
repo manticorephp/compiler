@@ -4,7 +4,8 @@ Status: **implemented (as of 2026-09-14).** `[&$a]`, `[&$this->p]`,
 `[&$a[$k]]`, `[$v, &$v]`, `$a[$k] = &$v`, cell-alias ownership, `unset` breaking the
 binding and a mutated `mixed` by-ref param all match php; the deepclone witness is
 byte-identical. Still open: the
-static-property source, `R:` in `serialize` and the var_dump `&` marker. `$a = &$b` on two locals
+static-property source, `R:` in `serialize`, the var_dump `&` marker, and the list in
+["Still open"](#still-open-2026-12). `$a = &$b` on two locals
 binds through a shared box (`LocalSlots::aliasBoxNames`), and `...$xs` into a by-ref
 parameter passes references (`LowerFns::lowerRefSpread`) since 2026-10-25.
 The box is counted and a property is promoted in place since 2026-09-23,
@@ -286,11 +287,30 @@ they split into four causes, not one:
 | **C. an rc-1 REF element is shared on array copy.** php's `zend_array_dup` unwraps a reference only one slot holds; Manticore's copies retained the box, so `$r = [&$a[0]]; unset($r); $b = $a; $b[0] = 9;` wrote `$a[0]`. | #548, #511 (dynamic) | Done, no ABI change. Every walk that fills a FRESH copy — the COW clone (`emitCowVariant`) and the adopt of `copy_bare` / a built list (`emitRetainVariant` without the rc bump) — loads each element through `loadElemForCopy`: a REF word whose box `__mir_ref_shared` says only the source holds is replaced in the copy by the box's value, and the copy co-owns the value. The gate is the CELL element hint the walk already reads (`ref_box*` cellifies before promoting), plus one compare of the word's top 16 bits; no header bit was needed. A retain (shared buffer) never unwraps. Two holders that outlived the reference were fixed with it: `unset($v)` of a name bound by `$v = &$a[$k]` now gives back the frame's count on the element box at once (it waited for the frame exit), and the by-ref spread (`lowerRefSpread`) promotes `$xs`'s elements in place, drops its temp and loop name before the call and spreads `$xs` itself, so after the call the boxes are `$xs`'s alone — except into a by-ref VARIADIC pack (`put(&...$x)` fed `...$xs`), whose literal keeps a REF only while another binding names it, so there the temp stays (the alias it leaves is still open). Open as well: #551, `unset($r)` of a name later rebound by `=&` does not drop the value it held. With that, `$o->$m(...$xs)` always takes the by-ref spread (`lowerInvoke`): harmless for a by-value callee. Also: a spread argument no longer types the by-ref params it covers by the pack's array type (`collectRefArgTypes`), which had made `$x++` write nothing. |
 | **D. a by-ref foreach follows the KEY, php follows the ELEMENT.** The live loop writes `$v` back by key and re-finds its position by key; `array_shift` renumbers keys, so the step writes the old value into the element that slid into the key. | #41 | Not done — no contained fix. php's iterator tracks the NEXT bucket and `array_shift` moves it with the data. The v22 head gap almost gives that for free: a shift moves the header +8 and grows the gap, so the slot `key + gap` (relative to the block start `ptr - 8 - gap*8`) is invariant and `pos = key - (gapNow - gapAtFetch)` recovers the element, `< 0` meaning it was shifted out (visit position 0 next, no write-back). What breaks it is `__mir_realloc_tagged`: a grow compacts a gapped header back to the block start in the SAME block, moving the data, and from (ptr, gap, cap) alone that is indistinguishable from `gapAtFetch` unshifts — `array_shift($a); foreach ($a as &$v) { $a[] = 1; }` would write back one slot off, a regression over today. The fix therefore needs an identity the loop can verify: either a per-buffer MOVE EPOCH that realloc / promote bump (a `MemoryAbi` header word: then `pos = key - Δgap` is trusted only while the epoch is unchanged, the key lookup otherwise), or the bindRef shape (the loop holds the current element's BOX and checks the slot at `key - Δgap` still holds that REF before trusting it, scanning otherwise). The epoch is O(1) and covers the non-bindRef live loop too; both step paths (`EmitLlvmControl` step and `liveByRefWriteBackIr`) need it. `array_unshift` has the mirror bug (php's iterator stays on the element; ours on the key). |
 
-Still open as well: #353's dynamic property name through a first-class
-callable (`$f($o->$n)`) — no static name to promote; it needs a name-dispatched
-`byRefAddrOf` for `DynProp_` plus promoting every declared property of the
-receiver class, a cost to measure before paying it.
+`f($o->$n)` by reference (#353): a writable cell property (and a bag name) is bound as `$o->p` is (`byRefDynProp`
+promotes the class's cell properties); readonly and hooked names raise php's Error. A typed, undeclared or
+erased-receiver name is copied into a scratch and stored back after the call, so a reference the callee keeps does
+not stay bound to it. Receiver and name are evaluated once, any receiver; the copy is stored back on the throw edge
+too. Only a call argument does this: `=&`, `[&…]` and a by-reference return keep their by-value handling.
 
 ## `$o->p = &$v` on a typed property
 
 A slot bound by `=&` is a cell whatever its declared type (`InferScans::findRefBoundProps` → `scanRefCellProps`), so an `array` or `?int` property holds `cell(REF, box)` like an untyped one. A by-ref array param the body keeps a reference to rides a cell too, and so does an array property handed to one; a capture does not, it binds an address already. A buffer an element write reallocates goes back through the box (`vecWriteBack`): the binding stays, and the count moved with the buffer, so nothing is dropped. An element argument marked `ArrayAccess_::$refStored` makes its base a cell channel, the same promotion `[&$a[$k]]` makes.
+
+## Still open (2026-12)
+
+A local rebound by `=&` or a by-ref `foreach` on some paths only is boxed from entry; a by-reference scratch copy
+is converted back on the throw edge too. What remains, each with a repro under `tests/aot/repro/`:
+
+| area | issues |
+|---|---|
+| by-ref `foreach`: `array_shift` in the body, old element object never released, `mixed` holding an object | #41, #549, #838 |
+| `unset` of a name later rebound by `=&`; `&$this->data[...][]` appended into another property | #551, #613 |
+| `$r = &f()` compound assign; omitted `= null` by-ref param; `int &$p = null` given a null element | #746, #749, #989 |
+| dynamic / erased calls: `$this` written by ref, int into `array &`, literal to by-ref, returning-call result | #850, #858, #985, #990 |
+| missing `TypeError` for an undefined variable into `string &` / `float &` / `array &` | #988 |
+| typed property: dynamic-name `=&`, erased-receiver write-back leaks and coercion | #975, #976, #977, #979 |
+| direct reference into a null / undefined / false local's element (LLVM) | #999 |
+| `use (&$x)` / `[&$x]` leaks, and the generator string case | #1003, #1006, #1007, #1010 |
+| native: static-property by ref, erased dispatch temporary, `[&$a]` refusals | #994, #1004, #1008, #1009 |
+| `array_merge` argument literal leak; bare `array` static retyped by a whole store | #813, #996 |

@@ -734,9 +734,6 @@ final class MirFixups
             || $k === Type::KIND_STRING || $k === Type::KIND_INT || $k === Type::KIND_FLOAT || $k === Type::KIND_BOOL)) {
             return false;
         }
-        if ($c->function === 'is_string' && $k === Type::KIND_STRING) {
-            return true;
-        }
         return null;
     }
 

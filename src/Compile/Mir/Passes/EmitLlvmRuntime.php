@@ -1653,6 +1653,7 @@ trait EmitLlvmRuntime
         $out .= "  call void %df(ptr %p, i64 4)\n";
         $out .= "  br label %dofree\n";
         $out .= "dofree:\n";
+        $out .= $this->closureUnrootIr('%m', '%p', 'u');
         // Clear the magic first: a stale pointer released twice then bails at
         // the guard instead of pushing a freed block onto a free list.
         $out .= "  store i64 0, ptr %mp\n";
@@ -1662,7 +1663,44 @@ trait EmitLlvmRuntime
         $out .= "done:\n";
         $out .= "  ret void\n";
         $out .= "}\n";
+        // A new env that captures a followable reference box joins the
+        // collector's closure root buffer ({@see ccClosureCycleIr}); a program
+        // without the collector resolves the hook to null.
+        $out .= $this->ccWeakHooks();
+        $out .= "define void @__mir_closure_birth(ptr %p) {\n";
+        $out .= "entry:\n";
+        $out .= "  %mp = getelementptr inbounds i8, ptr %p, i64 " . $mOff . "\n";
+        $out .= "  %m = load i64, ptr %mp\n";
+        $out .= "  %rb = and i64 %m, " . (string)\Compile\MemoryAbi::CLOSURE_REFCAP_BIT . "\n";
+        $out .= "  %isr = icmp ne i64 %rb, 0\n";
+        $out .= "  %has = icmp ne ptr @__manticore_cc_closure_root, null\n";
+        $out .= "  %go = and i1 %isr, %has\n";
+        $out .= "  br i1 %go, label %push, label %done\n";
+        $out .= "push:\n";
+        $out .= "  call void @__manticore_cc_closure_root(ptr %p)\n";
+        $out .= "  br label %done\n";
+        $out .= "done:\n  ret void\n}\n";
         return $out;
+    }
+
+    /**
+     * A buffered env (`$m` = its magic word, `$p` = the env) leaves the closure
+     * root buffer before it is freed. One test of the slot bits on the
+     * already-loaded magic: an env that never captured a reference box pays
+     * nothing more. `$tag` keeps the labels apart within one function.
+     */
+    private function closureUnrootIr(string $m, string $p, string $tag): string
+    {
+        $o  = '  %' . $tag . 'sl = and i64 ' . $m . ', ' . (string)\Compile\MemoryAbi::CLOSURE_SLOT_MASK . "\n";
+        $o .= '  %' . $tag . 'bf = icmp ne i64 %' . $tag . "sl, 0\n";
+        $o .= '  %' . $tag . 'hk = icmp ne ptr @__manticore_cc_closure_unroot, null' . "\n";
+        $o .= '  %' . $tag . 'go = and i1 %' . $tag . 'bf, %' . $tag . "hk\n";
+        $o .= '  br i1 %' . $tag . 'go, label %' . $tag . 'unroot, label %' . $tag . "kept\n";
+        $o .= $tag . "unroot:\n";
+        $o .= '  call void @__manticore_cc_closure_unroot(ptr ' . $p . ")\n";
+        $o .= '  br label %' . $tag . "kept\n";
+        $o .= $tag . "kept:\n";
+        return $o;
     }
 
     /**
@@ -3177,12 +3215,16 @@ trait EmitLlvmRuntime
         $this->weakSyms['__manticore_cc_unroot'] = true;
         $this->weakSyms['__manticore_cc_autogc'] = true;
         $this->weakSyms['__manticore_cc_collect_cycles'] = true;
+        $this->weakSyms['__manticore_cc_closure_root'] = true;
+        $this->weakSyms['__manticore_cc_closure_unroot'] = true;
         // `gc_collect_cycles()` in a LIBRARY ({@see EmitLlvmBuiltins::biGcCollect})
         // runs the program's collector, or frees nothing when it has none.
         return "declare extern_weak void @__manticore_cc_add_root(ptr)\n"
             . "declare extern_weak i1 @__manticore_cc_unroot(ptr)\n"
             . "declare extern_weak void @__manticore_cc_autogc()\n"
             . "declare extern_weak i64 @__manticore_cc_collect_cycles()\n"
+            . "declare extern_weak void @__manticore_cc_closure_root(ptr)\n"
+            . "declare extern_weak void @__manticore_cc_closure_unroot(ptr)\n"
             . "define i64 @__mc_gc_collect_weak() {\nentry:\n"
             . "  %has = icmp ne ptr @__manticore_cc_collect_cycles, null\n"
             . "  br i1 %has, label %run, label %none\n"
@@ -3253,7 +3295,16 @@ trait EmitLlvmRuntime
         $out .= "  %gcact2 = or i64 %gcact, %gcoff\n";
         $out .= "  %gcbusy = icmp ne i64 %gcact2, 0\n";
         $out .= "  br i1 %gcbusy, label %gcskip, label %gccheck\n";
+        // The closure root buffer has its own trigger ({@see ccClosureCycleIr}).
         $out .= "gccheck:\n";
+        $out .= "  %cgcnt = load i64, ptr @__manticore_cc_ccount\n";
+        $out .= "  %cgthr = load i64, ptr @__cc_cg_thr\n";
+        $out .= "  %cghit = icmp sge i64 %cgcnt, %cgthr\n";
+        $out .= "  br i1 %cghit, label %cgrun, label %gcobj\n";
+        $out .= "cgrun:\n";
+        $out .= "  %cgfreed = call i64 @__cc_cg_collect()\n";
+        $out .= "  br label %gcobj\n";
+        $out .= "gcobj:\n";
         $out .= "  %gccnt = load i64, ptr @__manticore_cc_count\n";
         $out .= "  %gcthr = load i64, ptr @__manticore_cc_threshold\n";
         // FULL when the old generation has grown by 1/RATIO since the last full
@@ -3962,6 +4013,7 @@ end:
             . "  call void %df(ptr %p, i64 -1)\n"
             . "  br label %dofree\n"
             . "dofree:\n"
+            . $this->closureUnrootIr('%m', '%p', 'u')
             . "  store i64 0, ptr %mp\n"
             . '  %base = getelementptr inbounds i8, ptr %p, i64 -' . $hdr . "\n"
             . "  call void @free(ptr %base)\n"
@@ -4023,6 +4075,772 @@ end:
         return $out;
     }
 
+    /**
+     * Cycles through REFERENCES: `$f = function () use (&$f) {}` is
+     * `env -> box -> env`, and `use (&$list)` with `$list[] = $f` is
+     * `env -> box -> array -> env`. Neither holds an object, so the object
+     * collector never sees them. An env that captures a followable reference box
+     * ({@see MemoryAbi::CLOSURE_REFCAP_BIT}) joins the closure root buffer at
+     * birth and leaves it at its free; this pass runs trial deletion over the
+     * graph those roots reach.
+     *
+     * An env or a box whose count is 0 is being released right now: its captures
+     * or its value are going back and a destructor among them started this pass.
+     * It is no node and no edge leaves it; the release under way frees it.
+     *
+     * Nodes are closure envs and reference boxes. An array is a transparent edge
+     * while its count is 1 (it is part of its sole holder), exactly as an env is
+     * to the object walk; objects are left to the object collector. The trial
+     * counts live in a side table, not in the headers (an env's count is a plain
+     * word every closure helper reads): each node records the edges the walk
+     * found into it, a node whose count exceeds them has a holder outside the
+     * graph, and everything reachable from such a node is live. The rest is
+     * garbage, reclaimed CPython's way — each garbage node is held once more,
+     * every garbage box gives up its value (every such cycle runs through a box:
+     * a value capture cannot reach a closure made after it), and the extra counts
+     * are dropped, so plain reference counting frees the lot in a safe order.
+     *
+     * A live root stays buffered: it can become garbage through the box alone,
+     * without a decrement on itself. The automatic trigger re-arms at twice the
+     * survivors, so a program holding many such closures is not re-walked at
+     * every allocation.
+     */
+    private function ccClosureCycleIr(): string
+    {
+        $this->libcExtra['memset'] = 'declare ptr @memset(ptr, i32, i64)';
+        $this->libcExtra['calloc'] = 'declare ptr @calloc(i64, i64)';
+        $r = [
+            '{MOFF}' => (string)\Compile\MemoryAbi::STRING_HASH_OFFSET,
+            '{DOFF}' => (string)\Compile\MemoryAbi::CLOSURE_DROP_OFFSET,
+            '{MASK}' => (string)\Compile\MemoryAbi::CLOSURE_MAGIC_MASK,
+            '{MAGIC}' => (string)\Compile\MemoryAbi::CLOSURE_TAG_MAGIC,
+            '{SLOTM}' => (string)\Compile\MemoryAbi::CLOSURE_SLOT_MASK,
+            '{SLOTC}' => (string)~\Compile\MemoryAbi::CLOSURE_SLOT_MASK,
+            '{SHIFT}' => (string)\Compile\MemoryAbi::CLOSURE_SLOT_SHIFT,
+            '{SMAX}' => (string)\Compile\MemoryAbi::CLOSURE_SLOT_MAX,
+            '{THR}' => (string)\Compile\Debug::$autoGcThreshold,
+            '{PAY}' => (string)\Compile\MemoryAbi::CELL_PAYLOAD_MASK,
+            '{TAGMIN}' => (string)\Compile\MemoryAbi::CELL_TAGGED_MIN,
+            '{TSH}' => (string)\Compile\MemoryAbi::CELL_TAG_SHIFT,
+            '{TMASK}' => (string)\Compile\MemoryAbi::CELL_TAG_MASK,
+            '{TREF}' => (string)\Compile\MemoryAbi::CELL_TAG_REF,
+            '{TOBJ}' => (string)\Compile\MemoryAbi::CELL_TAG_OBJ,
+            '{TARR}' => (string)\Compile\MemoryAbi::CELL_TAG_ARRAY,
+            '{CNULL}' => (string)\Compile\MemoryAbi::CELL_NULL,
+            '{RMAGIC}' => (string)\Compile\MemoryAbi::REF_TAG_MAGIC,
+            '{RMOFF}' => (string)\Compile\MemoryAbi::REF_MAGIC_OFFSET,
+            '{RRC}' => (string)\Compile\MemoryAbi::REF_RC_OFFSET,
+            '{AMAGIC}' => (string)\Compile\MemoryAbi::ARRAY_TAG_MAGIC,
+            '{HI16}' => (string)(\Compile\MemoryAbi::CLOSURE_TAG_MAGIC >> 48),
+            '{ARC}' => (string)\Compile\MemoryAbi::ARRAY_RC_OFFSET,
+            '{AFL}' => (string)\Compile\MemoryAbi::ARRAY_FLAGS_OFFSET,
+            '{AHDR}' => (string)\Compile\MemoryAbi::ARRAY_HEADER_SIZE,
+            '{AES}' => (string)\Compile\MemoryAbi::ARRAY_ENTRY_SIZE,
+            '{AEK}' => (string)\Compile\MemoryAbi::ARRAY_ENTRY_KIND_OFFSET,
+            '{AEV}' => (string)\Compile\MemoryAbi::ARRAY_ENTRY_VALUE_OFFSET,
+            '{ADEL}' => (string)\Compile\MemoryAbi::ARRAY_KIND_DELETED,
+            '{AHASH}' => (string)\Compile\MemoryAbi::ARRAY_FLAG_HASHED,
+            '{HMASK}' => (string)\Compile\MemoryAbi::ARRAY_ELEM_HINT_MASK,
+            '{HCELL}' => (string)\Compile\MemoryAbi::ARRAY_ELEM_HINT_CELL,
+            '{HOBJ}' => (string)\Compile\MemoryAbi::ARRAY_ELEM_HINT_OBJ,
+            '{HARR}' => (string)\Compile\MemoryAbi::ARRAY_ELEM_HINT_ARR,
+            '{RMASK}' => (string)\Compile\MemoryAbi::ARRAY_REPR_MASK,
+            '{RCELL}' => (string)\Compile\MemoryAbi::ARRAY_REPR_CELL,
+            '{ROBJ}' => (string)\Compile\MemoryAbi::ARRAY_REPR_OBJ,
+            '{RARR}' => (string)\Compile\MemoryAbi::ARRAY_REPR_ARR,
+            '{RCLO}' => (string)\Compile\MemoryAbi::ARRAY_REPR_CLO,
+        ];
+        $ir = '
+@__manticore_cc_croots = linkonce_odr global ptr null
+@__manticore_cc_ccount = linkonce_odr global i64 0
+@__manticore_cc_ccap = linkonce_odr global i64 0
+@__cc_cg_busy = linkonce_odr global i64 0
+@__cc_cg_thr = linkonce_odr global i64 {THR}
+@__cc_cg_nodes = linkonce_odr global ptr null
+@__cc_cg_n = linkonce_odr global i64 0
+@__cc_cg_ncap = linkonce_odr global i64 0
+@__cc_cg_hash = linkonce_odr global ptr null
+@__cc_cg_hcap = linkonce_odr global i64 0
+
+define void @__manticore_cc_closure_root(ptr %p) {
+entry:
+  %mp = getelementptr inbounds i8, ptr %p, i64 {MOFF}
+  %m = load i64, ptr %mp
+  %sl = and i64 %m, {SLOTM}
+  %has = icmp ne i64 %sl, 0
+  br i1 %has, label %done, label %chk
+chk:
+  %cnt = load i64, ptr @__manticore_cc_ccount
+  %full = icmp sge i64 %cnt, {SMAX}
+  br i1 %full, label %done, label %capchk
+capchk:
+  %cap = load i64, ptr @__manticore_cc_ccap
+  %need = icmp sge i64 %cnt, %cap
+  br i1 %need, label %grow, label %store
+grow:
+  %dbl = mul i64 %cap, 2
+  %small = icmp slt i64 %dbl, 16
+  %ncap = select i1 %small, i64 16, i64 %dbl
+  %bytes = mul i64 %ncap, 8
+  %old = load ptr, ptr @__manticore_cc_croots
+  %nb = call ptr @realloc(ptr %old, i64 %bytes)
+  store ptr %nb, ptr @__manticore_cc_croots
+  store i64 %ncap, ptr @__manticore_cc_ccap
+  br label %store
+store:
+  %buf = load ptr, ptr @__manticore_cc_croots
+  %sp = getelementptr ptr, ptr %buf, i64 %cnt
+  store ptr %p, ptr %sp
+  %s1 = add i64 %cnt, 1
+  %ss = shl i64 %s1, {SHIFT}
+  %nm = or i64 %m, %ss
+  store i64 %nm, ptr %mp
+  store i64 %s1, ptr @__manticore_cc_ccount
+  br label %done
+done:
+  ret void
+}
+
+define void @__manticore_cc_closure_unroot(ptr %p) {
+entry:
+  %mp = getelementptr inbounds i8, ptr %p, i64 {MOFF}
+  %m = load i64, ptr %mp
+  %sl = and i64 %m, {SLOTM}
+  %s = lshr i64 %sl, {SHIFT}
+  %clr = and i64 %m, {SLOTC}
+  %z = icmp eq i64 %s, 0
+  br i1 %z, label %fin, label %rng
+rng:
+  %i = sub i64 %s, 1
+  %cnt = load i64, ptr @__manticore_cc_ccount
+  %inr = icmp ult i64 %i, %cnt
+  br i1 %inr, label %chk, label %fin
+chk:
+  %buf = load ptr, ptr @__manticore_cc_croots
+  %sp = getelementptr ptr, ptr %buf, i64 %i
+  %sv = load ptr, ptr %sp
+  %mine = icmp eq ptr %sv, %p
+  br i1 %mine, label %swap, label %fin
+swap:
+  %last = sub i64 %cnt, 1
+  %lp = getelementptr ptr, ptr %buf, i64 %last
+  %lv = load ptr, ptr %lp
+  store ptr %lv, ptr %sp
+  %lmp = getelementptr inbounds i8, ptr %lv, i64 {MOFF}
+  %lm = load i64, ptr %lmp
+  %lc = and i64 %lm, {SLOTC}
+  %lss = shl i64 %s, {SHIFT}
+  %ln = or i64 %lc, %lss
+  store i64 %ln, ptr %lmp
+  store i64 %last, ptr @__manticore_cc_ccount
+  br label %fin
+fin:
+  store i64 %clr, ptr %mp
+  ret void
+}
+';
+        $ir .= '
+define i64 @__cc_cg_hashw(i64 %a) {
+entry:
+  %x = lshr i64 %a, 4
+  %y = mul i64 %x, -7046029254386353131
+  %s = lshr i64 %y, 29
+  %h = xor i64 %y, %s
+  ret i64 %h
+}
+
+define void @__cc_cg_hput(i64 %a, i64 %e) {
+entry:
+  %hc = load i64, ptr @__cc_cg_hcap
+  %mask = sub i64 %hc, 1
+  %hw = call i64 @__cc_cg_hashw(i64 %a)
+  %h0 = and i64 %hw, %mask
+  %hb = load ptr, ptr @__cc_cg_hash
+  br label %loop
+loop:
+  %h = phi i64 [ %h0, %entry ], [ %h2, %next ]
+  %sp = getelementptr i64, ptr %hb, i64 %h
+  %v = load i64, ptr %sp
+  %emp = icmp eq i64 %v, 0
+  br i1 %emp, label %put, label %next
+next:
+  %h1 = add i64 %h, 1
+  %h2 = and i64 %h1, %mask
+  br label %loop
+put:
+  store i64 %e, ptr %sp
+  ret void
+}
+
+define void @__cc_cg_rehash() {
+entry:
+  %hc = load i64, ptr @__cc_cg_hcap
+  %dbl = mul i64 %hc, 2
+  %small = icmp slt i64 %dbl, 128
+  %nh = select i1 %small, i64 128, i64 %dbl
+  %old = load ptr, ptr @__cc_cg_hash
+  call void @free(ptr %old)
+  %nb = call ptr @calloc(i64 %nh, i64 8)
+  store ptr %nb, ptr @__cc_cg_hash
+  store i64 %nh, ptr @__cc_cg_hcap
+  %n = load i64, ptr @__cc_cg_n
+  %nodes = load ptr, ptr @__cc_cg_nodes
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %i1, %body ]
+  %go = icmp slt i64 %i, %n
+  br i1 %go, label %body, label %done
+body:
+  %off = mul i64 %i, 32
+  %rp = getelementptr i8, ptr %nodes, i64 %off
+  %a = load i64, ptr %rp
+  %i1 = add i64 %i, 1
+  call void @__cc_cg_hput(i64 %a, i64 %i1)
+  br label %loop
+done:
+  ret void
+}
+
+define i64 @__cc_cg_find(i64 %a) {
+entry:
+  %hc = load i64, ptr @__cc_cg_hcap
+  %none0 = icmp eq i64 %hc, 0
+  br i1 %none0, label %none, label %go
+go:
+  %mask = sub i64 %hc, 1
+  %hw = call i64 @__cc_cg_hashw(i64 %a)
+  %h0 = and i64 %hw, %mask
+  %hb = load ptr, ptr @__cc_cg_hash
+  %nodes = load ptr, ptr @__cc_cg_nodes
+  br label %loop
+loop:
+  %h = phi i64 [ %h0, %go ], [ %h2, %next ]
+  %sp = getelementptr i64, ptr %hb, i64 %h
+  %e = load i64, ptr %sp
+  %emp = icmp eq i64 %e, 0
+  br i1 %emp, label %none, label %cmp
+cmp:
+  %ri = sub i64 %e, 1
+  %off = mul i64 %ri, 32
+  %rp = getelementptr i8, ptr %nodes, i64 %off
+  %ra = load i64, ptr %rp
+  %eq = icmp eq i64 %ra, %a
+  br i1 %eq, label %found, label %next
+found:
+  ret i64 %e
+next:
+  %h1 = add i64 %h, 1
+  %h2 = and i64 %h1, %mask
+  br label %loop
+none:
+  ret i64 0
+}
+
+; a new node record [addr, kind, in, live]; answers its index
+define i64 @__cc_cg_add(i64 %a, i64 %k) {
+entry:
+  %n = load i64, ptr @__cc_cg_n
+  %nc = load i64, ptr @__cc_cg_ncap
+  %full = icmp sge i64 %n, %nc
+  br i1 %full, label %grow, label %put
+grow:
+  %dbl = mul i64 %nc, 2
+  %small = icmp slt i64 %dbl, 64
+  %ncap = select i1 %small, i64 64, i64 %dbl
+  %bytes = mul i64 %ncap, 32
+  %old = load ptr, ptr @__cc_cg_nodes
+  %nb = call ptr @realloc(ptr %old, i64 %bytes)
+  store ptr %nb, ptr @__cc_cg_nodes
+  store i64 %ncap, ptr @__cc_cg_ncap
+  br label %put
+put:
+  %nodes = load ptr, ptr @__cc_cg_nodes
+  %off = mul i64 %n, 32
+  %rp = getelementptr i8, ptr %nodes, i64 %off
+  store i64 %a, ptr %rp
+  %kp = getelementptr i8, ptr %rp, i64 8
+  store i64 %k, ptr %kp
+  %ip = getelementptr i8, ptr %rp, i64 16
+  store i64 0, ptr %ip
+  %lp = getelementptr i8, ptr %rp, i64 24
+  store i64 0, ptr %lp
+  %n1 = add i64 %n, 1
+  store i64 %n1, ptr @__cc_cg_n
+  %hc = load i64, ptr @__cc_cg_hcap
+  %n2 = mul i64 %n1, 2
+  %big = icmp sgt i64 %n2, %hc
+  br i1 %big, label %rehash, label %ins
+rehash:
+  call void @__cc_cg_rehash()
+  br label %done
+ins:
+  call void @__cc_cg_hput(i64 %a, i64 %n1)
+  br label %done
+done:
+  ret i64 %n
+}
+
+; mode 5: count an edge into node %a (kind %k: 0 env, 2/3/4 box holding a
+; closure / array / cell), walking it the first time; mode 6: mark it live.
+define void @__cc_cg_node(i64 %a, i64 %k, i64 %mode) {
+entry:
+  %e = call i64 @__cc_cg_find(i64 %a)
+  %isc = icmp eq i64 %mode, 5
+  br i1 %isc, label %count, label %live
+count:
+  %new = icmp eq i64 %e, 0
+  br i1 %new, label %add, label %inc
+inc:
+  %nodes = load ptr, ptr @__cc_cg_nodes
+  %ri = sub i64 %e, 1
+  %off = mul i64 %ri, 32
+  %o16 = add i64 %off, 16
+  %ip = getelementptr i8, ptr %nodes, i64 %o16
+  %iv = load i64, ptr %ip
+  %iv1 = add i64 %iv, 1
+  store i64 %iv1, ptr %ip
+  ret void
+add:
+  %idx = call i64 @__cc_cg_add(i64 %a, i64 %k)
+  %nodes2 = load ptr, ptr @__cc_cg_nodes
+  %aoff = mul i64 %idx, 32
+  %ao16 = add i64 %aoff, 16
+  %aip = getelementptr i8, ptr %nodes2, i64 %ao16
+  store i64 1, ptr %aip
+  call void @__cc_cg_kids(i64 %a, i64 %k, i64 5)
+  ret void
+live:
+  %miss = icmp eq i64 %e, 0
+  br i1 %miss, label %done, label %lchk
+lchk:
+  %lnodes = load ptr, ptr @__cc_cg_nodes
+  %lri = sub i64 %e, 1
+  %loff = mul i64 %lri, 32
+  %lo24 = add i64 %loff, 24
+  %lp = getelementptr i8, ptr %lnodes, i64 %lo24
+  %lv = load i64, ptr %lp
+  %seen = icmp ne i64 %lv, 0
+  br i1 %seen, label %done, label %mark
+mark:
+  store i64 1, ptr %lp
+  call void @__cc_cg_kids(i64 %a, i64 %k, i64 6)
+  br label %done
+done:
+  ret void
+}
+
+define void @__cc_cg_root(i64 %a) {
+entry:
+  %e = call i64 @__cc_cg_find(i64 %a)
+  %have = icmp ne i64 %e, 0
+  br i1 %have, label %done, label %add
+add:
+  %idx = call i64 @__cc_cg_add(i64 %a, i64 0)
+  call void @__cc_cg_kids(i64 %a, i64 0, i64 5)
+  br label %done
+done:
+  ret void
+}
+
+; the edges out of a node: an env through its drop fn, a box through its value
+define void @__cc_cg_kids(i64 %a, i64 %k, i64 %mode) {
+entry:
+  %p = inttoptr i64 %a to ptr
+  %isenv = icmp eq i64 %k, 0
+  br i1 %isenv, label %env, label %box
+env:
+  %dp = getelementptr inbounds i8, ptr %p, i64 {DOFF}
+  %dv = load i64, ptr %dp
+  %dz = icmp eq i64 %dv, 0
+  br i1 %dz, label %done, label %call
+call:
+  %df = inttoptr i64 %dv to ptr
+  call void %df(ptr %p, i64 %mode)
+  br label %done
+box:
+  %v = load i64, ptr %p
+  %iscell = icmp eq i64 %k, 4
+  br i1 %iscell, label %cell, label %ptr
+cell:
+  call void @__cc_cg_cell(i64 %v, i64 %mode)
+  br label %done
+ptr:
+  call void @__cc_cg_ptr(i64 %v, i64 %mode)
+  br label %done
+done:
+  ret void
+}
+
+; a by-ref capture: a node when the address is a box
+define void @__cc_cg_box(i64 %v, i64 %k, i64 %mode) {
+entry:
+  %lo = icmp ult i64 %v, 65536
+  br i1 %lo, label %done, label %chk
+chk:
+  %p = inttoptr i64 %v to ptr
+  %mp = getelementptr inbounds i8, ptr %p, i64 {RMOFF}
+  %m = load i64, ptr %mp
+  %okm = icmp eq i64 %m, {RMAGIC}
+  %rcp = getelementptr inbounds i8, ptr %p, i64 {RRC}
+  %rc = load i64, ptr %rcp
+  %alive = icmp sgt i64 %rc, 0
+  %ok = and i1 %okm, %alive
+  br i1 %ok, label %go, label %done
+go:
+  call void @__cc_cg_node(i64 %v, i64 %k, i64 %mode)
+  br label %done
+done:
+  ret void
+}
+
+; a raw pointer word that may be an env (a node), an array (walked while its
+; count is 1) or anything else (left alone)
+define void @__cc_cg_ptr(i64 %v, i64 %mode) {
+entry:
+  %lo = icmp ult i64 %v, 65536
+  %hi = icmp ugt i64 %v, {PAY}
+  %bad = or i1 %lo, %hi
+  br i1 %bad, label %done, label %hdr
+hdr:
+  %p = inttoptr i64 %v to ptr
+  %t8p = getelementptr inbounds i8, ptr %p, i64 -8
+  %t8 = load i64, ptr %t8p
+  %isarr = icmp eq i64 %t8, {AMAGIC}
+  br i1 %isarr, label %arr, label %other
+arr:
+  call void @__cc_cg_arr(ptr %p, i64 %mode)
+  br label %done
+other:
+  %t8h = lshr i64 %t8, 48
+  %tagged = icmp eq i64 %t8h, {HI16}
+  br i1 %tagged, label %done, label %env
+env:
+  %mp = getelementptr inbounds i8, ptr %p, i64 {MOFF}
+  %m = load i64, ptr %mp
+  %mm = and i64 %m, {MASK}
+  %ism = icmp eq i64 %mm, {MAGIC}
+  br i1 %ism, label %envc, label %done
+envc:
+  %imm = icmp sle i64 %t8, 0
+  br i1 %imm, label %done, label %drop
+drop:
+  %dp = getelementptr inbounds i8, ptr %p, i64 {DOFF}
+  %dv = load i64, ptr %dp
+  %dz = icmp eq i64 %dv, 0
+  br i1 %dz, label %done, label %go
+go:
+  call void @__cc_cg_node(i64 %v, i64 0, i64 %mode)
+  br label %done
+done:
+  ret void
+}
+
+define void @__cc_cg_cell(i64 %v, i64 %mode) {
+entry:
+  %tg = icmp ugt i64 %v, {TAGMIN}
+  br i1 %tg, label %tagged, label %done
+tagged:
+  %sh = lshr i64 %v, {TSH}
+  %nib = and i64 %sh, {TMASK}
+  %pl = and i64 %v, {PAY}
+  switch i64 %nib, label %done [ i64 {TREF}, label %ref i64 {TOBJ}, label %ptr i64 {TARR}, label %ptr ]
+ref:
+  call void @__cc_cg_box(i64 %pl, i64 4, i64 %mode)
+  br label %done
+ptr:
+  call void @__cc_cg_ptr(i64 %pl, i64 %mode)
+  br label %done
+done:
+  ret void
+}
+
+; the elements of an array its holder owns alone, read the way its release
+; drops them: the hint first, the repr when there is none
+define void @__cc_cg_arr(ptr %a, i64 %mode) {
+entry:
+  %rcp = getelementptr inbounds i8, ptr %a, i64 {ARC}
+  %rc = load i64, ptr %rcp
+  %one = icmp eq i64 %rc, 1
+  br i1 %one, label %go, label %done
+go:
+  %len = load i64, ptr %a
+  %flp = getelementptr inbounds i8, ptr %a, i64 {AFL}
+  %flags = load i64, ptr %flp
+  %hint = and i64 %flags, {HMASK}
+  %repr = and i64 %flags, {RMASK}
+  %hz = icmp eq i64 %hint, 0
+  br i1 %hz, label %byrepr, label %byhint
+byhint:
+  %hc = icmp eq i64 %hint, {HCELL}
+  %ho = icmp eq i64 %hint, {HOBJ}
+  %ha = icmp eq i64 %hint, {HARR}
+  %hp = or i1 %ho, %ha
+  %hk0 = select i1 %hp, i64 1, i64 0
+  %hk = select i1 %hc, i64 2, i64 %hk0
+  br label %pick
+byrepr:
+  %rc2 = icmp eq i64 %repr, {RCELL}
+  %ro = icmp eq i64 %repr, {ROBJ}
+  %ra = icmp eq i64 %repr, {RARR}
+  %rl = icmp eq i64 %repr, {RCLO}
+  %rp1 = or i1 %ro, %ra
+  %rp = or i1 %rp1, %rl
+  %rk0 = select i1 %rp, i64 1, i64 0
+  %rk = select i1 %rc2, i64 2, i64 %rk0
+  br label %pick
+pick:
+  %ek = phi i64 [ %hk, %byhint ], [ %rk, %byrepr ]
+  %ez = icmp eq i64 %ek, 0
+  br i1 %ez, label %done, label %walk
+walk:
+  %hb = and i64 %flags, {AHASH}
+  %ish = icmp ne i64 %hb, 0
+  br i1 %ish, label %hloop, label %ploop
+ploop:
+  %pi = phi i64 [ 0, %walk ], [ %pi1, %pbody ]
+  %pc = icmp slt i64 %pi, %len
+  br i1 %pc, label %pbody, label %done
+pbody:
+  %po0 = mul i64 %pi, 8
+  %po = add i64 %po0, {AHDR}
+  %pp = getelementptr inbounds i8, ptr %a, i64 %po
+  %pv = load i64, ptr %pp
+  call void @__cc_cg_elem(i64 %pv, i64 %ek, i64 %mode)
+  %pi1 = add i64 %pi, 1
+  br label %ploop
+hloop:
+  %hi = phi i64 [ 0, %walk ], [ %hi1, %hnext ]
+  %hcnd = icmp slt i64 %hi, %len
+  br i1 %hcnd, label %hbody, label %done
+hbody:
+  %ho0 = mul i64 %hi, {AES}
+  %hoff = add i64 %ho0, {AHDR}
+  %hep = getelementptr inbounds i8, ptr %a, i64 %hoff
+  %hkp = getelementptr inbounds i8, ptr %hep, i64 {AEK}
+  %hkind = load i64, ptr %hkp
+  %hdel = icmp eq i64 %hkind, {ADEL}
+  br i1 %hdel, label %hnext, label %hval
+hval:
+  %hvp = getelementptr inbounds i8, ptr %hep, i64 {AEV}
+  %hv = load i64, ptr %hvp
+  call void @__cc_cg_elem(i64 %hv, i64 %ek, i64 %mode)
+  br label %hnext
+hnext:
+  %hi1 = add i64 %hi, 1
+  br label %hloop
+done:
+  ret void
+}
+
+define void @__cc_cg_elem(i64 %v, i64 %ek, i64 %mode) {
+entry:
+  %isc = icmp eq i64 %ek, 2
+  br i1 %isc, label %cell, label %ptr
+cell:
+  call void @__cc_cg_cell(i64 %v, i64 %mode)
+  ret void
+ptr:
+  call void @__cc_cg_ptr(i64 %v, i64 %mode)
+  ret void
+}
+
+; a node record field: 0 addr, 8 kind, 16 in, 24 live
+define i64 @__cc_cg_rec(i64 %j, i64 %f) {
+entry:
+  %nodes = load ptr, ptr @__cc_cg_nodes
+  %off = mul i64 %j, 32
+  %o = add i64 %off, %f
+  %p = getelementptr i8, ptr %nodes, i64 %o
+  %v = load i64, ptr %p
+  ret i64 %v
+}
+
+; the count of node %j (an env at -8, a box at +8)
+define ptr @__cc_cg_rcp(i64 %j) {
+entry:
+  %a = call i64 @__cc_cg_rec(i64 %j, i64 0)
+  %k = call i64 @__cc_cg_rec(i64 %j, i64 8)
+  %p = inttoptr i64 %a to ptr
+  %isenv = icmp eq i64 %k, 0
+  %off = select i1 %isenv, i64 -8, i64 {RRC}
+  %rp = getelementptr inbounds i8, ptr %p, i64 %off
+  ret ptr %rp
+}
+
+define i64 @__cc_cg_collect() {
+entry:
+  %busy = load i64, ptr @__cc_cg_busy
+  %cnt = load i64, ptr @__manticore_cc_ccount
+  %b1 = icmp ne i64 %busy, 0
+  %b2 = icmp eq i64 %cnt, 0
+  %idle = or i1 %b1, %b2
+  br i1 %idle, label %none, label %start
+none:
+  ret i64 0
+start:
+  store i64 1, ptr @__cc_cg_busy
+  store i64 0, ptr @__cc_cg_n
+  %hb = load ptr, ptr @__cc_cg_hash
+  %hz = icmp eq ptr %hb, null
+  br i1 %hz, label %roots, label %clr
+clr:
+  %hc = load i64, ptr @__cc_cg_hcap
+  %hbytes = mul i64 %hc, 8
+  call ptr @memset(ptr %hb, i32 0, i64 %hbytes)
+  br label %roots
+roots:
+  %ri = phi i64 [ 0, %start ], [ 0, %clr ], [ %ri1, %rnext ]
+  %rgo = icmp slt i64 %ri, %cnt
+  br i1 %rgo, label %rbody, label %lv
+rbody:
+  %buf = load ptr, ptr @__manticore_cc_croots
+  %rsp = getelementptr ptr, ptr %buf, i64 %ri
+  %r = load ptr, ptr %rsp
+  %rmp = getelementptr inbounds i8, ptr %r, i64 {MOFF}
+  %rm = load i64, ptr %rmp
+  %rmm = and i64 %rm, {MASK}
+  %rok1 = icmp eq i64 %rmm, {MAGIC}
+  %rsl = and i64 %rm, {SLOTM}
+  %rs = lshr i64 %rsl, {SHIFT}
+  %ri1 = add i64 %ri, 1
+  %rok2 = icmp eq i64 %rs, %ri1
+  %rok3 = and i1 %rok1, %rok2
+  %rcp = getelementptr inbounds i8, ptr %r, i64 -8
+  %rcw = load i64, ptr %rcp
+  %ralive = icmp sgt i64 %rcw, 0
+  %rok = and i1 %rok3, %ralive
+  br i1 %rok, label %rgo2, label %rnext
+rgo2:
+  %rai = ptrtoint ptr %r to i64
+  call void @__cc_cg_root(i64 %rai)
+  br label %rnext
+rnext:
+  br label %roots
+lv:
+  %n = load i64, ptr @__cc_cg_n
+  br label %lloop
+lloop:
+  %lj = phi i64 [ 0, %lv ], [ %lj1, %lnext ]
+  %lgo = icmp slt i64 %lj, %n
+  br i1 %lgo, label %lbody, label %ga
+lbody:
+  %lrp = call ptr @__cc_cg_rcp(i64 %lj)
+  %lrc = load i64, ptr %lrp
+  %lin = call i64 @__cc_cg_rec(i64 %lj, i64 16)
+  %lext = icmp sgt i64 %lrc, %lin
+  br i1 %lext, label %lmark, label %lnext
+lmark:
+  %la = call i64 @__cc_cg_rec(i64 %lj, i64 0)
+  %lk = call i64 @__cc_cg_rec(i64 %lj, i64 8)
+  call void @__cc_cg_node(i64 %la, i64 %lk, i64 6)
+  br label %lnext
+lnext:
+  %lj1 = add i64 %lj, 1
+  br label %lloop
+; A: hold every garbage node once more
+ga:
+  br label %aloop
+aloop:
+  %aj = phi i64 [ 0, %ga ], [ %aj1, %anext ]
+  %ng = phi i64 [ 0, %ga ], [ %ng1, %anext ]
+  %ago = icmp slt i64 %aj, %n
+  br i1 %ago, label %abody, label %adone
+abody:
+  %alv = call i64 @__cc_cg_rec(i64 %aj, i64 24)
+  %adead = icmp eq i64 %alv, 0
+  br i1 %adead, label %ahold, label %anext
+ahold:
+  %arp = call ptr @__cc_cg_rcp(i64 %aj)
+  %arc = load i64, ptr %arp
+  %arc1 = add i64 %arc, 1
+  store i64 %arc1, ptr %arp
+  br label %anext
+anext:
+  %ainc = zext i1 %adead to i64
+  %ng1 = add i64 %ng, %ainc
+  %aj1 = add i64 %aj, 1
+  br label %aloop
+adone:
+  %nog = icmp eq i64 %ng, 0
+  br i1 %nog, label %fin, label %bstart
+; B: every garbage box gives up its value
+bstart:
+  br label %bloop
+bloop:
+  %bj = phi i64 [ 0, %bstart ], [ %bj1, %bnext ]
+  %bgo = icmp slt i64 %bj, %n
+  br i1 %bgo, label %bbody, label %cstart
+bbody:
+  %blv = call i64 @__cc_cg_rec(i64 %bj, i64 24)
+  %bk = call i64 @__cc_cg_rec(i64 %bj, i64 8)
+  %bdead = icmp eq i64 %blv, 0
+  %bisbox = icmp ne i64 %bk, 0
+  %bdo = and i1 %bdead, %bisbox
+  br i1 %bdo, label %bclear, label %bnext
+bclear:
+  %ba = call i64 @__cc_cg_rec(i64 %bj, i64 0)
+  %bp = inttoptr i64 %ba to ptr
+  %bv = load i64, ptr %bp
+  %bcell = icmp eq i64 %bk, 4
+  %bneu = select i1 %bcell, i64 {CNULL}, i64 0
+  store i64 %bneu, ptr %bp
+  %bvp = inttoptr i64 %bv to ptr
+  switch i64 %bk, label %bnext [ i64 2, label %bclo i64 3, label %barr i64 4, label %bcd ]
+bclo:
+  call void @__mir_closure_release(ptr %bvp)
+  br label %bnext
+barr:
+  call void @__mir_array_release(ptr %bvp)
+  br label %bnext
+bcd:
+  call void @__mir_cell_drop(i64 %bv)
+  br label %bnext
+bnext:
+  %bj1 = add i64 %bj, 1
+  br label %bloop
+; C: the extra counts go, and reference counting frees the garbage
+cstart:
+  br label %cloop
+cloop:
+  %cj = phi i64 [ 0, %cstart ], [ %cj1, %cnext ]
+  %cgo = icmp slt i64 %cj, %n
+  br i1 %cgo, label %cbody, label %fin
+cbody:
+  %clv = call i64 @__cc_cg_rec(i64 %cj, i64 24)
+  %cdead = icmp eq i64 %clv, 0
+  br i1 %cdead, label %crel, label %cnext
+crel:
+  %ca = call i64 @__cc_cg_rec(i64 %cj, i64 0)
+  %ck = call i64 @__cc_cg_rec(i64 %cj, i64 8)
+  %cp = inttoptr i64 %ca to ptr
+  %cenv = icmp eq i64 %ck, 0
+  br i1 %cenv, label %cclo, label %cbox
+cclo:
+  call void @__mir_closure_release(ptr %cp)
+  br label %cnext
+cbox:
+  %clast = call i1 @__mir_ref_unref(ptr %cp)
+  br i1 %clast, label %cfree, label %cnext
+cfree:
+  call void @__mir_ref_free(ptr %cp)
+  br label %cnext
+cnext:
+  %cj1 = add i64 %cj, 1
+  br label %cloop
+fin:
+  %ngf = phi i64 [ 0, %adone ], [ %ng, %cloop ]
+  %left = load i64, ptr @__manticore_cc_ccount
+  %twice = mul i64 %left, 2
+  %low = icmp slt i64 %twice, {THR}
+  %thr = select i1 %low, i64 {THR}, i64 %twice
+  store i64 %thr, ptr @__cc_cg_thr
+  store i64 0, ptr @__cc_cg_busy
+  ret i64 %ngf
+}
+';
+        return \strtr($ir, $r);
+    }
+
     private function ccRuntime(): string
     {
         $rcMask   = (string)\Compile\MemoryAbi::RC_MASK;
@@ -4080,6 +4898,7 @@ end:
         $this->libcExtra['free'] = 'declare void @free(ptr)';
 
         $out .= $this->ccUnrootIr();
+        $out .= $this->ccClosureCycleIr();
         $out .= $this->ccAutoGcIr();
         $out .= $this->ccCensusIr();
 
@@ -4775,7 +5594,8 @@ end:
         $this->libcExtra['memcpy'] = 'declare ptr @memcpy(ptr, ptr, i64)';
         $this->libcExtra['memmove'] = 'declare ptr @memmove(ptr, ptr, i64)';
         $out .= "define i64 @__manticore_cc_collect_cycles() {\n";
-        $out .= "entry:\n  %n = call i64 @__manticore_cc_collect(i64 1)\n  ret i64 %n\n}\n";
+        $out .= "entry:\n  %c = call i64 @__cc_cg_collect()\n  %n = call i64 @__manticore_cc_collect(i64 1)\n"
+            . "  %t = add i64 %c, %n\n  ret i64 %t\n}\n";
         // %full = 0: YOUNG — the young roots only, old objects not traversed;
         // 1: FULL — the old roots join the young ones and nothing is skipped.
         $out .= "define i64 @__manticore_cc_collect(i64 %full) {\n";

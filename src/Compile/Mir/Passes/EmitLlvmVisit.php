@@ -157,7 +157,30 @@ trait EmitLlvmVisit
 
     public function visitStoreLocal(StoreLocal $n): string
     {
-        $out = $this->emitStoreLocal($n);
+        $v = $n->value;
+        if ($v instanceof LoadLocal && $v->arriving
+            && isset($this->locals->refCellTargets[$n->name], $this->locals->ownedBoxes[$n->name])) {
+            // a `[&$x]` param: the prologue already boxed it into a cell ({@see EmitLlvmModule::boxRefCellParamIr})
+            return '';
+        }
+        // A generator's frame word arrives holding the raw param and the creator's count on it; the entry store
+        // that boxes it takes its own, so that one is given back.
+        $raw = '';
+        $flavor = '';
+        if ($v instanceof LoadLocal && $v->arriving && isset($this->gen->unbound[$n->name])) {
+            $flavor = $this->discardReleaseFlavor($v->type);
+        }
+        $out = '';
+        if ($flavor !== '') {
+            $word = $this->ssa->allocReg();
+            $at = $this->ssa->allocReg();
+            $raw = $this->ssa->allocReg();
+            $out = '  ' . $word . ' = load i64, ptr ' . $this->locals->slots[$n->name] . "\n"
+                . '  ' . $at . ' = inttoptr i64 ' . $word . " to ptr\n"
+                . '  ' . $raw . ' = load i64, ptr ' . $at . "\n";
+        }
+        $out .= $this->emitStoreLocal($n);
+        if ($flavor !== '') { $out .= $this->rcReleaseReg($raw, $flavor); }
         // A MIXED slot records which representation this store left in it —
         // the same answer the ownership plan read ({@see InsertMemoryOps::
         // slotStoredType}), so every later release drops what is really there.

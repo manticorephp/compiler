@@ -260,7 +260,8 @@ function __nat_bt_objs(Exception $e): void
 function debug_backtrace(int $options = 1, int $limit = 0): array
 {
     $e = new Exception();
-    $t = $e->getTrace();
+    // Build only the frames asked for (+1 for this function's own), not the whole stack.
+    $t = __mir_bt_frames($e->traceNames, $e->traceLines, $e->getFile(), $e->traceFiles, $limit > 0 ? $limit + 1 : 0);
     \array_shift($t);
     if (($options & 1) !== 0) {
         $e->traceLines = [];
@@ -272,9 +273,6 @@ function debug_backtrace(int $options = 1, int $limit = 0): array
                 $t[$i]['object'] = \__mc_obj_from_addr($o);
             }
         }
-    }
-    while ($limit > 0 && \count($t) > $limit) {
-        \array_pop($t);
     }
     return $t;
 }

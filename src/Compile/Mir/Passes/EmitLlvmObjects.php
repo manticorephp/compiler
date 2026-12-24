@@ -2212,6 +2212,13 @@ trait EmitLlvmObjects
             return $out;
         }
         $out .= $this->boxRawValue($ld, $pt);
+        if ($pt !== null && $pt->kind === Type::KIND_CELL && $this->propMayHoldRef(null, $cd, $prop)) {
+            $this->rt->needsTagged = true;
+            $d = $this->ssa->allocReg();
+            $out .= '  ' . $d . ' = call i64 @__manticore_deref(i64 ' . $this->lastValue . ")\n";
+            $this->propagateCellProvenance($this->lastValue, $d);
+            $this->lastValue = $d;
+        }
         return $out;
     }
 
@@ -2617,7 +2624,7 @@ trait EmitLlvmObjects
         // every subtype holds the slot, and the class_id default is what keeps
         // a store into one that does not off a foreign offset.
         if ($within === '' && \count($fixed) === 1 && !$hasBag && $magic === [] && !$setHooked) {
-            $out .= $this->emitCellSlotStoreDropping($objPtr, $fixed[0], $prop, $cellVal, true, true);
+            $out .= $this->emitCellSlotStoreDropping($objPtr, $fixed[0], $prop, $cellVal, true, true, true);
             $this->lastValue = $cellVal;
             $this->lastValueType = 'i64';
             return $out;
@@ -2699,13 +2706,13 @@ trait EmitLlvmObjects
         return $out . '  call void @__mir_cell_drop(i64 ' . $cellVal . ")\n";
     }
 
-    private function emitCellSlotStoreDropping(string $obj, ClassDef $cd, string $prop, string $cellVal, bool $dropRaw, bool $dropBoxed): string
+    private function emitCellSlotStoreDropping(string $obj, ClassDef $cd, string $prop, string $cellVal, bool $dropRaw, bool $dropBoxed, bool $owned, bool $runHook = true): string
     {
         // A user-level store ($dropBoxed) into a property with a set hook runs the
         // hook, as the class-typed path does; the caller's retain of the value
         // goes back, since the hook borrows its argument.
         // unserialize restores the slot itself, as php does: no hook there.
-        $setHook = $dropBoxed && !\str_starts_with($this->frame->name, '__mc_unser_set')
+        $setHook = $dropBoxed && $runHook && !\str_starts_with($this->frame->name, '__mc_unser_set')
             ? ($cd->propHooks[$prop]['set'] ?? '') : '';
         if ($setHook !== '') {
             return $this->emitCellHookSet($obj, $cd, $prop, $setHook, $cellVal);
@@ -2727,9 +2734,54 @@ trait EmitLlvmObjects
             $out .= '  ' . $og . ' = getelementptr inbounds i8, ptr ' . $obj . ', i64 ' . (string)$cd->propertyOffset($prop) . "\n";
             $out .= '  ' . $oldSlot . ' = load i64, ptr ' . $og . "\n";
         }
+        // A slot holding a REF cell stores through its box. A store that hands over a count ($owned) is the
+        // class-typed store: the box takes it and drops its old value. A by-ref write-back / relocated buffer hands
+        // none: the box's count moved into the temp and comes back, so nothing is dropped (it may be freed already).
+        $thruDone = '';
+        if ($spt !== null && $spt->kind === Type::KIND_CELL && $this->propMayHoldRef(null, $cd, $prop)) {
+            $tg = $this->ssa->allocReg();
+            $out .= '  ' . $tg . ' = getelementptr inbounds i8, ptr ' . $obj . ', i64 ' . (string)$cd->propertyOffset($prop) . "\n";
+            $this->rt->needsRefCells = true;
+            if (!$owned) {
+                $out .= $this->emitInitMark($obj, $cd, $prop, $cd->propertyOffset($prop));
+                $out .= $this->refSlotTargetIr($tg);
+                return $out . '  store i64 ' . $cellVal . ', ptr ' . $this->lastValue . "\n";
+            }
+            $wt = $this->ssa->allocReg();
+            $plain = $this->ssa->allocLabel('pw.plain');
+            $thruDone = $this->ssa->allocLabel('pw.thru');
+            $out .= '  ' . $wt . ' = call i1 @__mir_ref_slot_store(ptr ' . $tg . ', i64 ' . $cellVal . ")\n"
+                . '  br i1 ' . $wt . ', label %' . $thruDone . ', label %' . $plain . "\n" . $plain . ":\n";
+        }
         $out .= $this->emitCellSlotStore($obj, $cd, $prop, $cellVal);
         if ($oldSlot !== '') { $out .= $this->rcReleaseReg($oldSlot, $oldFlavor); }
+        if ($thruDone !== '') { $out .= '  br label %' . $thruDone . "\n" . $thruDone . ":\n"; }
         return $out;
+    }
+
+    /** lastValue = where the value of slot `$g` lives: the box of the REF cell it holds, else the slot. */
+    private function refSlotTargetIr(string $g): string
+    {
+        $w = $this->ssa->allocReg();
+        $hi = $this->ssa->allocReg();
+        $isCell = $this->ssa->allocReg();
+        $tag = $this->ssa->allocReg();
+        $isTag = $this->ssa->allocReg();
+        $isRef = $this->ssa->allocReg();
+        $pay = $this->ssa->allocReg();
+        $box = $this->ssa->allocReg();
+        $to = $this->ssa->allocReg();
+        $this->lastValue = $to;
+        $this->lastValueType = 'ptr';
+        return '  ' . $w . ' = load i64, ptr ' . $g . "\n"
+            . '  ' . $isCell . ' = icmp ugt i64 ' . $w . ', ' . (string)\Compile\MemoryAbi::CELL_TAGGED_MIN . "\n"
+            . '  ' . $hi . ' = lshr i64 ' . $w . ', ' . (string)\Compile\MemoryAbi::CELL_TAG_SHIFT . "\n"
+            . '  ' . $tag . ' = and i64 ' . $hi . ', ' . (string)\Compile\MemoryAbi::CELL_TAG_MASK . "\n"
+            . '  ' . $isTag . ' = icmp eq i64 ' . $tag . ', ' . (string)\Compile\MemoryAbi::CELL_TAG_REF . "\n"
+            . '  ' . $isRef . ' = and i1 ' . $isCell . ', ' . $isTag . "\n"
+            . '  ' . $pay . ' = and i64 ' . $w . ', ' . (string)\Compile\MemoryAbi::CELL_PAYLOAD_MASK . "\n"
+            . '  ' . $box . ' = inttoptr i64 ' . $pay . " to ptr\n"
+            . '  ' . $to . ' = select i1 ' . $isRef . ', ptr ' . $box . ', ptr ' . $g . "\n";
     }
 
     /** Store the already-boxed `$cellVal` into `$cd`'s fixed `$prop` slot, in the
@@ -3889,37 +3941,78 @@ trait EmitLlvmObjects
     private function emitRebindProperty(\Compile\Mir\StoreProperty $n): string
     {
         $cls = $n->object->type->class ?? '';
-        $ok = $cls !== '' && isset($this->classes[$cls])
-            && $n->object->type->kind !== Type::KIND_UNION
-            && $this->classes[$cls]->propertyOffset($n->property) >= 0
-            && $this->classes[$cls]->propertyWidth($n->property) === 8
-            && !isset($this->classes[$cls]->propHooks[$n->property]);
-        $propType = $ok ? ($this->classes[$cls]->propertyTypes[$n->property] ?? null) : null;
-        if (!$ok || !$this->cellPropBoxed($propType, $cls, $n->property)) {
-            // No slot representation for a reference (typed / hooked / dynamic
-            // property): keep the value-copy binding. Symfony's `private array
-            // $sections` bound to a by-ref ctor param relies on it compiling.
-            $src = \Compile\Mir\Walk::children($n->value)[0];
-            return $this->emitStoreProperty(new \Compile\Mir\StoreProperty(
-                $n->object, $n->property, $src, $n->type, $n->bypassHook,
-            ));
+        $known = $cls !== '' && isset($this->classes[$cls]) && $n->object->type->kind !== Type::KIND_UNION;
+        if ($known && $this->canRebindSlot($this->classes[$cls], $n->property)) {
+            $out = $this->emitNode($n->object);
+            $out .= $this->coerceToPtr();
+            return $out . $this->emitRebindSlot($n, $this->classes[$cls], $this->lastValue);
         }
-        $out = $this->emitNode($n->object);
-        $out .= $this->coerceToPtr();
+        // No slot representation for a reference (typed / hooked / dynamic
+        // property): keep the value-copy binding. Symfony's `private array
+        // $sections` bound to a by-ref ctor param relies on it compiling.
+        $copy = new \Compile\Mir\StoreProperty(
+            $n->object, $n->property, \Compile\Mir\Walk::children($n->value)[0], $n->type, $n->bypassHook,
+        );
+        $holders = [];
+        // an erased receiver in a plain local (re-read by the fallback): rebind per runtime class
+        if (!$known && $n->object->kind === Node::KIND_LOAD_LOCAL) {
+            foreach ($this->fixedPropertyHolders($n->property) as $cd) {
+                if ($this->canRebindSlot($cd, $n->property)) { $holders[] = $cd; }
+            }
+        }
+        if ($holders === []) { return $this->emitStoreProperty($copy); }
+        $out = $this->emitObjPtrOf($n->object);
         $objPtr = $this->lastValue;
-        $out .= $this->emitNode($n->value);
+        $out .= $this->emitLoadClassId($objPtr);
+        $cid = $this->classIdReg;
+        $res = $this->ssa->allocReg();
+        $out .= '  ' . $res . " = alloca i64\n";
+        $end = $this->ssa->allocLabel('rb.end');
+        $def = $this->ssa->allocLabel('rb.default');
+        $switch = '  switch i64 ' . $cid . ', label %' . $def . " [\n";
+        $bodies = '';
+        foreach ($holders as $cd) {
+            $lbl = $this->ssa->allocLabel('rb.case');
+            $switch .= '    i64 ' . (string)$cd->classId . ', label %' . $lbl . "\n";
+            $bodies .= $lbl . ":\n" . $this->emitRebindSlot($n, $cd, $objPtr);
+            $bodies .= '  store i64 ' . $this->lastValue . ', ptr ' . $res . "\n";
+            $bodies .= '  br label %' . $end . "\n";
+        }
+        $out .= $switch . "  ]\n" . $bodies . $def . ":\n";
+        $out .= $this->emitStoreProperty($copy);
+        $out .= $this->coerceToI64();
+        $out .= '  store i64 ' . $this->lastValue . ', ptr ' . $res . "\n";
+        $out .= '  br label %' . $end . "\n" . $end . ":\n";
+        $r = $this->ssa->allocReg();
+        $out .= '  ' . $r . ' = load i64, ptr ' . $res . "\n";
+        $this->lastValue = $r;
+        $this->lastValueType = 'i64';
+        return $out;
+    }
+
+    private function canRebindSlot(\Compile\Mir\ClassDef $cd, string $prop): bool
+    {
+        return $cd->propertyOffset($prop) >= 0 && $cd->propertyWidth($prop) === 8
+            && !isset($cd->propHooks[$prop])
+            && $this->cellPropBoxed($cd->propertyTypes[$prop] ?? null, $cd->name, $prop);
+    }
+
+    /** The slot of `$cd` at `$objPtr` takes the REF cell; what it held is given back. Answers the referenced value. */
+    private function emitRebindSlot(\Compile\Mir\StoreProperty $n, \Compile\Mir\ClassDef $cd, string $objPtr): string
+    {
+        $out = $this->emitNode($n->value);
         $out .= $this->coerceToI64();
         $ref = $this->lastValue;
         $this->rt->needsRc = true;
         $this->rt->needsRefCells = true;
         $out .= '  call void @__mir_cell_retain(i64 ' . $ref . ")\n";
-        $out .= $this->propSlotGep($n->object, $objPtr, $n->property);
-        $gep = $this->lastValue;
+        $off = $cd->propertyOffset($n->property);
+        $gep = $this->ssa->allocReg();
+        $out .= '  ' . $gep . ' = getelementptr inbounds i8, ptr ' . $objPtr . ', i64 ' . (string)$off . "\n";
         $old = $this->ssa->allocReg();
         $out .= '  ' . $old . ' = load i64, ptr ' . $gep . "\n";
         $out .= '  store i64 ' . $ref . ', ptr ' . $gep . "\n";
-        $out .= $this->emitInitMark($objPtr, $this->classes[$cls], $n->property,
-            $this->propertyOffsetOrNull($n->object, $n->property) ?? -1, $gep);
+        $out .= $this->emitInitMark($objPtr, $cd, $n->property, $off, $gep);
         $out .= $this->rcReleaseReg($old, 'cell');
         $this->rt->needsTagged = true;
         $d = $this->ssa->allocReg();
@@ -3928,6 +4021,7 @@ trait EmitLlvmObjects
         $this->lastValueType = 'i64';
         return $out;
     }
+
     /**
      * IR for `$o->s = $o->s . rhs` as an in-place amortized append, or null when
      * the store is not that shape.
@@ -4197,6 +4291,7 @@ trait EmitLlvmObjects
     /** `$r = &fn(...)` — store the by-ref return address into $r's slot. */
     private function emitRefBind(RefBind_ $n): string
     {
+        $this->leaveGlobalForRef($n->target, $n->call->type);
         if (!isset($this->locals->slots[$n->target])) {
             $slot = $this->ssa->allocReg();
             $this->locals->slots[$n->target] = $slot;
@@ -4209,6 +4304,10 @@ trait EmitLlvmObjects
         $this->rawRefCall = false;
         $out .= $this->coerceToI64();
         $addr = $this->lastValue;
+        $ap = $this->ssa->allocReg();
+        $this->rt->needsRefCells = true;
+        $out .= '  ' . $ap . ' = inttoptr i64 ' . $addr . " to ptr\n";
+        $out .= '  call void @__mir_ref_keep(ptr ' . $ap . ")\n";
         $out .= '  store i64 ' . $addr . ', ptr ' . $this->locals->slots[$n->target] . "\n";
         $this->locals->refLocals[$n->target] = true;
         $this->lastValue = '0';
@@ -4222,6 +4321,7 @@ trait EmitLlvmObjects
      *  when the lvalue is not addressable (unknown class / non-vec element). */
     private function emitRefAddr(RefAddr_ $n): string
     {
+        $this->leaveGlobalForRef($n->target, $n->lvalue->type);
         if (!isset($this->locals->slots[$n->target])) {
             $slot = $this->ssa->allocReg();
             $this->locals->slots[$n->target] = $slot;
@@ -5010,8 +5110,9 @@ trait EmitLlvmObjects
      * everything that depends only on the class and the name: each holder's slot
      * store, the `__set` arms, and the bag default.
      */
-    private function cellPropertyWriteHelper(string $prop, string $within = '', bool $dropOld = false, bool $dropBoxed = false, bool $hooks = false): string
+    private function cellPropertyWriteHelper(string $prop, string $within = '', bool $dropOld = false, bool $dropBoxed = false, bool $hooks = false, bool $ownsCell = false): string
     {
+        // $ownsCell: a by-ref write-back handing a count over: a cell slot drops its old value, no hook or guard runs
         // a user-level store ($dropBoxed, or $hooks for one that keeps the old slot value) runs a set hook;
         // unserialize restores the slot itself, as php does, without the hook
         $unser = \str_starts_with($this->frame->name, '__mc_unser_set');
@@ -5020,7 +5121,7 @@ trait EmitLlvmObjects
         $roGuard = $hooks && !\str_ends_with($this->frame->name, '__clone') && !\str_starts_with($this->frame->name, '__mc_unser_set');
         $key = '__mc_prop_write_' . $this->mangle($prop) . ($roGuard ? '__ro' : '')
              . ($within === '' ? '' : '__in_' . $this->mangle($within))
-             . ($dropOld ? '__drop' : '') . ($dropBoxed ? 'b' : '') . ($hooks ? 'h' : '') . ($unser ? 'u' : '');
+             . ($dropOld ? '__drop' : '') . ($dropBoxed ? 'b' : '') . ($hooks ? 'h' : '') . ($unser ? 'u' : '') . ($ownsCell ? 'o' : '');
         $sym = '@' . $this->mirHelperSym('manticore_' . $key);
         if (isset($this->propertyReadHelpers[$key])) { return $sym; }
 
@@ -5075,7 +5176,7 @@ trait EmitLlvmObjects
             // element array is cellified into a fresh copy, so the seed never
             // aliased the slot) must give the slot's OLD buffer back: the raw
             // overwrite below would strand it, and every element it holds.
-            $bodies .= $this->emitCellSlotStoreDropping($obj, $cd, $prop, $cellVal, $dropOld, $dropBoxed);
+            $bodies .= $this->emitCellSlotStoreDropping($obj, $cd, $prop, $cellVal, $dropOld, $dropBoxed || $ownsCell, $hooks || $ownsCell, !$ownsCell);
             $bodies .= '  br label %' . $end . "\n";
         }
         $magicLbl = '';
@@ -7271,6 +7372,9 @@ trait EmitLlvmObjects
         // fallback for an undeclared name. WITHOUT this the removed bag path below
         // wrote slot 16 as a bag pointer on a fixed-slot object → a wild write.
         $bagCd = $this->classes['stdClass'] ?? null;
+        if ($n->value->kind === Node::KIND_REF_CELL) {
+            return $this->emitStoreDynPropDispatch($n, $this->allDeclaredPropTypes(), $bagCd);
+        }
         return $this->emitErasedStoreDynPropDispatch($n, $this->allDeclaredPropTypes(), $bagCd);
     }
 
@@ -8998,7 +9102,7 @@ trait EmitLlvmObjects
             $val = $this->lastValue;
         }
         $drop = $box ? 'cell' : ($n->declared !== null && $dk !== Type::KIND_UNKNOWN
-            ? $this->discardReleaseFlavor($n->declared) : '');
+            ? $this->own->staticSlotFlavor($n->declared) : '');
         $out .= $this->storeStaticPropSlot($n->global, $val, $drop);
         $this->lastValue = $res;
         $this->lastValueType = 'i64';
@@ -9245,7 +9349,11 @@ trait EmitLlvmObjects
         $out .= $this->closureMagicTestIr($srcMagic);
         $isOurs = $this->closureIsOursReg;
         $magicV = $this->ssa->allocReg();
-        $out .= '  ' . $magicV . ' = select i1 ' . $isOurs . ', i64 ' . $srcMagic . ", i64 0\n";
+        // The copy is not in the closure root buffer yet: its slot bits go, and
+        // `__mir_closure_birth` below buffers it when it captures a box.
+        $srcOwn = $this->ssa->allocReg();
+        $out .= '  ' . $srcOwn . ' = and i64 ' . $srcMagic . ', ' . (string)~\Compile\MemoryAbi::CLOSURE_SLOT_MASK . "\n";
+        $out .= '  ' . $magicV . ' = select i1 ' . $isOurs . ', i64 ' . $srcOwn . ", i64 0\n";
         $out .= $this->closureHdrStore($buf, \Compile\MemoryAbi::STRING_HASH_OFFSET, $magicV);
         $out .= $this->closureHdrStore($buf, \Compile\MemoryAbi::CLOSURE_RETAIN_OFFSET, $srcRet);
         $out .= $this->closureHdrStore($buf, \Compile\MemoryAbi::CLOSURE_DROP_OFFSET, $srcDrop);
@@ -9280,6 +9388,7 @@ trait EmitLlvmObjects
         $rf = $this->ssa->allocReg();
         $out .= '  ' . $rf . ' = inttoptr i64 ' . $srcRet . " to ptr\n";
         $out .= '  call void ' . $rf . '(ptr ' . $buf . ")\n";
+        $out .= '  call void @__mir_closure_birth(ptr ' . $buf . ")\n";
         $out .= '  br label %' . $endL . "\n";
         $out .= $endL . ":\n";
         $this->lastValue = $buf;
@@ -9325,7 +9434,11 @@ trait EmitLlvmObjects
         $srcDrop = $this->closureHdrLoad($src, \Compile\MemoryAbi::CLOSURE_DROP_OFFSET);
         $out .= $this->closureHdrLoadOut;
         $magicV = $this->ssa->allocReg();
-        $out .= '  ' . $magicV . ' = select i1 ' . $isOurs . ', i64 ' . $srcMagic . ", i64 0\n";
+        // The copy is not in the closure root buffer yet: its slot bits go, and
+        // `__mir_closure_birth` below buffers it when it captures a box.
+        $srcOwn = $this->ssa->allocReg();
+        $out .= '  ' . $srcOwn . ' = and i64 ' . $srcMagic . ', ' . (string)~\Compile\MemoryAbi::CLOSURE_SLOT_MASK . "\n";
+        $out .= '  ' . $magicV . ' = select i1 ' . $isOurs . ', i64 ' . $srcOwn . ", i64 0\n";
         $out .= $this->closureHdrStore($buf, \Compile\MemoryAbi::STRING_HASH_OFFSET, $magicV);
         $out .= $this->closureHdrStore($buf, \Compile\MemoryAbi::CLOSURE_RETAIN_OFFSET, $srcRet);
         $out .= $this->closureHdrStore($buf, \Compile\MemoryAbi::CLOSURE_DROP_OFFSET, $srcDrop);
@@ -9353,6 +9466,7 @@ trait EmitLlvmObjects
         $rf = $this->ssa->allocReg();
         $out .= '  ' . $rf . ' = inttoptr i64 ' . $srcRet . " to ptr\n";
         $out .= '  call void ' . $rf . '(ptr ' . $buf . ")\n";
+        $out .= '  call void @__mir_closure_birth(ptr ' . $buf . ")\n";
         $out .= '  br label %' . $endL . "\n";
         $out .= $endL . ":\n";
         $this->lastValue = $buf;
@@ -9646,6 +9760,13 @@ trait EmitLlvmObjects
         if ($tmpHeld > 0) { $out = \substr($out, 0, $tmpFrom) . $this->ehTmpMarkCalls(\substr($out, $tmpFrom)); }
         $out .= $padDrops;
         $out .= $this->emitByRefCellRebox($reboxSlots, $reboxTmps);
+        // By-ref return (`static function &m()`): the callee yields the slot
+        // ADDRESS; deref in value context (keep raw under rawRefCall, RefBind),
+        // before the releases: the address may point into an argument.
+        if (($this->sigs->returnsByRef[$target] ?? false) && !$this->rawRefCall) {
+            $out .= $this->byRefReturnReadIr($reg, $this->sigs->returnType[$target] ?? $n->type);
+            $reg = $this->lastValue;
+        }
         $out .= $this->freeStrArgTemps($argTemps);
         foreach ($cellArgTemps as $ct) { $out .= $this->rcReleaseReg($ct, 'cell'); }
         $rci = 0;
@@ -9661,17 +9782,6 @@ trait EmitLlvmObjects
         foreach ($cellBoxTmps as $ctmp) {
             $out .= $this->emitByRefCellWriteBack($ctmp, $cellBoxSlots[$ci], $cellBoxTypes[$ci]);
             $ci = $ci + 1;
-        }
-        // By-ref return (`static function &m()`): the callee yields the slot
-        // ADDRESS; deref in value context, keep raw under rawRefCall (RefBind).
-        if (($this->sigs->returnsByRef[$target] ?? false) && !$this->rawRefCall) {
-            $p = $this->ssa->allocReg();
-            $out .= '  ' . $p . ' = inttoptr i64 ' . $reg . " to ptr\n";
-            $dv = $this->ssa->allocReg();
-            $out .= '  ' . $dv . ' = load i64, ptr ' . $p . "\n";
-            // Value context takes a COPY ({@see byRefValueCopyRetainIr}).
-            $out .= $this->byRefValueCopyRetainIr($dv);
-            $reg = $dv;
         }
         $this->lastValue = $reg;
         $this->lastValueType = 'i64';
@@ -10424,7 +10534,7 @@ trait EmitLlvmObjects
      */
     private function virtualDispatchKey(int $argc, array $cands, array $targets, string $fallback, string $method, bool $boxCell, array $erasedSyms, array $argOutTypes): string
     {
-        $k = $method . '#' . $fallback . '#' . ($boxCell ? '1' : '0') . '#' . (string)$argc;
+        $k = $method . '#' . $fallback . '#' . ($boxCell ? '1' : '0') . ($this->rawRefCall ? '&' : '') . '#' . (string)$argc;
         // What the SITE wrote, not just how many words the shared list has: a call that omitted
         // a defaulted argument (`newCollection()`) and one that passed it (`newCollection($m)`)
         // build the same-length list, but each arm pads/truncates against the written count.
@@ -10444,6 +10554,19 @@ trait EmitLlvmObjects
         foreach ($this->vdAddrLoad as $li => $lt) { $k .= 'l' . (string)$li . ':' . $lt->exactString() . ','; }
         return $k;
     }
+    /**
+     * A dispatch arm that called a `function &m()` holds the slot ADDRESS in `$reg`: value context reads a
+     * copy here, per arm, since arms may differ and a cell-typed merge boxes each; `$r = &$o->m()`
+     * (rawRefCall) keeps the address. Leaves the arm's result in lastValue.
+     */
+    private function derefByRefReturn(string $sym, string $reg): string
+    {
+        $this->lastValue = $reg;
+        $this->lastValueType = 'i64';
+        if ($this->rawRefCall || !($this->sigs->returnsByRef[$sym] ?? false)) { return ''; }
+        return $this->byRefReturnReadIr($reg, $this->sigs->returnType[$sym] ?? null);
+    }
+
     /** A dispatch arm's result in a cell-typed call: an enum body returns its ordinal, and a cell holds the case singleton. */
     private function boxDispatchReturn(string $ev, ?Type $t): string
     {
@@ -10543,7 +10666,9 @@ trait EmitLlvmObjects
             $bodyChunks[] = $this->vdArmArgs($argList, $argOutTypes,
                                               $this->sigs->paramTypes[$targets[$c]] ?? [], $targets[$c]);
             $bodyChunks[] = '  ' . $r . ' = call i64 @manticore_' . $this->mangle($targets[$c])
-                           . '(' . $this->vdArmList . ")\n" . $this->vdArmDrops;
+                           . '(' . $this->vdArmList . ")\n";
+            $bodyChunks[] = $this->derefByRefReturn($targets[$c], $r) . $this->vdArmDrops;
+            $r = $this->lastValue;
             // Cell-typed result over candidates whose declared returns DISAGREE:
             // box each arm's raw return by its OWN return type so the merged value
             // is a uniform, self-describing cell (a mixed-repr raw merge would read
@@ -10567,7 +10692,9 @@ trait EmitLlvmObjects
         $out .= $this->vdArmArgs($argList, $argOutTypes,
                                  $this->sigs->paramTypes[$fallback] ?? [], $fallback);
         $out .= '  ' . $rd . ' = call i64 @manticore_' . $this->mangle($fallback)
-              . '(' . $this->vdArmList . ")\n" . $this->vdArmDrops;
+              . '(' . $this->vdArmList . ")\n";
+        $out .= $this->derefByRefReturn($fallback, $rd) . $this->vdArmDrops;
+        $rd = $this->lastValue;
         if ($boxCell) {
             $out .= $this->boxDispatchReturn($rd, $this->sigs->returnType[$fallback] ?? null);
             $rd = $this->lastValue;
@@ -12727,7 +12854,9 @@ trait EmitLlvmObjects
             $out .= $this->vdArmArgs($argList, $argOutTypes, $this->sigs->paramTypes[$sym] ?? [], $sym);
             $reg = $this->ssa->allocReg();
             $out .= '  ' . $reg . ' = call i64 @manticore_' . $this->mangle($sym)
-                  . '(' . $this->vdArmList . ")\n" . $this->vdArmDrops;
+                  . '(' . $this->vdArmList . ")\n";
+            $out .= $this->derefByRefReturn($sym, $reg) . $this->vdArmDrops;
+            $reg = $this->lastValue;
             // An erased thunk already returns a cell; boxing it again double-boxes.
             if ($boxCell && !isset($erasedSyms[$sym])) {
                 $out .= $this->boxDispatchReturn($reg, $this->sigs->returnType[$sym] ?? null);
@@ -12774,18 +12903,6 @@ trait EmitLlvmObjects
         // borrowed obj return is retained by the callee, so the result carries a
         // reference of its own.
         if ($recvFlavor !== '') { $out .= $this->rcReleaseReg($recvWord, $recvFlavor); }
-        // By-ref return (`function &m()`): the callee yields the field/slot
-        // ADDRESS as i64. In value context deref it; a `$r = &$obj->m()`
-        // (rawRefCall) keeps the raw address so RefBind can alias through it.
-        if (($this->sigs->returnsByRef[$fallbackFull] ?? false) && !$this->rawRefCall) {
-            $p = $this->ssa->allocReg();
-            $out .= '  ' . $p . ' = inttoptr i64 ' . $reg . " to ptr\n";
-            $dv = $this->ssa->allocReg();
-            $out .= '  ' . $dv . ' = load i64, ptr ' . $p . "\n";
-            // Value context takes a COPY ({@see byRefValueCopyRetainIr}).
-            $out .= $this->byRefValueCopyRetainIr($dv);
-            $reg = $dv;
-        }
         $this->lastValue = $reg;
         $this->lastValueType = 'i64';
         if ($n->type->kind === Type::KIND_FLOAT) {

@@ -1,0 +1,12 @@
+call: self
+after selfCapture
+call: 1array
+after arrayCapture
+dtor self
+dtor array
+after gc
+dtor plain
+dropped, x=2
+after noCycle
+live: 11
+flat

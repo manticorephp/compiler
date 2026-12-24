@@ -1,0 +1,4 @@
+Exception dtor env
+Exception dtor local
+LogicException body
+end

@@ -3064,7 +3064,7 @@ trait LowerArrays
         }
         // a cell the frame does not own (a `mixed` param) is walked as a copy the loop owns, when nothing else names it
         // (the writes are then unobservable); an owned one is separated in place and stored back
-        $copy = !isset($this->ownLocals[$s->name]) || !$this->ownsBuffer($s->name, false);
+        $copy = !isset($this->ownLocals[$s->name]);
         if ($copy && self::namedCount($this->fd->body, $s->name, $s) !== 0) {
             $this->reject('by-ref foreach over borrowed cell $' . $s->name, $s->type->toString());
         }
@@ -3220,16 +3220,26 @@ trait LowerArrays
         return $n instanceof LoadLocal && $n->name === $name;
     }
 
-    /** Release the arrays the enclosing loops own, on a `return` out of them. */
+    /**
+     * Release what the enclosing loops own, on a `return` out of them. An iterator's destructor may throw here: its pad
+     * must not release again what is already given back.
+     */
     private function releaseIterOwned(): void
     {
+        $tv = $this->tmpV;
+        $tk = $this->tmpK;
         foreach ($this->iterOwned as $a) {
+            $this->unholdTmp($a);
             $this->arrRelease($a);
         }
         for ($i = \count($this->iterObjOwned) - 1; $i >= 0; $i--) {
+            $this->unholdTmp($this->iterObjOwned[$i]);
             $this->objRelease($this->iterObjOwned[$i]);
         }
         $this->releaseMagic();
+        // the code after the `return` still holds them
+        $this->tmpV = $tv;
+        $this->tmpK = $tk;
     }
 
     // ── builtins ──────────────────────────────────────────────────────
