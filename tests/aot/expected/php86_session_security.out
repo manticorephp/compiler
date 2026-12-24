@@ -1,0 +1,67 @@
+'1'
+'1'
+'Lax'
+10 true false Lax
+/x ex.org false true Lax
+session_name(): Argument #1 ($name) must not contain any null bytes
+session_save_path(): Argument #1 ($path) must not contain any null bytes
+session_module_name(): Argument #1 ($module) must not contain any null bytes
+session_create_id(): Argument #1 ($prefix) must not contain any null bytes
+session_cache_limiter(): "session.cache_limiter" must not contain null bytes
+session_set_cookie_params(): "session.cookie_path" must not contain null bytes
+session_set_cookie_params(): "session.cookie_domain" must not contain null bytes
+ini_set(): "session.cookie_path" must not contain null bytes
+ini_set(): "session.cookie_domain" must not contain null bytes
+ini_set(): "session.cache_limiter" must not contain null bytes
+/ nocache
+false 32
+''
+true
+true
+true
+-- callables
+deprecated: session_set_save_handler(): Providing individual callbacks instead of an object implementing SessionHandlerInterface is deprecated
+cb1
+write[]
+-- plain
+deprecated: session_set_save_handler(): Providing an object to argument #1 ($sessionhandler) which does not have the create_sid() method defined is deprecated
+deprecated: session_set_save_handler(): Providing an object to argument #1 ($sessionhandler) which does not have the validateId() method defined is deprecated
+open
+read
+kept
+write[]
+close
+open
+read
+write[]
+close
+-- full
+open
+validateId zzz
+create_sid
+read
+sid1
+updateTimestamp[]
+close
+open
+validateId sid1
+read
+updateTimestamp[]
+close
+open
+validateId sid1
+read
+write[a|i:1;]
+close
+open
+validateId sid1
+read
+updateTimestamp[a|i:1;]
+close
+-- SessionHandler
+false
+Session is not active
+true
+true
+false
+false

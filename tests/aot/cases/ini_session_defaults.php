@@ -1,7 +1,7 @@
 <?php
 
 // The session block of the ini table, which the session extension reads its
-// whole configuration through. Values are php 8.5's own defaults.
+// whole configuration through. Values are php 8.6's own defaults.
 foreach ([
     "session.name",
     "session.save_path",
