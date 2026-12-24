@@ -353,7 +353,9 @@ trait LowerCellObjects
      */
     private function cellRecv(Node $obj, ?array $after = null): array
     {
-        $owned = $this->cellOwned($obj);
+        $u = self::under($obj);
+        // an object temporary (`f()->m()` with `f(): SomeInterface`) is a +1 the box hands on, not a borrow to retain
+        $owned = $this->cellOwned($obj) || (self::kind($u->type) === 'o' && $this->own->classifyTemp($u) > 0);
         $c = $this->cellOf($obj);
         if (!$owned && !($obj instanceof LoadLocal) && !$this->stableElemRecv($obj, $after)) {
             $this->cellRetain($c);
