@@ -35,6 +35,7 @@ name: [builtins.md](builtins.md).
 | `resource` type | a primitive type | a real class `\Resource` ([details](#resources-are-objects)) | by design |
 | `var_dump($obj)` handle `#N`, `spl_object_id()` | 1, 2, 3 … | every object `#1`; `spl_object_id()` is an address ([details](#object-identity-and-output)) | gap |
 | Uncaught exception message | message, trace, `thrown in` | one `PHP Fatal error: Uncaught …` line ([details](#uncaught-exceptions-and-error-messages)) | gap |
+| Trace asked for through a name built at run time (`$m = 'get' . 'Trace'; $e->$m()`) | the frames | empty, unless the sources also call `getTrace()`, `getTraceAsString()`, `debug_backtrace()` or `debug_print_backtrace()`, or spell one of them as a string literal | by design |
 | Line of an exception raised by the runtime | the call site | `0` | gap |
 | `php.ini`, `ini_set('memory_limit')`, extensions, PECL | yes | none; the manifest and FFI replace them ([details](#configuration)) | by design |
 | Default time zone | `UTC` | the host's zone | by design |

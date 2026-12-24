@@ -54,6 +54,15 @@ foreach (['(int)($x + 1)' => false, '( string ) ($x)' => false, 'f((bool)($x))' 
         exit(1);
     }
 }
+// the shadow stack: a trace query, called or spelled as a literal, turns it on; a dynamic call alone does not
+foreach (['$f(3)' => false, '$e->$m()' => false, "\$f = 'strlen'" => false, "'get' . 'Trace'" => false, "'no getTrace here'" => false,
+          '$e->getTrace()' => true, '$e?->getTraceAsString()' => true, 'debug_backtrace()' => true, '\\debug_print_backtrace()' => true,
+          "run('debug_backtrace')" => true, "['bt' => '\\debug_backtrace']" => true, "[\$e, 'gettrace']" => true, '$e->{"getTraceAsString"}()' => true] as $e => $want) {
+    if ((new Compile\Mir\PreludeDemand(['<?php $r = ' . $e . ';']))->queriesTrace() !== $want) {
+        echo 'FAIL ', $e, $want ? ' does not turn' : ' turns', " the shadow stack on\n";
+        exit(1);
+    }
+}
 $bad = 0;
 foreach (array_unique($names) as $h) {
     if (!isset($defined[strtolower($h)])) {

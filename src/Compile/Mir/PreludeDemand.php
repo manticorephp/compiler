@@ -106,6 +106,19 @@ final class PreludeDemand
         return false;
     }
 
+    /** A string literal that is exactly a trace query's name, wherever it stands: a callable `$f()` or `$e->$m()` may reach. */
+    private bool $traceLit = false;
+
+    /**
+     * The program queries a call stack: it calls one of the four trace functions / methods or spells one in a string literal. A
+     * dynamic call alone does not count: a name put together at run time gets an empty trace (docs/differences.md).
+     */
+    public function queriesTrace(): bool
+    {
+        return $this->traceLit || $this->callsAnyMethod(['getTrace', 'getTraceAsString'])
+            || $this->callsAny(['debug_backtrace', 'debug_print_backtrace']);
+    }
+
     /** The identifier occurs as CODE (a type hint, a `new`, a static receiver) — never in a comment or a string. */
     public function mentions(string $name): bool
     {
@@ -452,6 +465,9 @@ final class PreludeDemand
             if ($kind === TokenKind::StringLiteral) {
                 if (!$this->mysqliLit && \preg_match('/^["\']\\\\{0,2}mysqli(_\\w+)?["\']$/i', $t->lexeme) === 1 && self::literalUsedAsName($toks, $i)) {
                     $this->mysqliLit = true;
+                }
+                if (!$this->traceLit && \preg_match('/^["\']\\\\{0,2}(getTrace|getTraceAsString|debug_backtrace|debug_print_backtrace)["\']$/i', $t->lexeme) === 1) {
+                    $this->traceLit = true;
                 }
                 $this->walkInterpolation($t->lexeme);
                 if (self::literalUsedAsCallable($toks, $i)) {
