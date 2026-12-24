@@ -504,7 +504,7 @@ final class ReflData
             $na = 0;
             $at = $this->attrTable($pm->attributes, $pdecl, 'a', $mm->name . '_' . (string)$pi, $na);
             $rows[] = [['s', $pm->name], $pm->typeHint !== '' ? ['s', $hint] : self::i(0), self::i($f), self::d($at), self::i($na),
-                self::d($this->fn(ReflectSynth::paramDefaultFn($pdecl, $mm->name, (int)$pi)))];
+                self::d($this->fn(ReflectSynth::paramDefaultFn($pdecl, $mm->name, (int)$pi))), ['s', $pm->docComment]];
         }
         return $this->table('p', $rows);
     }
@@ -527,7 +527,10 @@ final class ReflData
             $at = $this->attrTable($pm->attributes, $decl, 'p', $pm->name, $na);
             $rows[] = $this->row((string)$pn, self::memberFlags($pm->visibility, $pm->isStatic, false, false, $pm->isReadonly)
                 | ($pm->hasDefault ? MemoryAbi::RMETA_MEM_HAS_DEFAULT : 0)
-                | ($pm->declaringClass === '' || $pm->declaringClass === $cls->name ? MemoryAbi::RMETA_MEM_DECLARED_HERE : 0),
+                | ($pm->declaringClass === '' || $pm->declaringClass === $cls->name ? MemoryAbi::RMETA_MEM_DECLARED_HERE : 0)
+                | ($pm->setVisibility === 'protected' ? MemoryAbi::RMETA_MEM_PROTECTED_SET : 0)
+                | ($pm->setVisibility === 'private' ? MemoryAbi::RMETA_MEM_PRIVATE_SET : 0)
+                | (isset($cls->virtualProps[$pn]) ? MemoryAbi::RMETA_MEM_VIRTUAL : 0),
                 '', 0, 0, $extra, $na, $at, null, null);
         }
         $n = \count($rows);
@@ -540,7 +543,8 @@ final class ReflData
         foreach ($cls->constAttributes as $cn => $names) {
             $na = 0;
             $at = $this->attrTable($names, $cls->name, 'k', (string)$cn, $na);
-            $rows[] = $this->row((string)$cn, 0, '', 0, 0, '', $na, $at, null, null);
+            $mods = $cls->constModifiers[$cn] ?? ['public', false];
+            $rows[] = $this->row((string)$cn, self::memberFlags($mods[0], false, false, $mods[1], false), '', 0, 0, '', $na, $at, null, null);
         }
         $n = \count($rows);
         return $this->table('k', $rows);

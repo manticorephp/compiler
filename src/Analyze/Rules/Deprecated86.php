@@ -26,9 +26,11 @@ use Parser\Ast\IfStmt;
 use Parser\Ast\MethodCallExpr;
 use Parser\Ast\MethodDecl;
 use Parser\Ast\NamespaceStmt;
+use Parser\Ast\NewExpr;
 use Parser\Ast\ReturnStmt;
 use Parser\Ast\Span;
 use Parser\Ast\Stmt;
+use Parser\Ast\StaticAccess;
 use Parser\Ast\StringLiteral;
 use Parser\Ast\SwitchStmt;
 use Parser\Ast\TryCatchStmt;
@@ -137,6 +139,7 @@ final class Deprecated86
 
     private function method(MethodCallExpr $e, Index $idx, Infer $infer): void
     {
+        if ($e->object instanceof NewExpr) { $this->reflected($e, $e->object, $idx, $infer); }
         $recv = $infer->of($e->object);
         if ($recv->kind !== Ty::KIND_OBJECT || $recv->className === '') { return; }
         foreach (self::METHODS as $base => $methods) {
@@ -150,6 +153,47 @@ final class Deprecated86
                 }
                 $this->warn($e->span, 'Method ' . $base . '::' . $m . '() is deprecated since 8.6');
             }
+        }
+    }
+
+    /**
+     * `(new ReflectionMethod(A::class, 'st'))->invoke($o)` and the ReflectionProperty writes through a foreign
+     * object. Only the inline `new` with literal names says which member is reflected.
+     */
+    private function reflected(MethodCallExpr $e, NewExpr $new, Index $idx, Infer $infer): void
+    {
+        $refl = self::base($new->class);
+        $call = \strtolower($e->method);
+        $isInvoke = \strcasecmp($refl, 'ReflectionMethod') === 0 && ($call === 'invoke' || $call === 'invokeargs');
+        $isWrite = \strcasecmp($refl, 'ReflectionProperty') === 0 && ($call === 'setvalue' || $call === 'setrawvalue');
+        if ((!$isInvoke && !$isWrite) || \count($new->args) < 2 || $e->args === []) { return; }
+        [$classArg, $nameArg] = $new->args;
+        if (!$nameArg instanceof StringLiteral) { return; }
+        if ($classArg instanceof StringLiteral) {
+            $class = \ltrim($classArg->value, '\\');
+        } elseif ($classArg instanceof StaticAccess && \strcasecmp($classArg->name, 'class') === 0) {
+            $class = \ltrim($classArg->class, '\\');
+        } else {
+            return;
+        }
+        $arg = $infer->of($e->args[0]);
+        $member = $idx->lookupMember($class, $nameArg->value, $isInvoke ? 'method' : 'prop');
+        if ($member === null) { return; }
+        if ($isInvoke) {
+            if ($member->isStatic && $arg->kind === Ty::KIND_OBJECT) {
+                $this->warn($e->span, 'Calling ReflectionMethod::' . ($call === 'invoke' ? 'invoke' : 'invokeArgs')
+                    . '() for static method ' . $class . '::' . $nameArg->value . '() does not need an object parameter');
+            }
+            return;
+        }
+        $write = 'Calling ReflectionProperty::' . ($call === 'setvalue' ? 'setValue' : 'setRawValue') . '() with a ';
+        if ($member->isStatic) {
+            if ($call === 'setvalue' && \count($e->args) > 1 && \in_array($arg->kind, [Ty::KIND_STRING, Ty::KIND_INT, Ty::KIND_FLOAT, Ty::KIND_BOOL, Ty::KIND_ARRAY_], true)) {
+                $this->warn($e->span, $write . '1st argument which is not null or an object is deprecated');
+            }
+        } elseif ($arg->kind === Ty::KIND_OBJECT && $arg->className !== '' && $idx->findClass($arg->className) !== null
+            && !$idx->isSubtype($arg->className, $member->declClass)) {
+            $this->warn($e->span, $write . 'given object that is not an instance of the class this property was declared in is deprecated');
         }
     }
 

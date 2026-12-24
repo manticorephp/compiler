@@ -1003,18 +1003,20 @@ final class Parser
         $final = false;
         $abstract = false;
         $readonly = false;
+        $setVisibility = '';
         while ($this->peek()->kind === TokenKind::Keyword) {
             $kw = strtolower($this->peek()->lexeme);
             if ($kw === 'public' || $kw === 'protected' || $kw === 'private') {
                 $this->advance();
                 // PHP 8.4 asymmetric visibility: `public private(set)` scopes the
-                // WRITE visibility separately. The `(set)` suffix is parsed and
-                // (for now) not enforced. A `(` that is NOT `(set)` is a DNF type
+                // WRITE visibility separately. The `(set)` suffix is recorded for
+                // reflection, not enforced. A `(` that is NOT `(set)` is a DNF type
                 // (`public (X&Y) $p`) — leave it for the type-hint parser.
                 if ($this->isSetVisibilitySuffix()) {
                     $this->advance(); // '('
                     $this->advance(); // 'set'
                     $this->advance(); // ')'
+                    $setVisibility = $kw;
                 } else {
                     $visibility = $kw;
                 }
@@ -1027,7 +1029,7 @@ final class Parser
             if ($kw === 'readonly') { $readonly = true; $this->advance(); continue; }
             break;
         }
-        return new MemberModifiers($visibility, $static, $final, $abstract, $readonly);
+        return new MemberModifiers($visibility, $static, $final, $abstract, $readonly, $setVisibility);
     }
 
     /**
@@ -1072,6 +1074,7 @@ final class Parser
                 $out === [] && $first !== null ? $this->endFrom($span, $first) : $this->endFrom($span, $varTok),
                 $docComment,
                 $hooks,
+                $modifiers->setVisibility,
             );
             $out[\count($out) - 1]->useAliases = $this->useAliases;
             if ($last) { return $out; }
@@ -1328,6 +1331,7 @@ final class Parser
     private function parseParam(): Param
     {
         $startSpan = $this->span();
+        $startPos = $this->pos;
         $doc = $this->docCommentByPos[(string)$this->pos] ?? null;
         $attrs = $this->collectAttributes();
         $doc ??= $this->docCommentByPos[(string)$this->pos] ?? null;
@@ -1335,6 +1339,7 @@ final class Parser
         // Constructor property promotion modifiers and readonly flag.
         $promoted = '';
         $promotedReadonly = false;
+        $setVisibility = '';
         while ($this->peek()->kind === TokenKind::Keyword) {
             $kw = strtolower($this->peek()->lexeme);
             if ($kw === 'public' || $kw === 'protected' || $kw === 'private') {
@@ -1346,7 +1351,7 @@ final class Parser
                     $this->advance(); // '('
                     $this->advance(); // 'set'
                     $this->advance(); // ')'
-                    if ($promoted === '') { $promoted = $kw; }
+                    $setVisibility = $kw;
                 } else {
                     $promoted = $kw;
                 }
@@ -1359,6 +1364,8 @@ final class Parser
             }
             break;
         }
+        // `private(set) int $x` or `readonly int $x` alone promotes a PUBLIC property.
+        if ($promoted === '' && ($setVisibility !== '' || $promotedReadonly)) { $promoted = 'public'; }
 
         $typeHint = null;
         if (
@@ -1383,6 +1390,10 @@ final class Parser
         if ($this->match(TokenKind::Equals)) {
             $default = $this->parseExpression();
         }
+        // php keeps the LAST doc comment of the parameter, up to its closing `,` / `)`.
+        for ($i = $startPos + 1; $i <= $this->pos; $i++) {
+            $doc = $this->docCommentByPos[(string)$i] ?? $doc;
+        }
         return new Param(
             $name,
             $typeHint,
@@ -1394,6 +1405,7 @@ final class Parser
             $attrs,
             $this->end($startSpan),
             $doc,
+            $setVisibility,
         );
     }
 
