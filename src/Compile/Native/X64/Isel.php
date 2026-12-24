@@ -794,6 +794,22 @@ final class Isel
             $this->writeBack($op->dst, $d);
             return;
         }
+        if ($o === 'sel') {
+            // (mov and a reload leave the flags alone; an integer compare: one condition code)
+            $cc = $this->compare($op);
+            $n = \count($op->srcs);
+            $a = $this->src($op->srcs[$n - 2], self::R11);
+            $b = $this->src($op->srcs[$n - 1], self::RAX);
+            $d = $this->dstReg($op->dst);
+            if ($d === $a) {
+                $this->i('cmov', [$d, $b], $cc ^ 1);
+            } else {
+                $this->mov($d, $b);
+                $this->i('cmov', [$d, $a], $cc);
+            }
+            $this->writeBack($op->dst, $d);
+            return;
+        }
         if ($o === 'call' || $o === 'calli') {
             $this->call($op);
             return;

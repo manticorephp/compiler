@@ -81,6 +81,13 @@ $main = [
     i('cmp', [21, 22]),
     i('cset', [19], LT),
     ...prn(19),
+    // csel, both ways: 3 < 5 -> 3, then 5
+    i('cmp', [21, 22]),
+    i('csel', [19, 21, 22], LT),
+    ...prn(19),
+    i('cmp', [22, 21]),
+    i('csel', [19, 21, 22], LT),
+    ...prn(19),
     i('cmpi', [21], 3),
     i('bcond', [], NE, '.L3'),
     i('cset', [19], NE),
@@ -180,7 +187,7 @@ $rdata = ['rw' => \pack('P', 100)];
 $relocs = ['tab' => [0 => 'twice', 8 => 'fmt']];
 ObjectWriter::writeObject("$dir/t.o", $fns, $cdata, [], $pdata, $rdata, $relocs);
 
-$expected = \implode("\n", [15, -7, 0x123456789ABCDEF0, 14, 2, 42, 1, 0, 8, 14, 6, 1024, -128, 84, 1024, 15, -128, 1, 1, 4101, 42, 7, 1, 105]) . "\n";
+$expected = \implode("\n", [15, -7, 0x123456789ABCDEF0, 14, 2, 42, 1, 3, 5, 0, 8, 14, 6, 1024, -128, 84, 1024, 15, -128, 1, 1, 4101, 42, 7, 1, 105]) . "\n";
 
 
 \exec('cd ' . \escapeshellarg($dir) . ' && cc t.o -o t 2>&1 && ./t 2>&1 | head -c 4000', $lines, $rc);

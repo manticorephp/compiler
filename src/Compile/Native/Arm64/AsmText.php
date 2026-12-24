@@ -133,7 +133,8 @@ final class AsmText
             case 'negs':
                 return "\tnegs " . $x(0) . ', ' . $x(1);
             case 'csneg':
-                return "\tcsneg " . $x(0) . ', ' . $x(1) . ', ' . $x(2) . ', ' . self::CONDS[$in->imm];
+            case 'csel':
+                return "\t" . $op . ' ' . $x(0) . ', ' . $x(1) . ', ' . $x(2) . ', ' . self::CONDS[$in->imm];
             case 'cmp':
                 return "\tcmp " . $x(0) . ', ' . $x(1);
             case 'cmpi':

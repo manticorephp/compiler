@@ -11,7 +11,7 @@ namespace Compile\Native;
  */
 final class PartCache
 {
-    private const FORMAT = 'npc8';
+    private const FORMAT = 'npc9';
     /** other compiler identities whose entries survive a new identity's first open, most recently written first */
     private const KEEP = 3;
     /** The machine code of an entry whose function was inlined everywhere and never selected */
@@ -175,7 +175,7 @@ final class PartCache
         'and' => 'and', 'orr' => 'orr', 'eor' => 'eor', 'addi' => 'addi', 'subi' => 'subi', 'lsli' => 'lsli',
         'lsri' => 'lsri', 'asri' => 'asri', 'andi' => 'andi', 'orri' => 'orri', 'eori' => 'eori', 'smulh' => 'smulh',
         'umulh' => 'umulh', 'msub' => 'msub', 'shr' => 'shr', 'smod2' => 'smod2', 'shl' => 'shl', 'sar' => 'sar',
-        'div' => 'div', 'mod' => 'mod', 'neg' => 'neg', 'not' => 'not', 'bnot' => 'bnot', 'cset' => 'cset', 'eqany' => 'eqany',
+        'div' => 'div', 'mod' => 'mod', 'neg' => 'neg', 'not' => 'not', 'bnot' => 'bnot', 'cset' => 'cset', 'sel' => 'sel', 'eqany' => 'eqany',
         'veqw' => 'veqw', 'vfindb' => 'vfindb', 'vhighb' => 'vhighb', 'vcntb' => 'vcntb', 'vsetb' => 'vsetb', 'vrepb' => 'vrepb', 'vflipb' => 'vflipb', 'vrev16b' => 'vrev16b', 'vtbl64b' => 'vtbl64b',
         'vtbl128b' => 'vtbl128b', 'crc32' => 'crc32',
         'fconst' => 'fconst', 'fadd' => 'fadd', 'fsub' => 'fsub', 'fmul' => 'fmul', 'fdiv' => 'fdiv',

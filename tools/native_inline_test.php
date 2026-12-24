@@ -353,19 +353,18 @@ final class Interp
                     case 'br': $bi = $op->t1; continue 3;
                     case 'ovf':
                         $x0 = $v(0);
-                        $y0 = $op->sym === 'add' ? $v(1) : wadd(~$v(1), 1);
+                        $y = $op->hasImm ? $op->imm : $v(1);
+                        $y0 = $op->sym === 'add' ? $y : wadd(~$y, 1);
                         $res = wadd($x0, $y0);
                         $over = $op->sym === 'add'
-                            ? (($x0 < 0) === ($v(1) < 0) && ($res < 0) !== ($x0 < 0))
-                            : (($x0 < 0) !== ($v(1) < 0) && ($res < 0) !== ($x0 < 0));
+                            ? (($x0 < 0) === ($y < 0) && ($res < 0) !== ($x0 < 0))
+                            : (($x0 < 0) !== ($y < 0) && ($res < 0) !== ($x0 < 0));
                         $r[$op->dst] = $res;
                         $bi = $over ? $op->t1 : $op->t2;
                         continue 3;
+                    case 'sel': $k = \count($s) - 2; $r[$op->dst] = $v(holds($op->cond, $v(0), $op->hasImm ? $op->imm : $v(1)) ? $k : $k + 1); break;
                     case 'cbr':
-                        $c = match ($op->cond) { 'lt' => $v(0) < ($op->hasImm ? $op->imm : $v(1)), 'ge' => $v(0) >= ($op->hasImm ? $op->imm : $v(1)),
-                            'eq' => $v(0) === ($op->hasImm ? $op->imm : $v(1)), 'ne' => $v(0) !== ($op->hasImm ? $op->imm : $v(1)),
-                            'gt' => $v(0) > ($op->hasImm ? $op->imm : $v(1)), 'le' => $v(0) <= ($op->hasImm ? $op->imm : $v(1)),
-                            default => throw new \RuntimeException('cond ' . $op->cond) };
+                        $c = holds($op->cond, $v(0), $op->hasImm ? $op->imm : $v(1));
                         $bi = $c ? $op->t1 : $op->t2;
                         continue 3;
                     default: throw new \RuntimeException('interp: op ' . $op->op);
@@ -374,6 +373,12 @@ final class Interp
             throw new \RuntimeException('fell off block ' . $bi . ' of ' . $sym);
         }
     }
+}
+
+function holds(string $cond, int $a, int $b): bool
+{
+    return match ($cond) { 'lt' => $a < $b, 'ge' => $a >= $b, 'eq' => $a === $b, 'ne' => $a !== $b, 'gt' => $a > $b, 'le' => $a <= $b,
+        default => throw new \RuntimeException('cond ' . $cond) };
 }
 
 /** @param LirFunc[] $fns */

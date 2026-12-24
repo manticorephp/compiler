@@ -859,6 +859,17 @@ final class Isel
             $this->writeBack($op->dst, $d);
             return;
         }
+        if ($o === 'sel') {
+            // (a reload of a spilled value leaves the flags alone)
+            $this->compare($op);
+            $n = \count($op->srcs);
+            $a = $this->src($op->srcs[$n - 2], 16);
+            $b = $this->src($op->srcs[$n - 1], 17);
+            $d = $this->dstReg($op->dst);
+            $this->i('csel', [$d, $a, $b], self::COND[$op->cond]);
+            $this->writeBack($op->dst, $d);
+            return;
+        }
         if ($o === 'call' || $o === 'calli') {
             $this->call($op);
             return;
