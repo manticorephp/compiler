@@ -311,6 +311,11 @@ A `string` parameter also takes an address of C memory (`\Ffi\Ptr`, `int`): noth
 The binding must see that type, so call it by name. Through a first-class callable (`strnlen(...)`) or any PHP `string`
 variable the address passes for a PHP string.
 
+An address that is already typed `string` is treated as a PHP string: one that reached `string` through a first-class
+callable (LLVM), or C memory a binding declares as returning `string`. Handing it to a `string` parameter can **corrupt
+memory or crash**: the clearing after the call writes into the bytes in front of the block, which are not a string header
+(another block, allocator data, an unmapped page). Declare such a result `\Ffi\Ptr` and copy it into a PHP string.
+
 `substr` and friends allocate a properly headered string; the raw `calloc` block is left alone
 (the compiler does not refcount FFI-call results). Returning the raw buffer directly would let
 `rc_release` run on a header-less block and corrupt the heap.
