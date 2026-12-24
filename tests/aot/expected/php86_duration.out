@@ -1,0 +1,125 @@
+object(Time\Duration)#1 (3) {
+  ["seconds"]=>
+  int(3)
+  ["nanoseconds"]=>
+  int(5)
+  ["negative"]=>
+  bool(false)
+}
+Time\Duration Object
+(
+    [seconds] => 3
+    [nanoseconds] => 5
+    [negative] => 
+)
+
+\Time\Duration::__set_state(array(
+   'seconds' => 3,
+   'nanoseconds' => 5,
+   'negative' => false,
+))
+{"seconds":3,"nanoseconds":5,"negative":false}
+array(3) {
+  ["seconds"]=>
+  int(3)
+  ["nanoseconds"]=>
+  int(5)
+  ["negative"]=>
+  bool(false)
+}
+array(3) {
+  ["seconds"]=>
+  int(3)
+  ["nanoseconds"]=>
+  int(5)
+  ["negative"]=>
+  bool(false)
+}
+O:13:"Time\Duration":3:{s:7:"seconds";i:3;s:11:"nanoseconds";i:5;s:8:"negative";b:0;}
+Time\Duration Object
+(
+    [seconds] => 3
+    [nanoseconds] => 5
+    [negative] => 
+)
+Time\Duration Object
+(
+    [seconds] => 3
+    [nanoseconds] => 5
+    [negative] => 
+)
+
+neg s: ValueError Time\Duration::fromSeconds(): Argument #1 ($seconds) must be greater than or equal to 0
+neg ns: ValueError Time\Duration::fromSeconds(): Argument #2 ($nanoseconds) must be greater than or equal to 0
+big ns: ValueError Time\Duration::fromSeconds(): Argument #2 ($nanoseconds) must be less than 1_000_000_000
+edge: 9223372035,999999999,false
+over: Time\TimeException The maximum representable range is 9_223_372_035 seconds (roughly 292 years)
+ns edge: 9223372035,999999999,false
+ns over: Time\TimeException The maximum representable range is 9_223_372_035 seconds (roughly 292 years)
+ns 0: 0,0,false
+us 0: 0,0,false
+ms 0: 0,0,false
+min 0: 0,0,false
+h 0: 0,0,false
+ns 1: 0,1,false
+us 1: 0,1000,false
+ms 1: 0,1000000,false
+min 1: 60,0,false
+h 1: 3600,0,false
+ns 1500: 0,1500,false
+us 1500: 0,1500000,false
+ms 1500: 1,500000000,false
+min 1500: 90000,0,false
+h 1500: 5400000,0,false
+ns -1500: ValueError Time\Duration::fromNanoseconds(): Argument #1 ($nanoseconds) must be greater than or equal to 0
+us -1500: ValueError Time\Duration::fromMicroseconds(): Argument #1 ($microseconds) must be greater than or equal to 0
+ms -1500: ValueError Time\Duration::fromMilliseconds(): Argument #1 ($milliseconds) must be greater than or equal to 0
+min -1500: ValueError Time\Duration::fromMinutes(): Argument #1 ($minutes) must be greater than or equal to 0
+h -1500: ValueError Time\Duration::fromHours(): Argument #1 ($hours) must be greater than or equal to 0
+ns 9223372036854775807: Time\TimeException The maximum representable range is 9_223_372_035 seconds (roughly 292 years)
+us 9223372036854775807: Time\TimeException The maximum representable range is 9_223_372_035 seconds (roughly 292 years)
+ms 9223372036854775807: Time\TimeException The maximum representable range is 9_223_372_035 seconds (roughly 292 years)
+min 9223372036854775807: Time\TimeException The maximum representable range is 9_223_372_035 seconds (roughly 292 years)
+h 9223372036854775807: Time\TimeException The maximum representable range is 9_223_372_035 seconds (roughly 292 years)
+add: 5,4,false
+sub: 1,6,false
+sub2: 1,6,true
+addneg: 1,6,true
+subneg: 5,4,true
+zneg: 0,0,false
+negate: 3,5,true
+abs: 3,5,false
+add over: Time\TimeException The maximum representable range is 9_223_372_035 seconds (roughly 292 years)
+sub over: Time\TimeException The maximum representable range is 9_223_372_035 seconds (roughly 292 years)
+mul 0: 0,0,false
+div 0: DivisionByZeroError Division by zero
+ndiv 0: DivisionByZeroError Division by zero
+mul 1: 3,5,false
+div 1: 3,5,false
+ndiv 1: 3,5,true
+mul 2: 6,10,false
+div 2: 1,500000002,false
+ndiv 2: 1,500000002,true
+mul 3: 9,15,false
+div 3: 1,1,false
+ndiv 3: 1,1,true
+mul -1: ValueError Time\Duration::multiplyBy(): Argument #1 ($factor) must be greater than or equal to 0
+div -1: ValueError Time\Duration::divideBy(): Argument #1 ($divisor) must be greater than or equal to 0
+ndiv -1: ValueError Time\Duration::divideBy(): Argument #1 ($divisor) must be greater than or equal to 0
+mul 1000000: 3000000,5000000,false
+div 1000000: 0,3000,false
+ndiv 1000000: 0,3000,true
+mul 9223372036854775807: Time\TimeException Failed to create a Time\Duration: Integer Overflow
+div 9223372036854775807: 0,0,false
+ndiv 9223372036854775807: 0,0,false
+mul range: Time\TimeException The maximum representable range is 9_223_372_035 seconds (roughly 292 years)
+mul int: Time\TimeException Failed to create a Time\Duration: Integer Overflow
+mul zero: 0,0,false
+w: Error Cannot modify readonly property Time\Duration::$seconds
+dyn: Error Cannot create dynamic property Time\Duration::$zz
+Call to private Time\Duration::__construct() from global scope
+unserialize: 1,2,true
+unserialize: Exception Invalid serialization data for Time\Duration object
+unserialize: Exception Invalid serialization data for Time\Duration object
+unserialize: Exception Invalid serialization data for Time\Duration object
+bool(true)

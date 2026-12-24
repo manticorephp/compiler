@@ -548,7 +548,7 @@ class DateTime implements DateTimeInterface
         return $this->us;
     }
 
-    public function setMicrosecond(int $microsecond): DateTime
+    public function setMicrosecond(int $microsecond): static
     {
         if ($microsecond < 0 || $microsecond > 999999) {
             throw new DateRangeError('DateTime::setMicrosecond(): Argument #1 ($microsecond) must be between 0 and 999999, ' . $microsecond . ' given');
@@ -654,7 +654,7 @@ class DateTime implements DateTimeInterface
         return \__mc_dt_init_from_format($d, $format, $datetime, $timezone) ? $d : false;
     }
 
-    public static function createFromImmutable(DateTimeImmutable $object): DateTime
+    public static function createFromImmutable(DateTimeImmutable $object): static
     {
         $d = \__mc_new_uninit(static::class);
         $d->__mcInit('@' . $object->getTimestamp(), new DateTimeZone($object->__mcZoneName()));
@@ -663,7 +663,7 @@ class DateTime implements DateTimeInterface
         return $d;
     }
 
-    public static function createFromInterface(DateTimeInterface $object): DateTime
+    public static function createFromInterface(DateTimeInterface $object): static
     {
         $d = \__mc_new_uninit(static::class);
         $d->__mcInit('@' . $object->getTimestamp(), new DateTimeZone($object->__mcZoneName()));
@@ -764,7 +764,7 @@ class DateTimeImmutable implements DateTimeInterface
     }
 
     /** @param array<string,mixed> $array */
-    public static function __set_state(array $array): DateTimeImmutable
+    public static function __set_state(array $array): static
     {
         $d = new DateTimeImmutable('@0');
         $d->__unserialize($array);
@@ -782,7 +782,7 @@ class DateTimeImmutable implements DateTimeInterface
         return $this->ts;
     }
 
-    public function setTimestamp(int $timestamp): DateTimeImmutable
+    public function setTimestamp(int $timestamp): static
     {
         $c = clone $this;
         $c->__mcSet($timestamp, 0);
@@ -794,7 +794,7 @@ class DateTimeImmutable implements DateTimeInterface
         return $this->us;
     }
 
-    public function setMicrosecond(int $microsecond): DateTimeImmutable
+    public function setMicrosecond(int $microsecond): static
     {
         if ($microsecond < 0 || $microsecond > 999999) {
             throw new DateRangeError('DateTimeImmutable::setMicrosecond(): Argument #1 ($microsecond) must be between 0 and 999999, ' . $microsecond . ' given');
@@ -817,7 +817,7 @@ class DateTimeImmutable implements DateTimeInterface
         return new DateTimeZone($this->zname);
     }
 
-    public function setTimezone(DateTimeZone $timezone): DateTimeImmutable
+    public function setTimezone(DateTimeZone $timezone): static
     {
         $c = clone $this;
         $c->__mcSetZone($timezone->getName(), $timezone->__mcId(), $timezone->__mcType(), $timezone->__mcOffset());
@@ -832,28 +832,28 @@ class DateTimeImmutable implements DateTimeInterface
         $this->zoff = $off;
     }
 
-    public function setDate(int $year, int $month, int $day): DateTimeImmutable
+    public function setDate(int $year, int $month, int $day): static
     {
         $c = clone $this;
         $c->__mcSet(\__mc_dt_setdate($this->ts, $this->zid, $this->ztype, $this->zoff, $year, $month, $day), $this->us);
         return $c;
     }
 
-    public function setISODate(int $year, int $week, int $dayOfWeek = 1): DateTimeImmutable
+    public function setISODate(int $year, int $week, int $dayOfWeek = 1): static
     {
         $c = clone $this;
         $c->__mcSet(\__mc_dt_setisodate($this->ts, $this->zid, $this->ztype, $this->zoff, $year, $week, $dayOfWeek), $this->us);
         return $c;
     }
 
-    public function setTime(int $hour, int $minute, int $second = 0, int $microsecond = 0): DateTimeImmutable
+    public function setTime(int $hour, int $minute, int $second = 0, int $microsecond = 0): static
     {
         $c = clone $this;
         $c->__mcSet(\__mc_dt_settime($this->ts, $this->zid, $this->ztype, $this->zoff, $hour, $minute, $second), $microsecond);
         return $c;
     }
 
-    public function modify(string $modifier): DateTimeImmutable
+    public function modify(string $modifier): static
     {
         $t = \__mc_dt_modify($this->ts, $this->zid, $this->ztype, $this->zoff, $modifier);
         if ($t === \__mc_dt_fail()) {
@@ -864,7 +864,7 @@ class DateTimeImmutable implements DateTimeInterface
         return $c;
     }
 
-    public function add(DateInterval $interval): DateTimeImmutable
+    public function add(DateInterval $interval): static
     {
         $c = clone $this;
         $c->__mcSet(\__mc_dt_shift($this->ts, $this->zid, $this->ztype, $this->zoff,
@@ -873,7 +873,7 @@ class DateTimeImmutable implements DateTimeInterface
         return $c;
     }
 
-    public function sub(DateInterval $interval): DateTimeImmutable
+    public function sub(DateInterval $interval): static
     {
         $c = clone $this;
         $c->__mcSet(\__mc_dt_shift($this->ts, $this->zid, $this->ztype, $this->zoff,
@@ -911,7 +911,7 @@ class DateTimeImmutable implements DateTimeInterface
         return \__mc_dt_init_from_format($d, $format, $datetime, $timezone) ? $d : false;
     }
 
-    public static function createFromMutable(DateTime $object): DateTimeImmutable
+    public static function createFromMutable(DateTime $object): static
     {
         $d = \__mc_new_uninit(static::class);
         $d->__mcInit('@' . $object->getTimestamp(), new DateTimeZone($object->__mcZoneName()));
@@ -920,7 +920,7 @@ class DateTimeImmutable implements DateTimeInterface
         return $d;
     }
 
-    public static function createFromInterface(DateTimeInterface $object): DateTimeImmutable
+    public static function createFromInterface(DateTimeInterface $object): static
     {
         $d = \__mc_new_uninit(static::class);
         $d->__mcInit('@' . $object->getTimestamp(), new DateTimeZone($object->__mcZoneName()));

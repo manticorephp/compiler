@@ -5146,6 +5146,8 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
     $bcmathSrc = prelude_src_or_empty("bcmath.php");
     // Manticore\Overloadable — operator-overloading interface, demand-gated on the qualifier (and by BcMath\Number).
     $overloadSrc = prelude_src_or_empty("overloadable.php");
+    // PHP 8.6 Time\Duration — DEMAND-GATED on the `Time` qualifier.
+    $timeSrc = prelude_src_or_empty("time.php");
     if ($dsSrc !== "" && $dsMapSrc !== "") {
         $dsSrc .= "\n" . $dsMapSrc;
     }
@@ -5396,6 +5398,8 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
     $useDs = $demand->mentions('Ds');
     $useRandom = $demand->mentions('Random');
     $useBcmath = $demand->mentions('BcMath');
+    $useTime = ($demand->dynClassLookup() && !CompileArgs::$emitLibrary)
+        || $demand->mentionsAny(['Duration', 'TimeException']);
     $useOverload = $useBcmath || $demand->mentions('Overloadable');
     // Filter\ exceptions are UNCONDITIONAL: the stdlib's filter_var() throws one by name
     // (`new $cls`) and the stdlib build cannot see a demand-gated prelude class.
@@ -6008,6 +6012,7 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         $lower->httpSrc = $useHttp ? $httpSrc : "";
         $lower->wsSrc = $useWs ? $wsSrc : "";
         $lower->dsSrc = $useDs ? $dsSrc : "";
+        $lower->timeSrc = $useTime ? $timeSrc : "";
         $lower->randomSrc = $useRandom ? $randomSrc : "";
         $lower->bcmathSrc = $useBcmath ? $bcmathSrc : "";
         $lower->overloadSrc = $useOverload ? $overloadSrc : "";
