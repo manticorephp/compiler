@@ -21,7 +21,7 @@ at run time with `Call to undefined function`.
 
 ## Summary
 
-Functions **1245 / 2192** · classes **250 / 370** · codegen builtins 297 · lowered 50 · stdlib globals 1365 · prelude globals 1482
+Functions **1245 / 2192** · classes **253 / 370** · codegen builtins 297 · lowered 50 · stdlib globals 1369 · prelude globals 1482
 
 | Extension | Functions | Classes | Coverage |
 |---|---|---|---|
@@ -51,7 +51,7 @@ Functions **1245 / 2192** · classes **250 / 370** · codegen builtins 297 · lo
 | [mbstring](#mbstring) | 40 / 65 | 0 / 0 | 62% |
 | [mysqli](#mysqli) | 107 / 107 | 6 / 6 | 100% |
 | [odbc](#odbc) | 0 / 48 | 0 / 2 | 0% |
-| [openssl](#openssl) | 63 / 64 | 3 / 6 | 94% |
+| [openssl](#openssl) | 63 / 64 | 6 / 6 | 99% |
 | [pcntl](#pcntl) | 14 / 25 | 0 / 1 | 54% |
 | [pcre](#pcre) | 10 / 11 | 0 / 0 | 91% |
 | [PDO](#pdo) | 0 / 1 | 4 / 4 | 80% |
@@ -154,6 +154,10 @@ Functions: `Manticore\Sapi\contextDrop` `Manticore\Sapi\contextSwitch` `Manticor
 
 Types: `Manticore\Sapi\Context`
 
+#### `Openssl\`
+
+Types: `Openssl\OpensslException` `Openssl\Psk` `Openssl\Session`
+
 #### `Process\` — [superset.md#14-process-model--process](superset.md#14-process-model--process)
 
 Functions: `Process\cores` `Process\fork` `Process\pid` `Process\ppid` `Process\supervise` `Process\workers`
@@ -174,7 +178,7 @@ Types: `Time\Duration` `Time\TimeException`
 
 #### `Runtime\*` — internal
 
-427 functions and 2 types under `Runtime\Libc`, `Runtime\Pcre`, `Runtime\Openssl`,
+444 functions and 2 types under `Runtime\Libc`, `Runtime\Pcre`, `Runtime\Openssl`,
 `Runtime\Iconv`, `Runtime\Crypto`, `Runtime\Stdlib`: the libc / PCRE2 / OpenSSL bindings the
 stdlib is written over (`src/Runtime/*.php`). Not user API; listed only by count.
 
@@ -189,7 +193,7 @@ Functions (51): `array_fill__int`<sup>s</sup> `cstr_to_str`<sup>b</sup> `fn_to_p
 
 Types (3): `FdPollHandle` `FiberExit` `Resource`
 
-Internal helpers (`__*`, `manticore_*`, `mc_*`): 1876 — not user API.
+Internal helpers (`__*`, `manticore_*`, `mc_*`): 1880 — not user API.
 
 ## Per extension
 
@@ -549,21 +553,19 @@ Classes: `Odbc\Connection` `Odbc\Result`
 
 ### openssl
 
-Functions 63 / 64 · classes 3 / 6
+Functions 63 / 64 · classes 6 / 6
 
-<details><summary>implemented (66)</summary>
+<details><summary>implemented (69)</summary>
 
 `openssl_cipher_iv_length`<sup>s</sup> `openssl_cipher_key_length`<sup>s</sup> `openssl_cms_decrypt`<sup>p</sup> `openssl_cms_encrypt`<sup>p</sup> `openssl_cms_read`<sup>p</sup> `openssl_cms_sign`<sup>p</sup> `openssl_cms_verify`<sup>p</sup> `openssl_csr_export`<sup>p</sup> `openssl_csr_export_to_file`<sup>p</sup> `openssl_csr_get_public_key`<sup>p</sup> `openssl_csr_get_subject`<sup>p</sup> `openssl_csr_new`<sup>p</sup> `openssl_csr_sign`<sup>p</sup> `openssl_decrypt`<sup>s</sup> `openssl_dh_compute_key`<sup>p</sup> `openssl_digest`<sup>s</sup> `openssl_encrypt`<sup>s</sup> `openssl_error_string`<sup>s</sup> `openssl_get_cert_locations`<sup>s</sup> `openssl_get_cipher_methods`<sup>s</sup> `openssl_get_curve_names`<sup>s</sup> `openssl_get_md_methods`<sup>s</sup> `openssl_get_privatekey`<sup>p</sup> `openssl_get_publickey`<sup>p</sup> `openssl_open`<sup>p</sup> `openssl_pbkdf2`<sup>s</sup> `openssl_pkcs12_export`<sup>p</sup> `openssl_pkcs12_export_to_file`<sup>p</sup> `openssl_pkcs12_read`<sup>p</sup> `openssl_pkcs7_decrypt`<sup>p</sup> `openssl_pkcs7_encrypt`<sup>p</sup> `openssl_pkcs7_read`<sup>p</sup> `openssl_pkcs7_sign`<sup>p</sup> `openssl_pkcs7_verify`<sup>p</sup> `openssl_pkey_derive`<sup>p</sup> `openssl_pkey_export`<sup>p</sup> `openssl_pkey_export_to_file`<sup>p</sup> `openssl_pkey_free`<sup>p</sup> `openssl_pkey_get_details`<sup>p</sup> `openssl_pkey_get_private`<sup>p</sup> `openssl_pkey_get_public`<sup>p</sup> `openssl_pkey_new`<sup>p</sup> `openssl_private_decrypt`<sup>p</sup> `openssl_private_encrypt`<sup>p</sup> `openssl_public_decrypt`<sup>p</sup> `openssl_public_encrypt`<sup>p</sup> `openssl_random_pseudo_bytes`<sup>s</sup> `openssl_seal`<sup>p</sup> `openssl_sign`<sup>p</sup> `openssl_spki_export`<sup>p</sup> `openssl_spki_export_challenge`<sup>p</sup> `openssl_spki_new`<sup>p</sup> `openssl_spki_verify`<sup>p</sup> `openssl_verify`<sup>p</sup> `openssl_x509_check_private_key`<sup>p</sup> `openssl_x509_checkpurpose`<sup>p</sup> `openssl_x509_export`<sup>p</sup> `openssl_x509_export_to_file`<sup>p</sup> `openssl_x509_fingerprint`<sup>p</sup> `openssl_x509_free`<sup>p</sup> `openssl_x509_parse`<sup>p</sup> `openssl_x509_read`<sup>p</sup> `openssl_x509_verify`<sup>p</sup>
 
-Classes: `OpenSSLAsymmetricKey` `OpenSSLCertificate` `OpenSSLCertificateSigningRequest`
+Classes: `Openssl\OpensslException` `Openssl\Psk` `Openssl\Session` `OpenSSLAsymmetricKey` `OpenSSLCertificate` `OpenSSLCertificateSigningRequest`
 
 </details>
 
-<details><summary>missing (4)</summary>
+<details><summary>missing (1)</summary>
 
 `openssl_free_key`
-
-Classes: `Openssl\OpensslException` `Openssl\Psk` `Openssl\Session`
 
 </details>
 

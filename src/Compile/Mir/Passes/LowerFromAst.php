@@ -553,6 +553,8 @@ final class LowerFromAst implements Pass
     /** ext/openssl, the certificate-reading half — DEMAND-GATED. Pure DER, no
      *  libcrypto; carries OpenSSLAsymmetricKey, so closed-world analysis wants it. */
     public string $opensslSrc = '';
+    /** `Openssl\` classes (prelude/openssl_classes.php) — DEMAND-GATED on the `Openssl` namespace segment. */
+    public string $opensslClassesSrc = '';
     /** ext/intl over the host ICU (prelude/intl.php) — DEMAND-GATED; links libicu. */
     public string $intlSrc = '';
     /** WeakMap + WeakReference (prelude/weak.php) — DEMAND-GATED on either

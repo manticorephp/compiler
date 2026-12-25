@@ -108,6 +108,11 @@ Array
             [keyUsage] => Digital Signature, Certificate Sign
         )
 
+    [criticalExtensions] => Array
+        (
+            [0] => basicConstraints
+        )
+
 )
 Array
 (
@@ -216,6 +221,11 @@ Array
             [subjectAltName] => DNS:example.test, DNS:www.example.test
             [basicConstraints] => CA:TRUE
             [keyUsage] => Digital Signature, Certificate Sign
+        )
+
+    [criticalExtensions] => Array
+        (
+            [0] => basicConstraints
         )
 
 )

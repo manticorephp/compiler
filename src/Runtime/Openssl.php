@@ -122,3 +122,34 @@ function shutdown(int $ssl): int {}
 // (SSL_set_fd does not take ownership), so the fd is closed separately.
 #[Library('ssl'), Symbol('SSL_free')]
 function sslFree(int $ssl): void {}
+
+// SSL_SESSION, for Openssl\Session. PEM text crosses the boundary, as for keys: no SSL_SESSION* outlives a call.
+#[Library('ssl'), Symbol('PEM_read_bio_SSL_SESSION')]
+function pemReadSession(int $bio, \Ffi\Ptr $x, \Ffi\Ptr $cb, \Ffi\Ptr $u): int {}
+#[Library('ssl'), Symbol('PEM_write_bio_SSL_SESSION'), CType('int')]
+function pemWriteSession(int $bio, int $session): int {}
+// d2i/i2d take `unsigned char **`: an 8-byte cell holding the cursor, or NULL to ask for the length.
+#[Library('ssl'), Symbol('d2i_SSL_SESSION')]
+function d2iSession(\Ffi\Ptr $a, \Ffi\Ptr $pp, int $len): int {}
+#[Library('ssl'), Symbol('i2d_SSL_SESSION'), CType('int')]
+function i2dSession(int $session, \Ffi\Ptr $pp): int {}
+#[Library('ssl'), Symbol('SSL_SESSION_free')]
+function sessionFree(int $session): void {}
+#[Library('ssl'), Symbol('SSL_SESSION_get_id')]
+function sessionGetId(int $session, \Ffi\Ptr $len): \Ffi\Ptr {}
+#[Library('ssl'), Symbol('SSL_SESSION_is_resumable'), CType('int')]
+function sessionIsResumable(int $session): int {}
+#[Library('ssl'), Symbol('SSL_SESSION_get_timeout')]
+function sessionGetTimeout(int $session): int {}
+#[Library('ssl'), Symbol('SSL_SESSION_get_time')]
+function sessionGetTime(int $session): int {}
+#[Library('ssl'), Symbol('SSL_SESSION_get_protocol_version'), CType('int')]
+function sessionGetProtocolVersion(int $session): int {}
+#[Library('ssl'), Symbol('SSL_SESSION_get0_cipher')]
+function sessionGetCipher(int $session): int {}
+#[Library('ssl'), Symbol('SSL_CIPHER_get_name')]
+function cipherName(int $cipher): \Ffi\Ptr {}
+#[Library('ssl'), Symbol('SSL_SESSION_has_ticket'), CType('int')]
+function sessionHasTicket(int $session): int {}
+#[Library('ssl'), Symbol('SSL_SESSION_get_ticket_lifetime_hint')]
+function sessionGetTicketLifetimeHint(int $session): int {}
