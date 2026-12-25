@@ -631,14 +631,23 @@ class UConverter
         if ($options !== null && $options !== []) {
             if (isset($options["from_subst"]) && \is_string($options["from_subst"])) {
                 $fs = $options["from_subst"];
-                \__mc_icu_ucnv_setSubstChars($src, $fs, \strlen($fs) & 0x7F, $e);
-                $err = \peek_i32($e, 0);
+                // ICU takes the length as an int8_t: longer is U_ILLEGAL_ARGUMENT_ERROR, not a truncation.
+                if (\strlen($fs) > 127) {
+                    $err = 1;
+                } else {
+                    \__mc_icu_ucnv_setSubstChars($src, $fs, \strlen($fs), $e);
+                    $err = \peek_i32($e, 0);
+                }
             }
             if ($err <= 0 && isset($options["to_subst"]) && \is_string($options["to_subst"])) {
                 \poke_i32($e, 0, 0);
                 $ts = $options["to_subst"];
-                \__mc_icu_ucnv_setSubstChars($dst, $ts, \strlen($ts) & 0x7F, $e);
-                $err = \peek_i32($e, 0);
+                if (\strlen($ts) > 127) {
+                    $err = 1;
+                } else {
+                    \__mc_icu_ucnv_setSubstChars($dst, $ts, \strlen($ts), $e);
+                    $err = \peek_i32($e, 0);
+                }
             }
         }
         \__mc_icu_free($e);

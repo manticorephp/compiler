@@ -27,6 +27,12 @@ function __mc_icu_uloc_getDisplayScript(string $loc, string $disp, \Ffi\Ptr $buf
 #[\Ffi\Library('icuuc'), \Ffi\Symbol('uloc_getDisplayCountry'), \Ffi\CType('int')]
 function __mc_icu_uloc_getDisplayCountry(string $loc, string $disp, \Ffi\Ptr $buf, #[\Ffi\CType('int')] int $cap, \Ffi\Ptr $err): int { return 0; }
 
+#[\Ffi\Library('icuuc'), \Ffi\Symbol('uloc_getDisplayKeyword'), \Ffi\CType('int')]
+function __mc_icu_uloc_getDisplayKeyword(string $keyword, string $disp, \Ffi\Ptr $buf, #[\Ffi\CType('int')] int $cap, \Ffi\Ptr $err): int { return 0; }
+
+#[\Ffi\Library('icuuc'), \Ffi\Symbol('uloc_getDisplayKeywordValue'), \Ffi\CType('int')]
+function __mc_icu_uloc_getDisplayKeywordValue(string $loc, string $keyword, string $disp, \Ffi\Ptr $buf, #[\Ffi\CType('int')] int $cap, \Ffi\Ptr $err): int { return 0; }
+
 #[\Ffi\Library('icuuc'), \Ffi\Symbol('uloc_getDisplayVariant'), \Ffi\CType('int')]
 function __mc_icu_uloc_getDisplayVariant(string $loc, string $disp, \Ffi\Ptr $buf, #[\Ffi\CType('int')] int $cap, \Ffi\Ptr $err): int { return 0; }
 
@@ -231,6 +237,38 @@ function __mc_locale_display(string $fn, string $tag, string $locale, ?string $d
     }
 }
 
+/** Locale::getDisplayKeyword (`$locale` null) and getDisplayKeywordValue. */
+function __mc_locale_display_keyword(string $fn, ?string $locale, string $keyword, ?string $displayLocale): string|false
+{
+    \__mc_intl_reset();
+    $first = $locale === null ? 1 : 2;
+    if ($locale !== null && \str_contains($locale, "\x00")) {
+        throw new \ValueError($fn . "(): Argument #1 (\$locale) must not contain any null bytes");
+    }
+    if (\str_contains($keyword, "\x00")) {
+        throw new \ValueError($fn . "(): Argument #" . $first . " (\$keyword) must not contain any null bytes");
+    }
+    if ($displayLocale !== null && \str_contains($displayLocale, "\x00")) {
+        throw new \ValueError($fn . "(): Argument #" . ($first + 1) . " (\$displayLocale) must not contain any null bytes");
+    }
+    if ($locale !== null) {
+        if (\strlen($locale) > 157) {
+            \__mc_intl_fail($fn, "name too long", 1);
+            return false;
+        }
+        if ($locale === "") { $locale = \__mc_intl_default_locale(); }
+    }
+    $disp = $displayLocale ?? \__mc_intl_default_locale();
+    $out = \__mc_icu_uchars(fn(\Ffi\Ptr $b, int $c, \Ffi\Ptr $e): int => $locale === null
+        ? \__mc_icu_uloc_getDisplayKeyword($keyword, $disp, $b, $c, $e)
+        : \__mc_icu_uloc_getDisplayKeywordValue($locale, $keyword, $disp, $b, $c, $e));
+    if ($out === null) {
+        \__mc_intl_fail($fn, "unable to get locale " . ($locale === null ? "keyword" : "keyword value"), __McIcuStatus::$code);
+        return false;
+    }
+    return $out;
+}
+
 /** php_strtok_r over "-_": the non-empty tokens. @return string[] */
 function __mc_locale_tokens(string $s): array
 {
@@ -364,6 +402,16 @@ class Locale
     public static function getDisplayVariant(string $locale, ?string $displayLocale = null): string|false
     {
         return \__mc_locale_display("Locale::getDisplayVariant", "variant", $locale, $displayLocale);
+    }
+
+    public static function getDisplayKeyword(string $keyword, ?string $displayLocale = null): string|false
+    {
+        return \__mc_locale_display_keyword("Locale::getDisplayKeyword", null, $keyword, $displayLocale);
+    }
+
+    public static function getDisplayKeywordValue(string $locale, string $keyword, ?string $displayLocale = null): string|false
+    {
+        return \__mc_locale_display_keyword("Locale::getDisplayKeywordValue", $locale, $keyword, $displayLocale);
     }
 
     /** @param array<mixed> $subtags */
@@ -760,6 +808,16 @@ function locale_get_display_variant(string $locale, ?string $displayLocale = nul
 }
 
 /** @param array<mixed> $subtags */
+function locale_get_display_keyword(string $keyword, ?string $displayLocale = null): string|false
+{
+    return \__mc_locale_display_keyword("locale_get_display_keyword", null, $keyword, $displayLocale);
+}
+
+function locale_get_display_keyword_value(string $locale, string $keyword, ?string $displayLocale = null): string|false
+{
+    return \__mc_locale_display_keyword("locale_get_display_keyword_value", $locale, $keyword, $displayLocale);
+}
+
 function locale_compose(array $subtags): string|false
 {
     return \__mc_locale_compose("locale_compose", $subtags);

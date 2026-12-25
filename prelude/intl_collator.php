@@ -149,10 +149,30 @@ class Collator
         return $out;
     }
 
+    /**
+     * zend collator_convert_hash_from_utf8_to_utf16: one string that is not UTF-8
+     * fails the whole sort and leaves the array as it was.
+     * @param array<mixed> $array
+     */
+    public function __mcConvertible(string $fn, array $array): bool
+    {
+        $this->begin();
+        foreach ($array as $v) {
+            if (!\is_string($v)) { continue; }
+            $u = \__mc_icu_to16($v);
+            if ($u === null) {
+                $this->fail($fn, "Error converting hash from UTF-8 to UTF-16", 10);
+                return false;
+            }
+            \__mc_icu_free($u->buf);
+        }
+        return true;
+    }
+
     /** @param array<mixed> $array */
     public function sort(array &$array, int $flags = Collator::SORT_REGULAR): bool
     {
-        $this->begin();
+        if (!$this->__mcConvertible("Collator::sort", $array)) { return false; }
         $array = $this->__mcSorted($array, $flags, false);
         return true;
     }
@@ -160,7 +180,7 @@ class Collator
     /** @param array<mixed> $array */
     public function asort(array &$array, int $flags = Collator::SORT_REGULAR): bool
     {
-        $this->begin();
+        if (!$this->__mcConvertible("Collator::asort", $array)) { return false; }
         $array = $this->__mcSorted($array, $flags, true);
         return true;
     }
@@ -368,13 +388,13 @@ function collator_compare(Collator $object, string $string1, string $string2): i
 /** @param array<mixed> $array */
 function collator_sort(Collator $object, array &$array, int $flags = Collator::SORT_REGULAR): bool
 {
-    return $object->sort($array, $flags);
+    return $object->__mcConvertible("collator_sort", $array) && $object->sort($array, $flags);
 }
 
 /** @param array<mixed> $array */
 function collator_asort(Collator $object, array &$array, int $flags = Collator::SORT_REGULAR): bool
 {
-    return $object->asort($array, $flags);
+    return $object->__mcConvertible("collator_asort", $array) && $object->asort($array, $flags);
 }
 
 /** @param array<mixed> $array */
