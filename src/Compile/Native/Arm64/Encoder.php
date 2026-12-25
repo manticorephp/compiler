@@ -11,7 +11,7 @@ use Compile\Native\CodeEncoder;
 final class Encoder implements CodeEncoder
 {
     /** the op names the encoder's switch dispatches on, as small ints (a switch over strings compares loosely, case by case) */
-    private const OPS = ['movz' => 1, 'movk' => 2, 'movn' => 3, 'mov' => 4, 'movsp' => 5, 'add' => 6, 'sub' => 7, 'adds' => 8, 'subs' => 9, 'and' => 10, 'orr' => 11, 'eor' => 12, 'mul' => 13, 'sdiv' => 14, 'lslv' => 15, 'asrv' => 16, 'lsrv' => 17, 'umulh' => 18, 'msub' => 19, 'addi' => 20, 'subi' => 21, 'addi12' => 22, 'subi12' => 23, 'addx' => 24, 'lsli' => 25, 'lsri' => 26, 'asri' => 27, 'smulh' => 28, 'cmni' => 29, 'andi' => 30, 'orri' => 31, 'eori' => 32, 'negs' => 33, 'csneg' => 34, 'cmp' => 35, 'cmpi' => 36, 'cset' => 37, 'b' => 38, 'bcond' => 39, 'cbz' => 40, 'cbnz' => 41, 'bl' => 42, 'ret' => 43, 'blr' => 44, 'ldr' => 45, 'str' => 46, 'ldur' => 47, 'stur' => 48, 'stp_pre' => 49, 'ldp_post' => 50, 'stp' => 51, 'ldp' => 52, 'stpd' => 53, 'ldpd' => 54, 'adrp' => 55, 'addpo' => 56, 'fadd' => 57, 'fsub' => 58, 'fmul' => 59, 'fdiv' => 60, 'fmovd' => 61, 'fabs' => 62, 'fneg' => 63, 'fsqrt' => 64, 'frintm' => 65, 'frintp' => 66, 'fmov_dx' => 67, 'fmov_xd' => 68, 'scvtf' => 69, 'fcvtzs' => 70, 'fcmp' => 71, 'fcmpz' => 72, 'ldrb' => 73, 'strb' => 74, 'ldrd' => 75, 'strd' => 76, 'brk' => 77, 'ldrbx' => 78, 'strbx' => 79, 'ccmpz' => 80, 'vdup2d' => 81, 'vdup16b' => 82, 'vldq' => 83, 'vstq' => 84, 'vldpq' => 85, 'vcmeq2d' => 86, 'vcmeq16b' => 87, 'vorr' => 88, 'vbsl' => 89, 'vaddpd' => 90, 'vaddv16b' => 91, 'vshrn4' => 92, 'rbit' => 93, 'clz' => 94, 'crc32b' => 95, 'crc32h' => 96, 'crc32w' => 97, 'crc32x' => 98, 'ldrpo' => 99, 'strpo' => 100];
+    private const OPS = ['movz' => 1, 'movk' => 2, 'movn' => 3, 'mov' => 4, 'movsp' => 5, 'add' => 6, 'sub' => 7, 'adds' => 8, 'subs' => 9, 'and' => 10, 'orr' => 11, 'eor' => 12, 'mul' => 13, 'sdiv' => 14, 'lslv' => 15, 'asrv' => 16, 'lsrv' => 17, 'umulh' => 18, 'msub' => 19, 'addi' => 20, 'subi' => 21, 'addi12' => 22, 'subi12' => 23, 'addx' => 24, 'lsli' => 25, 'lsri' => 26, 'asri' => 27, 'smulh' => 28, 'cmni' => 29, 'andi' => 30, 'orri' => 31, 'eori' => 32, 'negs' => 33, 'csneg' => 34, 'csel' => 116, 'cmp' => 35, 'cmpi' => 36, 'cset' => 37, 'b' => 38, 'bcond' => 39, 'cbz' => 40, 'cbnz' => 41, 'bl' => 42, 'ret' => 43, 'blr' => 44, 'ldr' => 45, 'str' => 46, 'ldur' => 47, 'stur' => 48, 'stp_pre' => 49, 'ldp_post' => 50, 'stp' => 51, 'ldp' => 52, 'stpd' => 53, 'ldpd' => 54, 'adrp' => 55, 'addpo' => 56, 'fadd' => 57, 'fsub' => 58, 'fmul' => 59, 'fdiv' => 60, 'fmovd' => 61, 'fabs' => 62, 'fneg' => 63, 'fsqrt' => 64, 'frintm' => 65, 'frintp' => 66, 'fmov_dx' => 67, 'fmov_xd' => 68, 'scvtf' => 69, 'fcvtzs' => 70, 'fcmp' => 71, 'fcmpz' => 72, 'ldrb' => 73, 'strb' => 74, 'ldrd' => 75, 'strd' => 76, 'brk' => 77, 'ldrbx' => 78, 'strbx' => 79, 'ccmpz' => 80, 'vdup2d' => 81, 'vdup16b' => 82, 'vldq' => 83, 'vstq' => 84, 'vldpq' => 85, 'vcmeq2d' => 86, 'vcmeq16b' => 87, 'vorr' => 88, 'vbsl' => 89, 'vaddpd' => 90, 'vaddv16b' => 91, 'vshrn4' => 92, 'rbit' => 93, 'clz' => 94, 'crc32b' => 95, 'crc32h' => 96, 'crc32w' => 97, 'crc32x' => 98, 'ldrpo' => 99, 'strpo' => 100, 'addsi' => 101, 'subsi' => 102, 'vrev64' => 103, 'vext' => 104, 'vtbl4' => 105, 'vmovi16b' => 106, 'veor' => 107, 'vcmltz16b' => 108, 'vcmhs16b' => 109, 'vand' => 110, 'vtbl2' => 111, 'vushr16b' => 112, 'vushl16b' => 113, 'vcmtst16b' => 114, 'vins_d1' => 115];
     /** @var list<int> relocations of the last {@see encode}: byte offset, target symbol, type (parallel lists) */
     private array $relocOff = [];
     /** @var list<string> */
@@ -241,6 +241,8 @@ final class Encoder implements CodeEncoder
                 return 0xEB0003E0 | ($this->reg($r, 1) << 16) | $this->reg($r, 0);
             case 34:
                 return 0xDA800400 | ($this->reg($r, 2) << 16) | ($this->cond($imm) << 12) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
+            case 116:
+                return 0x9A800000 | ($this->reg($r, 2) << 16) | ($this->cond($imm) << 12) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
             case 35:
                 return 0xEB00001F | ($this->reg($r, 1) << 16) | ($this->reg($r, 0) << 5);
             case 36:
@@ -394,6 +396,54 @@ final class Encoder implements CodeEncoder
                 // ldr / str Xt, [Xn, sym@PAGEOFF + addend]: the linker writes the scaled offset
                 $this->reloc($off, $in->sym, Reloc::PAGEOFF12_LD64 | ($in->imm << Reloc::ADDEND_SHIFT));
                 return ($code === 99 ? 0xF9400000 : 0xF9000000) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
+            case 101:
+                return 0xB1000000 | $this->imm12($imm) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
+            case 102:
+                return 0xF1000000 | $this->imm12($imm) | ($this->reg($r, 1) << 5) | $this->reg($r, 0);
+            case 103:
+                // rev64 Vd.16b, Vn.16b
+                return $this->unary(0x4E200800, $r);
+            case 104:
+                // ext Vd.16b, Vn.16b, Vm.16b, #imm
+                if ($imm < 0 || $imm > 15) {
+                    throw new \LogicException("ext index out of range: $imm");
+                }
+                return $this->alu(0x6E000000 | ($imm << 11), $r);
+            case 105:
+                // tbl Vd.16b, {Vn.16b - Vn+3.16b}, Vm.16b
+                return $this->alu(0x4E006000, $r);
+            case 106:
+                // movi Vd.16b, #imm8
+                if ($imm < 0 || $imm > 255) {
+                    throw new \LogicException("movi byte out of range: $imm");
+                }
+                return 0x4F00E400 | (($imm >> 5) << 16) | (($imm & 31) << 5) | $this->reg($r, 0);
+            case 107:
+                return $this->alu(0x6E201C00, $r);
+            case 108:
+                // cmlt Vd.16b, Vn.16b, #0
+                return $this->unary(0x4E20A800, $r);
+            case 109:
+                // cmhs Vd.16b, Vn.16b, Vm.16b (unsigned Vn >= Vm)
+                return $this->alu(0x6E203C00, $r);
+            case 110:
+                return $this->alu(0x4E201C00, $r);
+            case 111:
+                // tbl Vd.16b, {Vn.16b, Vn+1.16b}, Vm.16b
+                return $this->alu(0x4E002000, $r);
+            case 112:
+                // ushr Vd.16b, Vn.16b, #1..8
+                if ($imm < 1 || $imm > 8) {
+                    throw new \LogicException("ushr shift out of range: $imm");
+                }
+                return $this->unary(0x6F000400 | ((16 - $imm) << 16), $r);
+            case 113:
+                return $this->alu(0x6E204400, $r);
+            case 114:
+                return $this->alu(0x4E208C00, $r);
+            case 115:
+                // ins Vd.d[1], Xn
+                return $this->unary(0x4E181C00, $r);
         }
         throw new \LogicException("unknown arm64 op: {$in->op}");
     }
@@ -437,19 +487,28 @@ final class Encoder implements CodeEncoder
     }
 
     /**
-     * 64-bit logical-immediate field (N=1, immr, imms) for a single rotated run of ones, or -1.
-     * Element sizes below 64 are not generated.
+     * 64-bit logical-immediate field (N, immr, imms), or -1: a single rotated run of ones in an element of 64, 32, 16,
+     * 8, 4 or 2 bits, repeated (`0x00FF00FF00FF00FF`, `0x3F0000003F`).
      */
     public static function bitmask(int $v): int
     {
         if ($v === 0 || $v === -1) {
             return -1;
         }
+        $e = 64;
+        while ($e > 2) {
+            $h = $e >> 1;
+            $m = (1 << $h) - 1;
+            if ((($v >> $h) & $m) !== ($v & $m)) {
+                break;
+            }
+            $e = $h;
+        }
         $n = 0;
         $s = -1;
-        for ($i = 0; $i < 64; $i++) {
+        for ($i = 0; $i < $e; $i++) {
             $bit = ($v >> $i) & 1;
-            $prev = ($v >> (($i + 63) & 63)) & 1;
+            $prev = ($v >> (($i + $e - 1) & ($e - 1))) & 1;
             $n += $bit;
             if ($bit === 1 && $prev === 0) {
                 if ($s >= 0) {
@@ -458,7 +517,8 @@ final class Encoder implements CodeEncoder
                 $s = $i;
             }
         }
-        return (1 << 22) | (((64 - $s) & 63) << 16) | (($n - 1) << 10);
+        // imms: the element size as leading ones, then the run's length - 1
+        return ($e === 64 ? 1 << 22 : 0) | ((($e - $s) & ($e - 1)) << 16) | (((-2 * $e) & 0x3F | ($n - 1)) << 10);
     }
 
     private function logical(int $imm): int

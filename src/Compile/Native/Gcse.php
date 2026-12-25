@@ -11,6 +11,9 @@ namespace Compile\Native;
  * every pair that reads it. Never numbers loads, stores, calls or trapping div / mod / fdiv; floats
  * are exact repeats only (no commutation). No dominator tree is needed: "available on all paths" is
  * strictly stronger than "dominated by a computation with no intervening def".
+ * An `ovf` (a block's terminator) is available on its no-overflow edge only, and its repeat there cannot overflow either:
+ * `mov` + `br` (the step of `while ($i + 16 <= $n) { …; $i = $i + 16; }`). A source that is a single-def constant is its
+ * value in the key (each lowered literal is a vreg of its own).
  * ponytail: no PRE (an expression available on only some paths stays), no phi for differing holders,
  * pair count x block count capped at CAP bit-words' worth; larger functions are skipped.
  */
@@ -21,7 +24,7 @@ final class Gcse
         'neg' => true, 'bnot' => true, 'cset' => true, 'msub' => true,
         'andi' => true, 'orri' => true, 'eori' => true, 'smod2' => true, 'fslot' => true,
         'fadd' => true, 'fsub' => true, 'fmul' => true, 'fneg' => true, 'fabs' => true,
-        'fsqrt' => true, 'frintm' => true, 'frintp' => true, 'i2f' => true, 'f2i' => true, 'ldh' => true];
+        'fsqrt' => true, 'frintm' => true, 'frintp' => true, 'i2f' => true, 'f2i' => true, 'ldh' => true, 'ovf' => true];
     private const COMMUTATIVE = ['add' => true, 'mul' => true, 'and' => true, 'orr' => true, 'eor' => true, 'smulh' => true];
     private const CAP = 6000000;
 
@@ -47,6 +50,15 @@ final class Gcse
                 $pairOf[] = -1;
             }
         }
+        /** @var array<int, int> $const single-def constant vreg → its value */
+        $const = [];
+        foreach ($f->blocks as $b) {
+            foreach ($b->ops as $op) {
+                if ($op->op === 'const' && $defs[$op->dst] === 1) {
+                    $const[$op->dst] = $op->imm;
+                }
+            }
+        }
         /** @var array<int, int> $holder */
         $holder = [];
         /** @var array<string, int[]> $byKey */
@@ -67,12 +79,15 @@ final class Gcse
                 if (!isset(self::PURE[$op->op]) || $op->dst < 0 || $defs[$op->dst] !== 1 || $op->reads($op->dst)) {
                     continue;
                 }
-                $k = self::key($op);
+                $k = self::key($op, $const);
                 $pairOf[$at[$bi] + $oi] = $p;
                 $holder[$p] = $op->dst;
                 $keyOf[$p] = $k;
                 $byKey[$k][] = $p;
                 foreach ($op->srcs as $s) {
+                    if (isset($const[$s])) {
+                        continue;
+                    }
                     $ubNext[] = $ubHead[$s];
                     $ubPair[] = $p;
                     $ubHead[$s] = \count($ubPair);
@@ -142,6 +157,14 @@ final class Gcse
             }
         }
 
+        /** @var array<int, int> $ovfAt block position → the pair of its `ovf` terminator, not available on the overflow edge */
+        $ovfAt = [];
+        foreach ($rpo as $bi) {
+            $n = \count($f->blocks[$bi]->ops);
+            if ($n > 0 && $f->blocks[$bi]->ops[$n - 1]->op === 'ovf' && $pairOf[$at[$bi] + $n - 1] >= 0) {
+                $ovfAt[$bi] = $pairOf[$at[$bi] + $n - 1];
+            }
+        }
         $out = self::words($nw, -1);
         $in = self::words($nw, 0);
         do {
@@ -153,6 +176,12 @@ final class Gcse
                     $cw = $bi === 0 ? 0 : -1;
                     foreach ($ps as $pr) {
                         $cw &= $out[$pr * $w + $i];
+                        if (isset($ovfAt[$pr]) && ($ovfAt[$pr] >> 6) === $i) {
+                            $t = $f->blocks[$pr]->ops[\count($f->blocks[$pr]->ops) - 1];
+                            if (($idx[$t->t1] ?? -1) === $bi) {
+                                $cw &= ~(1 << ($ovfAt[$pr] & 63));
+                            }
+                        }
                     }
                     $in[$base + $i] = $cw;
                     $word = $gen[$base + $i] | ($cw & ~$kill[$base + $i]);
@@ -178,10 +207,18 @@ final class Gcse
                 if ($q >= 0) {
                     foreach ($byKey[$keyOf[$q]] as $h) {
                         if ($h !== $q && ($cur[$h >> 6] >> ($h & 63) & 1) === 1) {
-                            $op = new LirOp('mov', $op->dst, [$holder[$h]]);
+                            if ($op->op === 'ovf') {
+                                $ops[] = (new LirOp('mov', $op->dst, [$holder[$h]]))->at($op);
+                                $op = (new LirOp('br', -1, [], 0, false, '', '', $op->t2))->at($op);
+                            } else {
+                                $op = new LirOp('mov', $op->dst, [$holder[$h]]);
+                            }
                             break;
                         }
                     }
+                }
+                if ($op->op === 'ovf' && $op->sym !== 'mul' && !$op->hasImm) {
+                    $op = self::immediate($op, $const);
                 }
                 $ops[] = $op;
                 if ($op->dst >= 0) {
@@ -212,12 +249,35 @@ final class Gcse
         return $a;
     }
 
-    private static function key(LirOp $op): string
+    /**
+     * A checked add / sub of a small constant with the constant as its immediate, like the plain ones from LocalOpt
+     * (here: {@see ValueRange}, before this pass, reads both operands' ranges).
+     * @param array<int, int> $const
+     */
+    private static function immediate(LirOp $op, array $const): LirOp
+    {
+        [$a, $c] = $op->srcs;
+        if ($op->sym === 'add' && !isset($const[$c])) {
+            [$a, $c] = [$c, $a];
+        }
+        $k = $const[$c] ?? 0;
+        if ($k === 0 || $k <= -4096 || $k >= 4096) {
+            return $op;
+        }
+        return (new LirOp('ovf', $op->dst, [$a], $k, true, $op->sym, '', $op->t1, $op->t2))->at($op);
+    }
+
+    /** @param array<int, int> $const */
+    private static function key(LirOp $op, array $const): string
     {
         $s = $op->srcs;
-        if (isset(self::COMMUTATIVE[$op->op]) && \count($s) === 2 && $s[0] > $s[1]) {
+        if ((isset(self::COMMUTATIVE[$op->op]) || ($op->op === 'ovf' && $op->sym !== 'sub')) && \count($s) === 2 && $s[0] > $s[1]) {
             $s = [$s[1], $s[0]];
         }
-        return $op->op . '|' . $op->imm . '|' . ($op->hasImm ? 1 : 0) . '|' . $op->cond . '|' . \implode(',', $s);
+        $k = $op->op . '|' . $op->sym . '|' . $op->imm . '|' . ($op->hasImm ? 1 : 0) . '|' . $op->cond;
+        foreach ($s as $v) {
+            $k .= isset($const[$v]) ? '|#' . $const[$v] : '|' . $v;
+        }
+        return $k;
     }
 }

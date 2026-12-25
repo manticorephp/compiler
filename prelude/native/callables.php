@@ -29,7 +29,6 @@ function __nat_mres(mixed $o, string $l, int $scope, int $ic): int { return $sco
 function __nat_mdecl(mixed $o, string $l): string { return $l; }
 function __nat_mput(mixed $o, int $ic, string $m, int $scope): int { return $ic + strlen($m) + $scope; }
 function __nat_mname(int $e): string { return (string)$e; }
-function __nat_dsite(string $at): int { return strlen($at); }
 
 /** The parameter names of thunk `$t`, comma-separated (table 3). */
 function __nat_thunk_names(int $t): string

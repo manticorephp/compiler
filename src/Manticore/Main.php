@@ -5799,7 +5799,7 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         || $demand->mentionsAny(['Normalizer', 'IntlException', 'IntlIterator']);
     // WeakMap / WeakReference: two global class names php owns outright.
     \Compile\Debug::$lazyObjects = $demand->mentionsAny(['newLazyGhost']);
-    \Compile\Debug::$btObjects = $demand->calls('debug_backtrace');
+    \Compile\Debug::$btObjects = $demand->queriesBacktrace();
     $useWeak = \Compile\Debug::$lazyObjects || $demand->mentionsAny(['WeakMap', 'WeakReference']);
     // (the native printers, prelude/native/printers.php, call the prelude bodies by their own names)
     $useVarDump = $demand->callsAny(['var_dump', '__mir_var_dump']);
@@ -5833,10 +5833,8 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         // filter_input() & co. read $_SERVER; its seed (__mc_server) lives in cli.php.
         || $useFilterFns;
     // Stack traces cost a frame push at EVERY call, so instrument only when the
-    // program actually QUERIES a trace — the arrow-call form, never the prelude's
-    // own `function getTrace(…)` definitions.
-    $useBacktrace = $demand->callsAnyMethod(['getTrace', 'getTraceAsString'])
-        || $demand->calls('debug_backtrace') || $demand->calls('debug_print_backtrace');
+    // program actually QUERIES a trace.
+    $useBacktrace = $demand->queriesTrace();
     // PreludeDemand has scanned every input source and is no longer needed after
     // the gates above. Its release drops the token-derived maps and, critically,
     // the full source-array ownership it retained during the scan.

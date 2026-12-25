@@ -1,0 +1,1 @@
+mb_substr_count(): Argument #2 ($needle) must not be empty

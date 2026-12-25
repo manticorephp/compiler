@@ -10,6 +10,7 @@ use Codegen\Llvm\Type;
 use Codegen\Llvm\Value;
 use Compile\Debug;
 use Compile\MemoryAbi;
+use Compile\Mir\StrHdr;
 
 /**
  * The unified PhpArray runtime (`docs/design/memory-abi.md` §4).
@@ -764,7 +765,6 @@ final class UnifiedArrayRuntime
         $ro  = (string)MemoryAbi::STRING_RC_OFFSET;   // -8
         $lo  = (string)MemoryAbi::STRING_LEN_OFFSET;  // -16
         $co  = (string)MemoryAbi::STRING_CAP_OFFSET;  // -24
-        $ho  = (string)MemoryAbi::STRING_HASH_OFFSET; // -32
         $fn = $this->module->func('__mir_array_hash_str', Type::i64());
         $key = $fn->param(Type::ptr(), 'key');
         $k = $key->operand;
@@ -791,8 +791,7 @@ final class UnifiedArrayRuntime
         $hc->raw('  br i1 %bad, label %raw, label %hdr');
         // Headered: check the cache, else fall to FNV with len from the header.
         $hdr = $fn->block('hdr');
-        $hdr->raw('  %hp = getelementptr inbounds i8, ptr ' . $k . ', i64 ' . $ho);
-        $hdr->raw('  %cached = load i64, ptr %hp');
+        $hdr->raw(\rtrim(StrHdr::hash($k, '%hp', '%cached')));
         $hdr->raw('  %hit = icmp ne i64 %cached, 0');
         $hdr->raw('  br i1 %hit, label %rethit, label %fnvh');
         $rh = $fn->block('rethit');
@@ -800,14 +799,29 @@ final class UnifiedArrayRuntime
         // Raw (headerless): libc strlen, hash uncached.
         $raw = $fn->block('raw');
         $raw->raw('  %rawlen = call i64 @strlen(ptr ' . $k . ')');
-        $raw->raw('  br label %fnv');
+        $raw->raw('  %rawh = call i64 @__mir_array_hash_miss(ptr ' . $k . ', i64 %rawlen, i64 -1)');
+        $raw->raw('  ret i64 %rawh');
         $fh = $fn->block('fnvh');
-        $fh->raw('  br label %fnv');
-        // The shared hash over %uselen bytes — {@see EmitLlvm::fnvHash64} is its
+        $fh->raw('  %newh = call i64 @__mir_array_hash_miss(ptr ' . $k . ', i64 %hlen, i64 %rc)');
+        $fh->raw('  ret i64 %newh');
+        $this->emitHashMiss();
+    }
+
+    /**
+     * `__mir_array_hash_miss(key, len, rc) -> i64` — compute the hash of the `len` bytes at `key`, and cache it when `rc` > 0
+     * (a heap string's header). Out of line, so the hit path of `__mir_array_hash_str` inlines into every lookup.
+     */
+    private function emitHashMiss(): void
+    {
+        $fn = $this->module->func('__mir_array_hash_miss', Type::i64());
+        $fn->attrs = 'noinline';
+        $k = $fn->param(Type::ptr(), 'key')->operand;
+        $fn->param(Type::i64(), 'len');
+        $fn->param(Type::i64(), 'rc');
+        // The shared hash over %len bytes — {@see EmitLlvm::fnvHash64} is its
         // compile-time twin and must agree bit for bit: FNV-1a over little-endian
         // 8-byte words, the tail bytes one by one, then fmix64.
-        $start = $fn->block('fnv');
-        $start->raw('  %uselen = phi i64 [ %hlen, %fnvh ], [ %rawlen, %raw ]');
+        $start = $fn->block('entry');
         $start->raw('  %h.addr = alloca i64');
         $start->raw('  store i64 -3750763034362895579, ptr %h.addr'); // FNV offset basis
         $start->raw('  %i.addr = alloca i64');
@@ -816,7 +830,7 @@ final class UnifiedArrayRuntime
         $wl = $fn->block('wloop');
         $wl->raw('  %wi = load i64, ptr %i.addr');
         $wl->raw('  %wi8 = add i64 %wi, 8');
-        $wl->raw('  %wfits = icmp sle i64 %wi8, %uselen');
+        $wl->raw('  %wfits = icmp sle i64 %wi8, %len');
         $wl->raw('  br i1 %wfits, label %wbody, label %loop');
         $wb = $fn->block('wbody');
         $wb->raw('  %wptr = getelementptr inbounds i8, ptr ' . $k . ', i64 %wi');
@@ -829,7 +843,7 @@ final class UnifiedArrayRuntime
         $wb->raw('  br label %wloop');
         $loop = $fn->block('loop');
         $loop->raw('  %i = load i64, ptr %i.addr');
-        $loop->raw('  %atend = icmp sge i64 %i, %uselen');
+        $loop->raw('  %atend = icmp sge i64 %i, %len');
         $loop->raw('  br i1 %atend, label %done, label %body');
         $body = $fn->block('body');
         $body->raw('  %bptr = getelementptr inbounds i8, ptr ' . $k . ', i64 %i');
@@ -853,14 +867,12 @@ final class UnifiedArrayRuntime
         $done->raw('  %f3 = xor i64 %f2, %f2s');
         $done->raw('  %f4 = mul i64 %f3, -4265267296055464877');
         $done->raw('  %f4s = lshr i64 %f4, 33');
-        $done->raw('  %hf = xor i64 %f4, %f4s');
-        $done->raw('  %heap = icmp sgt i64 %rc, 0');
-        $done->raw('  %notraw = icmp eq i1 %bad, false');
-        $done->raw('  %docache = and i1 %heap, %notraw');
+        $done->raw('  %f5 = xor i64 %f4, %f4s');
+        $done->raw(\rtrim(StrHdr::masked('%f5', '%hf')));
+        $done->raw('  %docache = icmp sgt i64 %rc, 0');
         $done->raw('  br i1 %docache, label %store, label %retf');
         $st = $fn->block('store');
-        $st->raw('  %hp2 = getelementptr inbounds i8, ptr ' . $k . ', i64 ' . $ho);
-        $st->raw('  store i64 %hf, ptr %hp2');
+        $st->raw(\rtrim(StrHdr::setHash($k, '%hf', '%hp2')));
         $st->raw('  br label %retf');
         $rf = $fn->block('retf');
         $rf->raw('  ret i64 %hf');
@@ -1853,7 +1865,7 @@ final class UnifiedArrayRuntime
      */
     private function scanProbeHash(Block $b, Value $key, Value $hash, Value $haveHash): Value
     {
-        $cached = $b->load(Type::i64(), $this->hdr($b, $key, MemoryAbi::STRING_HASH_OFFSET));
+        $cached = StrHdr::hashValue($b, $key);
         return $b->select(
             $b->icmp('ne', $haveHash, Value::int(Type::i64(), 0)),
             $hash,
@@ -1873,7 +1885,7 @@ final class UnifiedArrayRuntime
     private function hashPrefilter(Block $b, Value $tk, Value $effSlot, Block $match, Block $skip): void
     {
         $eff = $b->load(Type::i64(), $effSlot);
-        $cached = $b->load(Type::i64(), $this->hdr($b, $tk, MemoryAbi::STRING_HASH_OFFSET));
+        $cached = StrHdr::hashValue($b, $tk);
         $known = $b->and_(
             $b->icmp('ne', $eff, Value::int(Type::i64(), 0)),
             $b->icmp('ne', $cached, Value::int(Type::i64(), 0)),

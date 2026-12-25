@@ -131,18 +131,31 @@ function dechex(int $num): string
 
 function addslashes(string $string): string
 {
-    $out = '';
     $n = \strlen($string);
-    for ($i = 0; $i < $n; $i++) {
-        $c = $string[$i];
-        $o = \ord($c);
-        if ($o === 0) {
-            $out .= '\\0';
-        } elseif ($o === 39 || $o === 34 || $o === 92) {
-            $out .= '\\' . $c;
-        } else {
-            $out .= $c;
+    // '1' for NUL " ' \ , '0' for every other byte value, 16 per row
+    $special = '1000000000000000' . '0000000000000000' . '0010000100000000' . '0000000000000000'
+        . '0000000000000000' . '0000000000001000' . '0000000000000000' . '0000000000000000'
+        . '0000000000000000' . '0000000000000000' . '0000000000000000' . '0000000000000000'
+        . '0000000000000000' . '0000000000000000' . '0000000000000000' . '0000000000000000';
+    $p = \Runtime\Unsafe\addr($string);
+    $t = \Runtime\Unsafe\addr($special);
+    $extra = 0;
+    for ($i = 0; $i < $n; $i = $i + 1) {
+        $extra = $extra + (\Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $i)) - 48);
+    }
+    if ($extra === 0) { return $string; }
+    $out = \Runtime\Unsafe\str_alloc($n + $extra);
+    $o = \Runtime\Unsafe\addr($out);
+    $w = 0;
+    for ($i = 0; $i < $n; $i = $i + 1) {
+        $c = \Runtime\Unsafe\load_u8($p, $i);
+        if (\Runtime\Unsafe\load_u8($t, $c) !== 48) {
+            \Runtime\Unsafe\store_u8($o, $w, 92);
+            $w = $w + 1;
+            if ($c === 0) { $c = 48; }
         }
+        \Runtime\Unsafe\store_u8($o, $w, $c);
+        $w = $w + 1;
     }
     return $out;
 }

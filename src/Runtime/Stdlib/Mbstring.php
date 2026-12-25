@@ -64,14 +64,158 @@ function __mc_mb_enc(?string $encoding, string $fn, int $arg): string
 
 /**
  * First offset of `[$from, $to)` holding a byte >= 0x80, `$to` when there is none. Text is nearly
- * always ASCII, so the UTF-8 walks skip it here instead of a call per byte. The codegen builtin of
- * this name reads a word at a time; this body is the bootstrap's.
+ * always ASCII, so the UTF-8 walks skip it here instead of a call per byte. On LLVM the codegen builtin
+ * of this name (a word at a time) replaces the body.
  */
 function __mc_mb_ascii_run(string $s, int $from, int $to): int
 {
-    $i = $from;
-    while ($i < $to && \ord($s[$i]) < 0x80) { $i = $i + 1; }
-    return $i;
+    // the walks ask at every character of non-ASCII text: answer there without a scan
+    if ($from >= $to || \ord($s[$from]) >= 0x80) { return $from; }
+    // and a lone space between words is not worth a scan
+    $next = $from + 1;
+    if ($next >= $to || \ord($s[$next]) >= 0x80) { return $next; }
+    return $next + \Runtime\Unsafe\ascii_len(\Runtime\Unsafe\offset(\Runtime\Unsafe\addr($s), $next), $to - $next);
+}
+
+/** Whether `$s` is well-formed UTF-8; its header remembers a yes. */
+function __mc_mb_u8_valid(string $s): bool
+{
+    if (\Runtime\Unsafe\utf8_flags($s) >= 2) { return true; }
+    $f = \__mc_mb_u8_scan($s);
+    if ($f === 0) { return false; }
+    \Runtime\Unsafe\utf8_mark($s, $f);
+    return true;
+}
+
+/** `\Runtime\Unsafe\utf8_flags` of `$s` from its bytes alone: the ranges of {@see __mc_mb_u8_step}, without a call per character. */
+function __mc_mb_u8_scan(string $s): int
+{
+    $n = \strlen($s);
+    $p = \Runtime\Unsafe\addr($s);
+    $i = \__mc_mb_ascii_run($s, 0, $n);
+    if ($i === $n) { return 3; }
+    while ($i < $n) {
+        $b = \Runtime\Unsafe\load_u8($p, $i);
+        if ($b < 0x80) {
+            $i = $i + 1;
+            // a lone space between non-ASCII words is not worth the call
+            if ($i < $n && \Runtime\Unsafe\load_u8($p, $i) < 0x80) { $i = \__mc_mb_ascii_run($s, $i + 1, $n); }
+            continue;
+        }
+        if ($b < 0xC2 || $b > 0xF4) { return 0; }
+        if ($b < 0xE0) {
+            if ($i + 1 >= $n || (\Runtime\Unsafe\load_u8($p, $i + 1) & 0xC0) !== 0x80) { return 0; }
+            $i = $i + 2;
+            continue;
+        }
+        $len = $b < 0xF0 ? 3 : 4;
+        if ($i + $len > $n) { return 0; }
+        $c = \Runtime\Unsafe\load_u8($p, $i + 1);
+        if (($c & 0xC0) !== 0x80 || (\Runtime\Unsafe\load_u8($p, $i + 2) & 0xC0) !== 0x80) { return 0; }
+        if ($len === 3) {
+            if (($b === 0xE0 && $c < 0xA0) || ($b === 0xED && $c > 0x9F)) { return 0; }
+        } elseif (($b === 0xF0 && $c < 0x90) || ($b === 0xF4 && $c > 0x8F) || (\Runtime\Unsafe\load_u8($p, $i + 3) & 0xC0) !== 0x80) {
+            return 0;
+        }
+        $i = $i + $len;
+    }
+    return 2;
+}
+
+/** mb_strwidth of well-formed UTF-8. */
+function __mc_mb_u8_width(string $s): int
+{
+    $n = \strlen($s);
+    if (\Runtime\Unsafe\utf8_flags($s) === 3) { return $n; }
+    $p = \Runtime\Unsafe\addr($s);
+    $i = 0;
+    $width = 0;
+    while ($i < $n) {
+        $b = \Runtime\Unsafe\load_u8($p, $i);
+        if ($b < 0x80) {
+            $next = $i + 1;
+            if ($next < $n && \Runtime\Unsafe\load_u8($p, $next) < 0x80) { $next = \__mc_mb_ascii_run($s, $next + 1, $n); }
+            $width = $width + ($next - $i);
+            $i = $next;
+        } elseif ($b < 0xE0) {
+            // two bytes end at U+07FF, below the first wide codepoint
+            $width = $width + 1;
+            $i = $i + 2;
+        } else {
+            $len = $b < 0xF0 ? 3 : 4;
+            $cp = $b & ($len === 3 ? 0x0F : 0x07);
+            for ($k = 1; $k < $len; $k = $k + 1) {
+                $cp = ($cp << 6) | (\Runtime\Unsafe\load_u8($p, $i + $k) & 0x3F);
+            }
+            $width = $width + \__mc_mb_cwidth($cp);
+            $i = $i + $len;
+        }
+    }
+    return $width;
+}
+
+/** UTF-8 `$s` converted to `$to` without the general path's round trip, or null when it needs that path. */
+function __mc_mb_u8_fast(string $s, string $to): ?string
+{
+    if (!\__mc_mb_u8_valid($s)) { return null; }
+    return $to === "UTF-8" ? $s : \__mc_mb_u8_transcode($s, $to);
+}
+
+/**
+ * Well-formed UTF-8 `$s` as UTF-16 / UTF-32 / ISO-8859-1, straight into one buffer. Null for any other `$to`, and
+ * for a codepoint ISO-8859-1 cannot spell: the general path writes the substitute.
+ */
+function __mc_mb_u8_transcode(string $s, string $to): ?string
+{
+    if ($to === "ISO-8859-1") { $w = 1; }
+    elseif ($to === "UTF-16" || $to === "UTF-16BE" || $to === "UTF-16LE") { $w = 2; }
+    elseif ($to === "UTF-32" || $to === "UTF-32BE" || $to === "UTF-32LE") { $w = 4; }
+    else { return null; }
+    $le = \str_ends_with($to, "LE");
+    $n = \strlen($s);
+    // at most one unit per input byte
+    $out = \Runtime\Unsafe\str_alloc($n * $w);
+    $p = \Runtime\Unsafe\addr($s);
+    $d = \Runtime\Unsafe\addr($out);
+    $i = 0;
+    $o = 0;
+    while ($i < $n) {
+        $cp = \Runtime\Unsafe\load_u8($p, $i);
+        if ($cp < 0x80) {
+            $i = $i + 1;
+        } elseif ($cp < 0xE0) {
+            $cp = (($cp & 0x1F) << 6) | (\Runtime\Unsafe\load_u8($p, $i + 1) & 0x3F);
+            $i = $i + 2;
+        } else {
+            $len = $cp < 0xF0 ? 3 : 4;
+            $cp = $cp & ($len === 3 ? 0x0F : 0x07);
+            for ($k = 1; $k < $len; $k = $k + 1) {
+                $cp = ($cp << 6) | (\Runtime\Unsafe\load_u8($p, $i + $k) & 0x3F);
+            }
+            $i = $i + $len;
+        }
+        if ($w === 1) {
+            if ($cp > 0xFF) { return null; }
+            \Runtime\Unsafe\store_u8($d, $o, $cp);
+        } elseif ($w === 2) {
+            if ($cp > 0xFFFF) {
+                $u = 0xD800 | (($cp - 0x10000) >> 10);
+                \Runtime\Unsafe\store_u8($d, $o, $le ? $u : $u >> 8);
+                \Runtime\Unsafe\store_u8($d, $o + 1, $le ? $u >> 8 : $u);
+                $cp = 0xDC00 | ($cp & 0x3FF);
+                $o = $o + 2;
+            }
+            \Runtime\Unsafe\store_u8($d, $o, $le ? $cp : $cp >> 8);
+            \Runtime\Unsafe\store_u8($d, $o + 1, $le ? $cp >> 8 : $cp);
+        } else {
+            \Runtime\Unsafe\store_u8($d, $o, $le ? $cp : $cp >> 24);
+            \Runtime\Unsafe\store_u8($d, $o + 1, $le ? $cp >> 8 : $cp >> 16);
+            \Runtime\Unsafe\store_u8($d, $o + 2, $le ? $cp >> 16 : $cp >> 8);
+            \Runtime\Unsafe\store_u8($d, $o + 3, $le ? $cp >> 24 : $cp);
+        }
+        $o = $o + $w;
+    }
+    return $o === $n * $w ? $out : \substr($out, 0, $o);
 }
 
 /**
@@ -156,7 +300,9 @@ function __mc_mb_scrub_range(int $kind, string $s, int $from, int $to, ?string $
     $i = $from;
     $haveSub = $sub !== null;
     while (true) {
-        $i = \__mc_mb_ascii_run($s, $i, $to);
+        // (here and below: natively the lead byte is tested before the call, non-ASCII text asks at every
+        // character; on LLVM the builtin is inline and the extra test costs)
+        if (!\__native_backend() || ($i < $to && \ord($s[$i]) < 0x80)) { $i = \__mc_mb_ascii_run($s, $i, $to); }
         if ($i >= $to) { break; }
         $next = \__mc_mb_u8_step($s, $i, $to);
         if ($next > 0) { $i = $next; continue; }
@@ -182,10 +328,24 @@ function __mc_mb_u8_mblen(int $b): int
 /** Characters under the fast count: bytes of `[0, $to)` that are not 10xxxxxx. */
 function __mc_mb_u8_fastlen(string $s, int $to): int
 {
-    $c = 0;
+    if (\Runtime\Unsafe\utf8_flags($s) === 3) { return $to; }
+    $p = \Runtime\Unsafe\addr($s);
+    $c = $to;
     $i = 0;
+    while ($i + 8 <= $to) {
+        // a word at a time: per byte, bit 0 of $t says 10xxxxxx; up to 127 words sum in the byte lanes, then across them
+        $end = $to - 8 < $i + 1008 ? $to - 8 : $i + 1008;
+        $t = 0;
+        while ($i <= $end) {
+            $w = \Runtime\Unsafe\load_i64($p, $i);
+            $t = $t + (($w >> 7) & ~($w >> 6) & 0x0101010101010101);
+            $i = $i + 8;
+        }
+        $t = ($t & 0x00FF00FF00FF00FF) + (($t >> 8) & 0x00FF00FF00FF00FF);
+        $c = $c - ((\Manticore\wrapping_mul($t, 0x0001000100010001) >> 48) & 0xFFFF);
+    }
     while ($i < $to) {
-        if ((\ord($s[$i]) & 0xC0) !== 0x80) { $c = $c + 1; }
+        if ((\Runtime\Unsafe\load_u8($p, $i) & 0xC0) === 0x80) { $c = $c - 1; }
         $i = $i + 1;
     }
     return $c;
@@ -199,6 +359,10 @@ function __mc_mb_u8_fastlen(string $s, int $to): int
 function __mc_mb_u8_offset(string $s, int $offset): int
 {
     $n = \strlen($s);
+    if (\Runtime\Unsafe\utf8_flags($s) === 3) {
+        if ($offset > $n || $offset < -$n) { return -1; }
+        return $offset < 0 ? $n + $offset : $offset;
+    }
     if ($offset < 0) {
         $pos = $n;
         while ($offset < 0) {
@@ -248,14 +412,17 @@ function __mc_mb_find(string $h, string $nd, int $offset, bool $reverse): int
     return \__mc_mb_u8_fastlen($h, $at);
 }
 
-/** Character count of UTF-8 under the decoder. */
+/** Character count of UTF-8 under the decoder; the walk leaves what it found in the header. */
 function __mc_mb_u8_len(string $s): int
 {
     $n = \strlen($s);
+    $f = \Runtime\Unsafe\utf8_flags($s);
+    if ($f >= 2) { return $f === 3 ? $n : \__mc_mb_u8_fastlen($s, $n); }
     $i = 0;
     $c = 0;
+    $ok = true;
     while (true) {
-        $r = \__mc_mb_ascii_run($s, $i, $n);
+        $r = \__native_backend() && ($i >= $n || \ord($s[$i]) >= 0x80) ? $i : \__mc_mb_ascii_run($s, $i, $n);
         $c = $c + ($r - $i);
         $i = $r;
         if ($i >= $n) { break; }
@@ -266,9 +433,11 @@ function __mc_mb_u8_len(string $s): int
             continue;
         }
         $next = \__mc_mb_u8_step($s, $i, $n);
+        if ($next < 0) { $ok = false; }
         $i = $next < 0 ? -$next : $next;
         $c = $c + 1;
     }
+    if ($ok) { \Runtime\Unsafe\utf8_mark($s, $c === $n ? 3 : 2); }
     return $c;
 }
 
@@ -291,18 +460,46 @@ function __mc_mb_len(string $enc, int $kind, string $s): int
     return \intdiv(\strlen($s), \__mc_mb_unit_width($enc, $kind));
 }
 
+/** {@see __mc_mb_seek} over well-formed UTF-8: every byte that is not 10xxxxxx starts a character. */
+function __mc_mb_u8_skip(string $s, int $i, int $chars): int
+{
+    $n = \strlen($s);
+    $p = \Runtime\Unsafe\addr($s);
+    while ($chars >= 8 && $i + 8 <= $n) {
+        $x = \Runtime\Unsafe\load_i64($p, $i);
+        $x = ($x >> 7) & ~($x >> 6) & 0x0101010101010101;
+        $chars = $chars - 8 + ((\Manticore\wrapping_mul($x, 0x0101010101010101) >> 56) & 15);
+        $i = $i + 8;
+    }
+    // the last word may have ended inside a character
+    while ($i < $n && (\Runtime\Unsafe\load_u8($p, $i) & 0xC0) === 0x80) { $i = $i + 1; }
+    while ($chars > 0 && $i < $n) {
+        $i = $i + \__mc_mb_u8_mblen(\Runtime\Unsafe\load_u8($p, $i));
+        $chars = $chars - 1;
+    }
+    return $i;
+}
+
 /** Byte offset where character `$chars` starts, counting from byte `$from`; `$w` 0 walks UTF-8. */
 function __mc_mb_seek(int $w, string $s, int $from, int $chars): int
 {
     $n = \strlen($s);
+    if ($w === 0) {
+        $f = \Runtime\Unsafe\utf8_flags($s);
+        // a far seek is worth validating the whole string for: the word-wise skip repays it, and the header keeps it
+        if ($f < 2 && $chars >= 256 && $chars >= ($n >> 3) && \__mc_mb_u8_valid($s)) { $f = \Runtime\Unsafe\utf8_flags($s); }
+        if ($f === 2) { return \__mc_mb_u8_skip($s, $from, $chars); }
+        if ($f === 3) { $w = 1; }
+    }
     if ($w > 0) {
+        if ($chars >= $n - $from) { return $n; }
         $at = $from + $chars * $w;
         return $at > $n ? $n : $at;
     }
     $i = $from;
     while ($chars > 0 && $i < $n) {
         $lim = $chars < $n - $i ? $i + $chars : $n;
-        $r = \__mc_mb_ascii_run($s, $i, $lim);
+        $r = \__native_backend() && \ord($s[$i]) >= 0x80 ? $i : \__mc_mb_ascii_run($s, $i, $lim);
         $chars = $chars - ($r - $i);
         $i = $r;
         if ($chars <= 0 || $i >= $n) { break; }
@@ -352,7 +549,7 @@ function __mc_mb_substr(string $enc, int $kind, string $s, int $start, ?int $len
         return (string)\__mc_mb_enc8($enc, \substr($u, $r[0], $r[1] - $r[0]));
     }
     $r = \__mc_mb_range(\__mc_mb_unit_width($enc, $kind), $s, $start, $length);
-    if ($kind === 0) { return \__mc_mb_scrub_range(0, $s, $r[0], $r[1]); }
+    if ($kind === 0 && \Runtime\Unsafe\utf8_flags($s) < 2) { return \__mc_mb_scrub_range(0, $s, $r[0], $r[1]); }
     return \substr($s, $r[0], $r[1] - $r[0]);
 }
 
@@ -655,16 +852,11 @@ function mb_substr_count(string $haystack, string $needle, ?string $encoding = n
 /** Whether `$s` has no malformed unit in `$enc`. */
 function __mc_mb_valid(string $enc, string $s): bool
 {
+    if ($enc === "UTF-8") { return \__mc_mb_u8_valid($s); }
     if (\str_starts_with($enc, "UCS-4")) { return \strlen($s) % 4 === 0; }
     if ($enc === "UTF-7" || $enc === "UTF7-IMAP") { return \__mc_mb_utf7_check($s, $enc === "UTF7-IMAP"); }
     if (\__mc_mb_kind_of($enc) !== 0) { return !\str_contains(\__mc_mb_dec8($enc, $s), "\xFF"); }
-    $n = \strlen($s);
-    $i = 0;
-    while ($i < $n) {
-        $i = \__mc_mb_u8_step($s, $i, $n);
-        if ($i < 0) { return false; }
-    }
-    return true;
+    return \__mc_mb_u8_valid($s);
 }
 
 /** @param array<mixed> $value */
@@ -683,6 +875,7 @@ function __mc_mb_valid_array(string $enc, array $value): bool
 
 function mb_check_encoding(array|string|null $value = null, ?string $encoding = null): bool
 {
+    if ($encoding === "UTF-8" && \is_string($value)) { return \__mc_mb_u8_valid($value); }
     $enc = \__mc_mb_enc($encoding, "mb_check_encoding", 2);
     if ($value === null) { return true; }
     if (\is_array($value)) { return \__mc_mb_valid_array($enc, $value); }
@@ -954,6 +1147,17 @@ function __mc_mb_guess(string $s, array $cands, bool $strict, bool $ordered): st
         return $cands[0];
     }
     if ($s === "") { return $cands[0]; }
+    // ASCII reads the same under every ASCII-compatible candidate: all tie, the earliest wins
+    if (\__mc_mb_ascii_run($s, 0, \strlen($s)) === \strlen($s)) {
+        $same = true;
+        foreach ($cands as $enc) {
+            if ($enc !== "UTF-8" && $enc !== "ASCII" && !\str_starts_with($enc, "ISO-8859-") && !\str_starts_with($enc, "Windows-125")) {
+                $same = false;
+                break;
+            }
+        }
+        if ($same) { return $cands[0]; }
+    }
     $best = "";
     $bestScore = -1;
     $i = 0;
@@ -1005,6 +1209,10 @@ function __mc_mb_guess(string $s, array $cands, bool $strict, bool $ordered): st
 function __mc_mb_convert(string $s, string $to, array $froms): string
 {
     $from = \count($froms) > 1 ? \__mc_mb_guess($s, $froms, false, true) : $froms[0];
+    if ($from === "UTF-8") {
+        $out = \__mc_mb_u8_fast($s, $to);
+        if ($out !== null) { return $out; }
+    }
     return \__mc_mb_fast($s, $from, $to);
 }
 
@@ -1031,6 +1239,11 @@ function __mc_mb_convert_array(array $a, string $to, array $froms): array
 
 function mb_convert_encoding(array|string $string, string $to_encoding, array|string|null $from_encoding = null): array|string|false
 {
+    // the usual spelling, before the name and list parsing (only canonical target names match)
+    if ($from_encoding === "UTF-8" && \is_string($string)) {
+        $out = \__mc_mb_u8_fast($string, $to_encoding);
+        if ($out !== null) { return $out; }
+    }
     $to = \__mc_mb_canon($to_encoding);
     if ($to === "") {
         throw new \ValueError("mb_convert_encoding(): Argument #2 (\$to_encoding) must be a valid encoding, \"" . $to_encoding . "\" given");

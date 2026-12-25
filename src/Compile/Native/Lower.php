@@ -104,7 +104,7 @@ final class Lower
         'floatval' => true, 'spl_object_id' => true, '__mc_obj_addr' => true, '__mc_obj_from_addr' => true, '__mc_weak_arm' => true, '__nat_bt_objs' => true, '__mc_array_id' => true, '__mc_json_walk' => true, '__mc_json_dec' => true, '__mc_json_dec_ok' => true, '__str_byte_at' => true, '__float_bits' => true,
         '__mc_fmt_int' => true, '__mc_fmt_float' => true, '__mc_fmt_str' => true, 'max' => true, 'min' => true,
         '__mc_fast_list' => true, '__mc_fast_cat' => true, '__mc_list_range_into' => true, '__mc_list_cat_into' => true,
-        'exit' => true, 'die' => true, 'cstr_to_str' => true, 'str_from_buffer' => true, '__unsafe_str_alloc' => true, '__unsafe_checked' => true, 'Runtime\\Unsafe\\find_byte' => true, 'Runtime\\Unsafe\\count_byte' => true, 'Runtime\\Unsafe\\replace_byte' => true, '__mc_array_has_refs' => true, '__mc_sort_ints_raw' => true, '__mc_sort_strs_raw' => true, '__mc_crc32b' => true, '__mc_str_cmp_bytes' => true, 'array_pop' => true, 'array_shift' => true, 'array_unshift' => true,
+        'exit' => true, 'die' => true, 'cstr_to_str' => true, 'str_from_buffer' => true, '__unsafe_str_alloc' => true, '__unsafe_utf8_flags' => true, '__unsafe_utf8_mark' => true, '__unsafe_checked' => true, '__native_backend' => true, 'Runtime\\Unsafe\\vec_find_set' => true, 'Runtime\\Unsafe\\find16' => true, 'Runtime\\Unsafe\\count16' => true, 'Runtime\\Unsafe\\replace16' => true, 'Runtime\\Unsafe\\reverse16' => true, 'Runtime\\Unsafe\\lookup16' => true, 'Runtime\\Unsafe\\map16' => true, 'Runtime\\Unsafe\\flip16' => true, 'Runtime\\Unsafe\\find_set16' => true, 'Runtime\\Unsafe\\find_high16' => true, '__mc_array_has_refs' => true, '__mc_sort_ints_raw' => true, '__mc_sort_strs_raw' => true, '__mc_crc32b' => true, '__mc_str_cmp_bytes' => true, 'array_pop' => true, 'array_shift' => true, 'array_unshift' => true,
         'array_key_first' => true, 'array_key_last' => true, 'int_to_ptr' => true, 'ptr_to_int' => true, 'ptr_offset' => true, 'fn_to_ptr' => true, 'current' => true, 'pos' => true, 'key' => true, 'next' => true, 'prev' => true, 'reset' => true, 'end' => true,
         'str_bytes' => true, 'manticore_raw_str_bytes' => true, 'manticore_box_int' => true, 'manticore_unbox_int' => true, 'manticore_tag' => true, 'peek_i64' => true, 'peek_i32' => true, 'peek_u32' => true, 'peek_i16' => true, 'peek_u16' => true,
         'peek_i8' => true, 'peek_u8' => true, 'peek_f64' => true, 'poke_i64' => true, 'poke_i32' => true, 'poke_i16' => true,
@@ -115,6 +115,18 @@ final class Lower
         'print' => true, 'flush' => true, 'gc_collect_cycles' => true, 'gc_enable' => true, 'gc_disable' => true, 'gc_enabled' => true, '__mc_gc_roots' => true, '__mir_out_write_str' => true, '__mir_clock_ns' => true, 'pow' => true, 'fmod' => true, 'atan2' => true, 'hypot' => true, 'sin' => true, 'cos' => true, 'tan' => true, 'asin' => true, 'acos' => true, 'atan' => true, 'sinh' => true, 'cosh' => true, 'tanh' => true, 'exp' => true, 'log10' => true, 'log1p' => true, 'expm1' => true, 'asinh' => true, 'acosh' => true, 'atanh' => true, 'log' => true, 'is_a' => true, 'is_subclass_of' => true, '__mc_pool_start' => true, '__mir_argc' => true, '__mir_argv_at' => true, '__mir_env_count' => true, '__mir_env_at' => true,
         '__mir_ob_push' => true, '__mir_ob_pop' => true, '__mir_ob_level' => true, '__mir_ob_len' => true, '__mir_ob_peek' => true, '__mir_ob_take' => true,
         '__mir_ob_clean' => true, '__mir_ob_inuse' => true, '__mir_ob_incb' => true, '__mir_ob_implicit' => true];
+
+    /** @var array<string, bool> the builtins above that are 16-byte block ops, one LIR op each: they skip the range check of their PHP bodies */
+    public const UNSAFE_KERNELS = ['Runtime\\Unsafe\\find16' => true, 'Runtime\\Unsafe\\count16' => true, 'Runtime\\Unsafe\\replace16' => true, 'Runtime\\Unsafe\\reverse16' => true, 'Runtime\\Unsafe\\lookup16' => true, 'Runtime\\Unsafe\\map16' => true, 'Runtime\\Unsafe\\flip16' => true, 'Runtime\\Unsafe\\find_set16' => true, 'Runtime\\Unsafe\\find_high16' => true];
+
+    /** A block op in a checked build (`__unsafe_checked()`): no builtin then, the call takes the PHP body. */
+    public static function checkedKernel(string $fn): bool
+    {
+        // (the environment, not Program::$check: the stdlib demand asks before Program::build)
+        // ponytail: find_set16 has no x86_64 encoder (SSE2 has no byte shuffle): the PHP body there and `vec_find_set()` is false; a `bt` loop if it shows up
+        return isset(self::UNSAFE_KERNELS[$fn]) && (\Compile\Debug::$unsafeCheck || \getenv('NBE_CHECK') === '1'
+            || (Target::$x64 && $fn === 'Runtime\\Unsafe\\find_set16'));
+    }
 
     /** The routing registry ({@see Routes}): builtin → the prelude helper native lowers it to. */
     public const ROUTES = Routes::ROUTES;
@@ -718,7 +730,7 @@ final class Lower
                             }
                         }
                     }
-                    if ($n instanceof Call && !isset(self::BUILTIN_SET[$n->function]) && NbufRuntime::op($n->function) === '' && HmapRuntime::op($n->function) === '' && !self::reflNat($n->function) && !isset(self::NAT[$n->function]) && !isset(self::GEN_NAT[$n->function]) && !isset(self::FIB_NAT[$n->function]) && !$routed) {
+                    if ($n instanceof Call && (!isset(self::BUILTIN_SET[$n->function]) || self::checkedKernel($n->function)) && NbufRuntime::op($n->function) === '' && HmapRuntime::op($n->function) === '' && !self::reflNat($n->function) && !isset(self::NAT[$n->function]) && !isset(self::GEN_NAT[$n->function]) && !isset(self::FIB_NAT[$n->function]) && !$routed) {
                         $callee = $n->function;
                         if (!isset($byName[$callee]) && !$collect && \Manticore\CompileArgs::$allowUndefinedTraps
                             && (self::$trapBuiltins || !\in_array(\strtolower(\ltrim($callee, '\\')), \Compile\Mir\UndefinedFunctionScan::BUILTIN_NAMES, true))) {
@@ -2244,10 +2256,14 @@ final class Lower
             $this->memoryOp($n);
             return;
         }
-        if ($n instanceof If_ && $this->neverInstance($n->cond)) {
+        if ($n instanceof If_ && ($this->neverInstance($n->cond) || self::backendTruth($n->cond) === false)) {
             if ($n->else !== null) {
                 $this->stmt($n->else);
             }
+            return;
+        }
+        if ($n instanceof If_ && self::backendTruth($n->cond) === true) {
+            $this->stmt($n->then);
             return;
         }
         if ($n instanceof If_) {
@@ -3181,6 +3197,35 @@ final class Lower
     }
 
     // ── conditions: branch, never materialize ─────────────────────────
+
+    /**
+     * The value of a condition the backend itself decides: `__unsafe_checked()`, `__native_backend()`, and `!` / `&&` / `||` over
+     * them; null for any other. The dead arm is not lowered: its calls would keep the trace protocol in a body that makes none
+     * at run time ({@see traceExit}, {@see leafBody}), the ops of `Runtime\Unsafe` first of all.
+     */
+    private static function backendTruth(Node $n): ?bool
+    {
+        if ($n instanceof Call && \count($n->args) === 0) {
+            if ($n->function === '__unsafe_checked') {
+                return \Compile\Debug::$unsafeCheck || Program::$check;
+            }
+            return $n->function === '__native_backend' ? true : null;
+        }
+        if ($n instanceof Not_) {
+            $v = self::backendTruth($n->operand);
+            return $v === null ? null : !$v;
+        }
+        if ($n instanceof Ternary && $n->then !== null) {
+            // `a && b` is `a ? b : false`, `a || b` is `a ? true : b`
+            $c = self::backendTruth($n->cond);
+            if ($c === null) {
+                return null;
+            }
+            $arm = $c ? $n->then : $n->else_;
+            return $arm instanceof BoolConst ? $arm->value : self::backendTruth($arm);
+        }
+        return null;
+    }
 
     private function cond(Node $n, LirBlock $t, LirBlock $f): void
     {
@@ -4151,7 +4196,7 @@ final class Lower
             if (self::routeOf($n->function) !== '' && self::routeOf($n->function) !== $this->fn) {
                 return $this->routed($n);
             }
-            if (isset(self::BUILTIN_SET[$n->function]) || self::reflNat($n->function) || isset(self::NAT[$n->function]) || isset(self::GEN_NAT[$n->function]) || isset(self::FIB_NAT[$n->function])) {
+            if ((isset(self::BUILTIN_SET[$n->function]) && !self::checkedKernel($n->function)) || self::reflNat($n->function) || isset(self::NAT[$n->function]) || isset(self::GEN_NAT[$n->function]) || isset(self::FIB_NAT[$n->function])) {
                 return $this->builtin($n);
             }
             if (NbufRuntime::op($n->function) !== '' || HmapRuntime::op($n->function) !== '') {
@@ -4870,7 +4915,7 @@ final class Lower
         $nl = $this->alu('add', $ls, $extra);
         $this->emit(new LirOp('st', -1, [$nl, $s], MemoryAbi::STRING_LEN_OFFSET));
         $this->emit(new LirOp('stb', -1, [$this->kInt(0), $this->alu('add', $s, $nl)]));
-        $this->emit(new LirOp('st', -1, [$this->kInt(0), $s], MemoryAbi::STRING_HASH_OFFSET));
+        $this->emit(StrHdr::mutatedOp($this->kInt(0), $s));
         $this->releaseParts();
         $this->emit(new LirOp('mov', $l, [$s]));
         if ($ref) {

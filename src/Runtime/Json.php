@@ -152,18 +152,19 @@ function __mc_json_numcheck(mixed $s): mixed {
 }
 
 /**
- * The per-byte class table of {@see __mc_json_escape} under `$flags` (256 bytes, cached per flag set): 1 = copied,
+ * The per-byte class table of {@see __mc_json_escape} under `$flags` (256 bytes, cached per flag set; JSON_UNESCAPED_UNICODE only for a
+ * string known to be valid UTF-8: its bytes go out as they are, but E2 starts U+2028 / U+2029): 1 = copied,
  * 6 = a `\u00XX` form (a control without a short form, or a JSON_HEX_* byte), 0 = non-ASCII (UTF-8 decoded), any
  * other value = the letter of a two-byte `\x` escape.
  */
 function __mc_json_esc_table(int $flags): string {
     /** @var array<int, string> $tabs */
     static $tabs = [];
-    $key = $flags & 79;   // HEX_TAG | HEX_AMP | HEX_APOS | HEX_QUOT | UNESCAPED_SLASHES
+    $key = $flags & 335;   // HEX_TAG | HEX_AMP | HEX_APOS | HEX_QUOT | UNESCAPED_SLASHES | UNESCAPED_UNICODE
     if (isset($tabs[$key])) { return $tabs[$key]; }
     $t = '';
     for ($o = 0; $o < 256; $o++) {
-        $k = $o >= 0x80 ? 0 : ($o < 0x20 ? 6 : 1);
+        $k = $o >= 0x80 ? (($flags & 256) !== 0 && $o !== 0xE2 ? 1 : 0) : ($o < 0x20 ? 6 : 1);
         if ($o === 0x0a) { $k = 0x6e; }
         elseif ($o === 0x09) { $k = 0x74; }
         elseif ($o === 0x0d) { $k = 0x72; }
@@ -192,7 +193,7 @@ function __mc_json_esc_table(int $flags): string {
 function __mc_json_escape(string $s, int $flags = 0): string {
     $n = \strlen($s);
     if ($n === 0) { return $s; }
-    $t = \__mc_json_tab($flags);
+    $t = \__mc_json_tab(\Runtime\Unsafe\utf8_flags($s) >= 2 ? $flags & 335 : $flags & 79);
     $p = \Runtime\Unsafe\addr($s);
     $len = \__mc_json_esc_size($p, $n, $flags, $t);
     if ($len === -2) { return $s; }
@@ -209,7 +210,7 @@ function __mc_json_escape(string $s, int $flags = 0): string {
 function __mc_json_esc_into(string &$out, string $s, int $flags): bool {
     $n = \strlen($s);
     if ($n === 0) { $out .= '""'; return true; }
-    $t = \__mc_json_tab($flags);
+    $t = \__mc_json_tab(\Runtime\Unsafe\utf8_flags($s) >= 2 ? $flags & 335 : $flags & 79);
     $p = \Runtime\Unsafe\addr($s);
     $len = \__mc_json_esc_size($p, $n, $flags, $t);
     if ($len === -1) { \__mc_json_err(5); return false; }
@@ -230,7 +231,7 @@ function __mc_json_esc_into(string &$out, string $s, int $flags): bool {
  * others are built once and kept alive by the table cache, so the borrowed address stays valid.
  */
 function __mc_json_tab(int $flags): \Ffi\Ptr {
-    if (($flags & 79) === 0) {
+    if (($flags & 335) === 0) {
         return \Runtime\Unsafe\addr("\x06\x06\x06\x06\x06\x06\x06\x06btn\x06fr\x06\x06\x06\x06\x06\x06\x06\x06\x06\x06\x06\x06\x06\x06\x06\x06\x06\x06\x01\x01\x22\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01/\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x5c\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
     }
     $t = \__mc_json_esc_table($flags);

@@ -134,6 +134,18 @@ final class ValueRange
             // the state before the terminator: the block replayed up to it
             $st = self::transfer($b, self::entry($f, $i, $preds[$i], $out, $done, $rel), $argc, $rel, $n - 1);
             $a = $t->srcs[0];
+            if ($t->hasImm) {
+                // (an inlined callee's, already through Gcse)
+                $lo = 0;
+                $hi = 0;
+                if (isset($st[2 * $a]) && self::arith($t->sym, $st[2 * $a], $st[2 * $a + 1], $t->imm, $t->imm, $lo, $hi)) {
+                    $kc = $t->sym === 'sub' ? -$t->imm : $t->imm;
+                    \array_pop($b->ops);
+                    $b->ops[] = (new LirOp($kc >= 0 ? 'addi' : 'subi', $t->dst, [$a], \abs($kc), true))->at($t);
+                    $b->ops[] = (new LirOp('br', -1, [], 0, false, '', '', $t->t2))->at($t);
+                }
+                continue;
+            }
             $c = $t->srcs[1];
             $lo = 0;
             $hi = 0;
@@ -214,7 +226,7 @@ final class ValueRange
                 if ($d < 0) {
                     continue;
                 }
-                if ($o === 'const' || $o === 'ldb' || $o === 'cset' || $o === 'eqany' || $o === 'andi' || $o === 'lsri' || $o === 'ld' || $o === 'vfindb' || $o === 'vcntb') {
+                if ($o === 'const' || $o === 'ldb' || $o === 'cset' || $o === 'eqany' || $o === 'andi' || $o === 'lsri' || $o === 'ld' || $o === 'vfindb' || $o === 'vhighb' || $o === 'vcntb' || $o === 'vsetb') {
                     $source[$d] = true;
                 }
                 if ($o === 'mov' || $o === 'add' || $o === 'sub' || $o === 'mul' || $o === 'and' || $o === 'andi' || $o === 'lsri' || $o === 'asri'
@@ -329,7 +341,7 @@ final class ValueRange
             } elseif ($o === 'cset' || $o === 'eqany') {
                 $known = true;
                 $hi = 1;
-            } elseif ($o === 'vfindb' || $o === 'vcntb') {
+            } elseif ($o === 'vfindb' || $o === 'vhighb' || $o === 'vcntb' || $o === 'vsetb') {
                 $known = true;
                 $hi = 16;
             } elseif ($o === 'andi' || $o === 'and') {
@@ -375,6 +387,16 @@ final class ValueRange
                 // the no-overflow successor's range ({@see refine} forgets it on the overflow edge): what the open
                 // arithmetic gives, an open side where it may cross
                 $a = 2 * $s[0];
+                if ($op->hasImm) {
+                    $known = isset($st[$a]);
+                    if ($known) {
+                        self::arith($op->sym, $st[$a], $st[$a + 1], $op->imm, $op->imm, $lo, $hi);
+                        self::put($st, $d, $lo, $hi);
+                    } else {
+                        unset($st[2 * $d], $st[2 * $d + 1]);
+                    }
+                    continue;
+                }
                 $c = 2 * $s[1];
                 $known = isset($st[$a]) && isset($st[$c]) && (self::arith($op->sym, $st[$a], $st[$a + 1], $st[$c], $st[$c + 1], $lo, $hi) || $op->sym !== 'mul');
             }

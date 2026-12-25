@@ -896,8 +896,18 @@ trait LowerBuiltins
             $this->start($this->f->newBlock());
             return $this->nullStr();
         }
-        if ($name === '__unsafe_checked' && $argc === 0) {
-            return $this->kInt(\Compile\Debug::$unsafeCheck || Program::$check ? 1 : 0);
+        if (($name === '__unsafe_checked' || $name === '__native_backend') && $argc === 0) {
+            return $this->kInt(self::backendTruth($n) === true ? 1 : 0);
+        }
+        if (($name === '__unsafe_utf8_flags' || $name === '__unsafe_utf8_mark') && self::kind($a[0]->type) === 's' && !$this->freshStr($a[0])) {
+            $s = $this->expr($a[0]);
+            if ($name === '__unsafe_utf8_mark') {
+                $this->call(Runtime::MARK, [$s, $this->intVal($a[1])], '');
+                return $this->kInt(0);
+            }
+            $w = $this->f->newVreg();
+            $this->emit(StrHdr::wordOp($w, $s));
+            return $this->aluK('lsri', $w, MemoryAbi::STRING_UTF8_SHIFT);
         }
         if ($name === '__unsafe_str_alloc' && $argc === 1) {
             $this->intLike($a[0]);
@@ -1985,10 +1995,54 @@ trait LowerBuiltins
         if ($name === 'ptr_offset' && \count($a) === 2) {
             return $this->alu('add', $this->intVal($a[0]), $this->intVal($a[1]));
         }
-        // the byte scans of the unsafe surface: vector loops (StdRuntime; the PHP bodies are the LLVM path's)
-        if (($name === 'Runtime\\Unsafe\\find_byte' || $name === 'Runtime\\Unsafe\\count_byte') && \count($a) === 3) {
-            return $this->call($name === 'Runtime\\Unsafe\\find_byte' ? StdRuntime::FIND_BYTE : StdRuntime::COUNT_BYTE,
-                [$this->intVal($a[0]), $this->intVal($a[1]), $this->intVal($a[2])], 'i');
+        // the 16-byte block ops of the unsafe surface: one vector LirOp each (the PHP bodies are the LLVM path's)
+        if (($name === 'Runtime\\Unsafe\\find16' || $name === 'Runtime\\Unsafe\\count16') && \count($a) === 3) {
+            $at = $this->alu('add', $this->intVal($a[0]), $this->intVal($a[1]));
+            $c = $this->intVal($a[2]);
+            $d = $this->f->newVreg();
+            $this->emit(new LirOp($name === 'Runtime\\Unsafe\\find16' ? 'vfindb' : 'vcntb', $d, [$at, $c]));
+            return $d;
+        }
+        if ($name === 'Runtime\\Unsafe\\find_high16' && \count($a) === 2) {
+            $at = $this->alu('add', $this->intVal($a[0]), $this->intVal($a[1]));
+            $d = $this->f->newVreg();
+            $this->emit(new LirOp('vhighb', $d, [$at]));
+            return $d;
+        }
+        if ($name === 'Runtime\\Unsafe\\vec_find_set') {
+            return $this->kInt(\Compile\Native\Target::$x64 ? 0 : 1);
+        }
+        if ($name === 'Runtime\\Unsafe\\find_set16' && \count($a) === 6) {
+            $srcs = [$this->alu('add', $this->intVal($a[0]), $this->intVal($a[1]))];
+            for ($k = 2; $k < 6; $k++) {
+                $srcs[] = $this->intVal($a[$k]);
+            }
+            $d = $this->f->newVreg();
+            $this->emit(new LirOp('vsetb', $d, $srcs));
+            return $d;
+        }
+        if (($name === 'Runtime\\Unsafe\\replace16' || $name === 'Runtime\\Unsafe\\flip16') && \count($a) === 5) {
+            $dst = $this->intVal($a[0]);
+            $src = $this->intVal($a[1]);
+            $off = $this->intVal($a[2]);
+            $from = $this->intVal($a[3]);
+            $to = $this->intVal($a[4]);
+            $this->emit(new LirOp($name === 'Runtime\\Unsafe\\flip16' ? 'vflipb' : 'vrepb', -1, [$this->alu('add', $dst, $off), $this->alu('add', $src, $off), $from, $to]));
+            return $this->kInt(0);
+        }
+        $mapOp = ['Runtime\\Unsafe\\reverse16' => 'vrev16b', 'Runtime\\Unsafe\\lookup16' => 'vtbl64b', 'Runtime\\Unsafe\\map16' => 'vtbl128b'][$name] ?? '';
+        if ($mapOp !== '' && \count($a) === ($mapOp === 'vrev16b' ? 4 : 5)) {
+            $dst = $this->intVal($a[0]);
+            $src = $this->intVal($a[1]);
+            $do = $this->intVal($a[2]);
+            $so = $this->intVal($a[3]);
+            /** @var int[] $srcs */
+            $srcs = [$this->alu('add', $dst, $do), $this->alu('add', $src, $so)];
+            if ($mapOp !== 'vrev16b') {
+                $srcs[] = $this->intVal($a[4]);
+            }
+            $this->emit(new LirOp($mapOp, -1, $srcs));
+            return $this->kInt(0);
         }
         if ($name === '__mc_str_cmp_bytes' && \count($a) === 4 && self::kind($a[0]->type) === 's' && self::kind($a[1]->type) === 's') {
             // strcmp & co.: one helper over the two byte buffers (StdRuntime::STR_CMP; the PHP body is the bootstrap twin)
@@ -2032,10 +2086,6 @@ trait LowerBuiltins
             // sort() / rsort() of a raw-string list under SORT_STRING [| SORT_FLAG_CASE] (ArrayRuntime::SORT_STR / RSORT_STR)
             $arr = $this->separated($a[0]);
             return $this->call($a[2]->value === 0 ? ArrayRuntime::SORT_STR : ArrayRuntime::RSORT_STR, [$arr, $this->intVal($a[1])], 'i');
-        }
-        if ($name === 'Runtime\\Unsafe\\replace_byte' && \count($a) === 5) {
-            $this->call(StdRuntime::REPLACE_BYTE, [$this->intVal($a[0]), $this->intVal($a[1]), $this->intVal($a[2]), $this->intVal($a[3]), $this->intVal($a[4])], '');
-            return $this->kInt(0);
         }
         if (!\str_starts_with($name, 'peek_') && !\str_starts_with($name, 'poke_')) {
             return -1;
@@ -2368,6 +2418,12 @@ trait LowerBuiltins
             $this->emit(new LirOp('call', $d, $vals, $vfix, true, $sym));
         } else {
             $d = $this->call($sym, $vals, $rt === 'void' ? '' : ($rt === 'double' ? 'f' : 'i'));
+        }
+        foreach ($n->args as $i => $a) {
+            // C may have written into a string it was handed; an address of C memory (`Ffi\Ptr`, an int) has no header
+            if ($fd->params[$i]->type->kind === Type::KIND_STRING && self::kind($a->type) !== 'i' && !($a instanceof \Compile\Mir\StringConst)) {
+                $this->call(Runtime::MUTATED, [$vals[$i]], '');
+            }
         }
         foreach ($rel as $v) {
             $this->release($v);

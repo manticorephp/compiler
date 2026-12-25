@@ -85,8 +85,11 @@ final class MemoryAbi
      * ({@see CLOSURE_REFCAP_BIT}, {@see CLOSURE_SLOT_MASK}) and its DROP fn takes
      * modes 5 / 6. A v26 object compares the magic without those bits masked and
      * reads a mode 5 as a release.
+     *
+     * v28: a string hash is 62 bits; the top two bits of the hash word say what is known about the bytes
+     * ({@see STRING_UTF8_VALID}, {@see STRING_UTF8_ASCII}). A v27 object bakes and compares 64-bit hashes.
      */
-    public const VERSION = 27;
+    public const VERSION = 28;
 
     // ─── rc self-routing tag (obj/vec only) ───────────────────────
 
@@ -464,8 +467,24 @@ final class MemoryAbi
      * first hash of a HEADERED string and reuses it after — php's zend_string
      * hash cache, making repeated map lookups key-length-independent). String
      * literals bake the hash in at compile time (never hashed at runtime).
+     *
+     * The hash is the low 62 bits ({@see STRING_HASH_MASK}); the top two cache what a full scan of the content found.
+     * Anything that changes the bytes in place stores 0 to the whole word. Read and written only through
+     * {@see \Compile\Native\StrHdr} and {@see \Compile\Mir\StrHdr}.
      */
     public const STRING_HASH_OFFSET = -32;
+
+    /** Hash word bits 0..61: the hash, 0 = not computed. */
+    public const STRING_HASH_MASK = 0x3FFFFFFFFFFFFFFF;
+
+    /** Hash word bit 63: the content is well-formed UTF-8. Clear = unknown, never "invalid". */
+    public const STRING_UTF8_VALID = \PHP_INT_MIN;
+
+    /** Hash word bit 62: every byte is < 0x80; never set without {@see STRING_UTF8_VALID} (a closure env's magic has it alone). */
+    public const STRING_UTF8_ASCII = 0x4000000000000000;
+
+    /** The two bits as the small int `Runtime\Unsafe\utf8_flags` answers: word >>> 62, so 2 = valid, 3 = valid and ASCII. */
+    public const STRING_UTF8_SHIFT = 62;
 
     /** Byte capacity of the data region, at `data_ptr - 24`. */
     public const STRING_CAP_OFFSET = -24;
@@ -1397,7 +1416,7 @@ final class MemoryAbi
      * The string hash baked into a literal's header at {@see STRING_HASH_OFFSET} —
      * MUST match __mir_array_hash_str and __mc_refl_hash exactly: FNV-1a (basis
      * 0xCBF29CE484222325, prime 0x100000001B3) over little-endian 8-byte words,
-     * then the tail bytes, then murmur's fmix64. PHP's `*` overflows to float, so
+     * then the tail bytes, then murmur's fmix64, cut to {@see STRING_HASH_MASK}. PHP's `*` overflows to float, so
      * the multiply goes through {@see mulmod64} — exact under BOTH the Zend
      * bootstrap and the native self-build.
      */
@@ -1423,7 +1442,17 @@ final class MemoryAbi
         $h = $h ^ (($h >> 33) & 0x7FFFFFFF);
         $h = self::mulmod64($h, -4265267296055464877);
         $h = $h ^ (($h >> 33) & 0x7FFFFFFF);
-        return $h;
+        return $h & self::STRING_HASH_MASK;
+    }
+
+    /** The header word at {@see STRING_HASH_OFFSET} of a string baked into the binary: its hash and what is known about its bytes. */
+    public static function stringHeaderWord(string $s): int
+    {
+        $h = self::stringHash($s);
+        if (\preg_match('/^[\x00-\x7F]*+$/D', $s) === 1) {
+            return $h | self::STRING_UTF8_VALID | self::STRING_UTF8_ASCII;
+        }
+        return \preg_match('//u', $s) === 1 ? $h | self::STRING_UTF8_VALID : $h;
     }
 
     /** (a * b) mod 2^64, exact (no float overflow) — 16-bit limb multiply. */

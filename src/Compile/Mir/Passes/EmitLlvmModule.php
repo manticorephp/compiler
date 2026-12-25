@@ -201,7 +201,7 @@ trait EmitLlvmModule
         // Reachable by __mir_strlen (emitPtrArg maps a null string here), so it
         // must carry a valid len. Use {@see strSymBytes} for the data pointer.
         $out .= "@.cstr.empty = private unnamed_addr constant { i64, i64, i64, i64, [1 x i8] } { i64 "
-            . (string)$this->fnvHash64('') . ", i64 0, i64 0, i64 -1, [1 x i8] c\"\\00\" }, align 8\n";
+            . (string)\Compile\MemoryAbi::stringHeaderWord('') . ", i64 0, i64 0, i64 -1, [1 x i8] c\"\\00\" }, align 8\n";
         // Immortal empty-array singleton: an 8-byte ARRAY_TAG_MAGIC sentinel
         // followed by the 56-byte packed header (len0/cap0/next0/rc=1<<62/flags0/
         // nbuckets0/buckets-null). WRITABLE `global` (not `constant`): array
