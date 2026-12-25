@@ -1,7 +1,7 @@
 # Io\Poll Linux-parity oracle: php 8.6 (the only build with Io\Poll) + a C
 # toolchain so Manticore can self-build and compile the cases in one image.
-# Debian-based php:8.6-rc image; add clang/gcc for `clang -c` + `cc` link.
-FROM php:8.6-rc-cli
+# Debian-based php:8.6 image; add clang/gcc for `clang -c` + `cc` link.
+FROM php:8.6-cli
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         clang gcc libc6-dev pkg-config ca-certificates gdb valgrind \
