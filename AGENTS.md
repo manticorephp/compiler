@@ -8,7 +8,7 @@ itself**.
 ## What this is
 
 Manticore is a PHP-to-native AOT compiler written in PHP. It compiles a large
-subset of PHP 8.5+ to standalone arm64 / x86_64 binaries through LLVM IR, and it
+subset of PHP 8.6+ to standalone arm64 / x86_64 binaries through LLVM IR, and it
 compiles its own `src/` to a byte-identical fixpoint. The Zend interpreter is the
 oracle: if `php` runs a program, the native binary must print the same bytes.
 
