@@ -1689,7 +1689,7 @@ trait LowerObjects
             return true;
         }
         if ($arm instanceof \Compile\Mir\Call) {
-            return $flavor === 'str' || isset($this->callees[$arm->function]);
+            return $flavor === 'str' || isset($this->callees[$arm->function]) || $this->own->classifyTemp($arm) > 0;
         }
         if ($k === Node::KIND_CAST && $arm->type->kind === Type::KIND_STRING) {
             return $this->freshStr($arm);
