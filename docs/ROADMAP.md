@@ -1,6 +1,6 @@
 # Roadmap
 
-Manticore compiles PHP 8.5 to standalone native binaries and compiles itself to a
+Manticore compiles PHP 8.6 to standalone native binaries and compiles itself to a
 byte-identical fixpoint. The Zend interpreter is the oracle: if `php` runs a program, the
 native binary must print the same bytes.
 

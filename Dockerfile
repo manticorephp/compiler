@@ -5,7 +5,7 @@
 #   docker build --target build     -t manticore-build .
 #
 # `base`      — clang + the -dev libraries the compiler links against. No php.
-# `toolchain` — base + php 8.5: the difftest oracle.
+# `toolchain` — base + php 8.6: the difftest oracle.
 #               Mount a checkout into it and build by hand; this is what
 #               tools/docker/run_tests.sh and the workflows use.
 # `build`     — toolchain + the compiler built from this tree, starting from
