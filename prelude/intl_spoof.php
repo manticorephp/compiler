@@ -30,6 +30,19 @@ function __mc_icu_uspoof_check2UTF8(\Ffi\Ptr $sc, string $text, #[\Ffi\CType('in
 function __mc_icu_uspoof_areConfusableUTF8(\Ffi\Ptr $sc, string $a, #[\Ffi\CType('int')] int $al, string $b,
     #[\Ffi\CType('int')] int $bl, \Ffi\Ptr $err): int { return 0; }
 
+#[\Ffi\Library('icui18n'), \Ffi\Symbol('uspoof_getSkeletonUTF8'), \Ffi\CType('int')]
+function __mc_icu_uspoof_getSkeletonUTF8(\Ffi\Ptr $sc, #[\Ffi\CType('uint')] int $type, string $id,
+    #[\Ffi\CType('int')] int $len, \Ffi\Ptr $dest, #[\Ffi\CType('int')] int $cap, \Ffi\Ptr $err): int { return 0; }
+
+// The bidi pair is ICU 74+: weak, so an older ICU still links; Spoofchecker asks the version first.
+#[\Ffi\Library('icui18n'), \Ffi\Symbol('uspoof_getBidiSkeletonUTF8'), \Ffi\CType('int'), \Ffi\Weak]
+function __mc_icu_uspoof_getBidiSkeletonUTF8(\Ffi\Ptr $sc, #[\Ffi\CType('int')] int $direction, string $id,
+    #[\Ffi\CType('int')] int $len, \Ffi\Ptr $dest, #[\Ffi\CType('int')] int $cap, \Ffi\Ptr $err): int { return 0; }
+
+#[\Ffi\Library('icui18n'), \Ffi\Symbol('uspoof_areBidiConfusableUTF8'), \Ffi\CType('int'), \Ffi\Weak]
+function __mc_icu_uspoof_areBidiConfusableUTF8(\Ffi\Ptr $sc, #[\Ffi\CType('int')] int $direction, string $a,
+    #[\Ffi\CType('int')] int $al, string $b, #[\Ffi\CType('int')] int $bl, \Ffi\Ptr $err): int { return 0; }
+
 #[\Ffi\Library('icui18n'), \Ffi\Symbol('uspoof_setAllowedLocales')]
 function __mc_icu_uspoof_setAllowedLocales(\Ffi\Ptr $sc, string $locales, \Ffi\Ptr $err): void {}
 
@@ -73,6 +86,8 @@ class Spoofchecker
     public const CASE_INSENSITIVE = 2;
     public const ADD_CASE_MAPPINGS = 4;
     public const SIMPLE_CASE_INSENSITIVE = 6;
+    public const LTR = 0;
+    public const RTL = 1;
 
     private int $__mcSc = 0;
     private int $__mcRes = 0;
@@ -135,6 +150,77 @@ class Spoofchecker
         if ($c > 0) { return true; }
         if (\func_num_args() >= 3) { $errorCode = $r; }
         return $r !== 0;
+    }
+
+    public function getSkeleton(string $string): string|false
+    {
+        return $this->__mcSkeleton("Spoofchecker::getSkeleton", -1, $string);
+    }
+
+    public function getBidiSkeleton(int $direction, string $string): string|false
+    {
+        $this->__mcBidi("getBidiSkeleton", $direction);
+        return $this->__mcSkeleton("Spoofchecker::getBidiSkeleton", $direction, $string);
+    }
+
+    public function areBidiConfusable(int $direction, string $string1, string $string2, &$errorCode = null): bool
+    {
+        $this->__mcBidi("areBidiConfusable", $direction);
+        $e = \__mc_icu_err();
+        $r = \__mc_icu_uspoof_areBidiConfusableUTF8(\int_to_ptr($this->__mcSc), $direction, $string1, \strlen($string1), $string2, \strlen($string2), $e);
+        $c = \peek_i32($e, 0);
+        \__mc_icu_free($e);
+        if ($c > 0) { return true; }
+        if (\func_num_args() >= 4) { $errorCode = $r; }
+        return $r !== 0;
+    }
+
+    private function __mcBidi(string $method, int $direction): void
+    {
+        \__mc_intl_reset();
+        // Zend built against ICU < 74 does not declare these methods.
+        if (\__mc_icu_major() < 74) {
+            throw new \Error("Call to undefined method Spoofchecker::" . $method . "()");
+        }
+        if ($direction !== self::LTR && $direction !== self::RTL) {
+            throw new \ValueError("Spoofchecker::" . $method . "(): Argument #1 (\$direction) must be either Spoofchecker::LTR or Spoofchecker::RTL");
+        }
+    }
+
+    /** `$direction` -1 is the direction-less skeleton. */
+    private function __mcSkeleton(string $fn, int $direction, string $string): string|false
+    {
+        \__mc_intl_reset();
+        $u = \__mc_icu_to16($string);
+        if ($u === null) {
+            \__mc_intl_fail($fn, "Failed to convert input string to UTF-16", 10);
+            return false;
+        }
+        \__mc_icu_free($u->buf);
+        $sc = \int_to_ptr($this->__mcSc);
+        $len = \strlen($string);
+        $e = \__mc_icu_err();
+        $cap = 256;
+        while (true) {
+            $buf = \__mc_icu_malloc($cap);
+            \poke_i32($e, 0, 0);
+            $n = $direction < 0
+                ? \__mc_icu_uspoof_getSkeletonUTF8($sc, 0, $string, $len, $buf, $cap, $e)
+                : \__mc_icu_uspoof_getBidiSkeletonUTF8($sc, $direction, $string, $len, $buf, $cap, $e);
+            $c = \peek_i32($e, 0);
+            if ($c !== 15) { break; }
+            \__mc_icu_free($buf);
+            $cap = $n + 1;
+        }
+        \__mc_icu_free($e);
+        if ($c > 0) {
+            \__mc_icu_free($buf);
+            \__mc_intl_fail($fn, "Failed to get the skeleton", $c);
+            return false;
+        }
+        $out = \str_from_buffer($buf, $n);
+        \__mc_icu_free($buf);
+        return $out;
     }
 
     public function setAllowedLocales(string $locales): void

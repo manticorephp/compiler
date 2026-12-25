@@ -171,7 +171,7 @@ class ResourceBundle implements IteratorAggregate, Countable, ArrayAccess
             $loc = \cstr_to_str(\__mc_icu_ures_getLocaleByType($me, 0, $e));
             \__mc_icu_free($e);
             \__mc_icu_rb_close($child);
-            $this->__mcErrMessage = \__mc_intl_message($fn, "Cannot load element " . $label . " without fallback from to " . $loc, $c);
+            $this->__mcErrMessage = \__mc_intl_message($fn, "Cannot load element " . $label . " without fallback to " . $loc, $c);
             return null;
         }
         \__mc_icu_free($e);

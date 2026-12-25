@@ -1,0 +1,88 @@
+--iter
+NULL
+NULL
+bool(false)
+NULL
+NULL
+--brk
+ValueError: IntlBreakIterator::getLocale(): Argument #1 ($type) must be either Locale::ACTUAL_LOCALE or Locale::VALID_LOCALE
+string(0) ""
+ValueError: IntlBreakIterator::getLocale(): Argument #1 ($type) must be either Locale::ACTUAL_LOCALE or Locale::VALID_LOCALE
+ValueError: IntlBreakIterator::getPartsIterator(): Argument #1 ($type) must be one of IntlPartsIterator::KEY_SEQUENTIAL, IntlPartsIterator::KEY_LEFT, or IntlPartsIterator::KEY_RIGHT
+NULL
+TypeError: IntlBreakIterator::getPartsIterator(): Argument #1 ($type) must be of type int, string given
+--msg
+array(1) {
+  [0]=>
+  int(-9223372036854775808)
+}
+array(1) {
+  [0]=>
+  int(-9223372036854775808)
+}
+--coll
+bool(false)
+  [Collator::sort(): Error converting hash from UTF-8 to UTF-16: U_INVALID_CHAR_FOUND]
+array(3) {
+  [0]=>
+  string(1) "b"
+  [1]=>
+  string(1) "ÿ"
+  [2]=>
+  string(1) "a"
+}
+string(82) "Collator::sort(): Error converting hash from UTF-8 to UTF-16: U_INVALID_CHAR_FOUND"
+bool(false)
+  [collator_asort(): Error converting hash from UTF-8 to UTF-16: U_INVALID_CHAR_FOUND]
+array(3) {
+  ["x"]=>
+  string(1) "b"
+  ["y"]=>
+  string(1) "ÿ"
+  ["z"]=>
+  string(1) "a"
+}
+string(82) "collator_asort(): Error converting hash from UTF-8 to UTF-16: U_INVALID_CHAR_FOUND"
+bool(false)
+  [Collator::sort(): Error converting hash from UTF-8 to UTF-16: U_INVALID_CHAR_FOUND]
+bool(false)
+  [Collator::sort(): Error converting hash from UTF-8 to UTF-16: U_INVALID_CHAR_FOUND]
+array(3) {
+  [0]=>
+  string(1) "b"
+  [1]=>
+  string(1) "ÿ"
+  [2]=>
+  string(1) "a"
+}
+bool(false)
+  [Collator::sort(): Error converting hash from UTF-8 to UTF-16: U_INVALID_CHAR_FOUND]
+array(3) {
+  [0]=>
+  int(3)
+  [1]=>
+  string(1) "ÿ"
+  [2]=>
+  int(1)
+}
+--misc
+bool(false)
+  [UConverter::transcode(): returned error 1: U_ILLEGAL_ARGUMENT_ERROR: U_ILLEGAL_ARGUMENT_ERROR]
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+bool(false)
+IntlDateFormatter::parse(): Argument #2 ($offset) must be of type int, array given
+IntlDateFormatter::parseToCalendar(): Argument #2 ($offset) must be of type int, array given
+IntlDateFormatter::localtime(): Argument #2 ($offset) must be of type int, array given
+bool(false)
+bool(false)
+bool(false)
+IntlDateFormatter::parse(): Argument #2 ($offset) must be of type int, stdClass given
+IntlDateFormatter::parseToCalendar(): Argument #2 ($offset) must be of type int, stdClass given
+IntlDateFormatter::localtime(): Argument #2 ($offset) must be of type int, stdClass given
+bool(false)
+bool(false)
+bool(false)
