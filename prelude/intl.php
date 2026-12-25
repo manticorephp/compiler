@@ -56,6 +56,19 @@ function __mc_icu_malloc(#[\Ffi\CType('size_t')] int $n): \Ffi\Ptr {}
 #[\Ffi\Library('c'), \Ffi\Symbol('free')]
 function __mc_icu_free(\Ffi\Ptr $p): void {}
 
+#[\Ffi\Library('icuuc'), \Ffi\Symbol('u_getVersion')]
+function __mc_icu_u_getVersion(\Ffi\Ptr $v): void {}
+
+/** The major version of the ICU loaded at run time. */
+function __mc_icu_major(): int
+{
+    $v = \__mc_icu_malloc(4);
+    \__mc_icu_u_getVersion($v);
+    $major = \peek_u8($v, 0);
+    \__mc_icu_free($v);
+    return $major;
+}
+
 /** A malloc'd UTF-16 buffer and its length in UChars; the holder frees `$buf`. */
 final class __McIcuU16
 {

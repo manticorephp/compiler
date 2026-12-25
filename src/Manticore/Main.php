@@ -5727,6 +5727,7 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
     $intlFamilies = [
         "intl_collator.php" => ['Collator', 'ULOC_ACTUAL_LOCALE', 'ULOC_VALID_LOCALE'],
         "intl_numfmt.php" => ['NumberFormatter'],
+        "intl_numrange.php" => ['IntlNumberRangeFormatter'],
         "intl_translit.php" => ['Transliterator'],
         "intl_locale.php" => ['Locale'],
         "intl_char.php" => ['IntlChar'],

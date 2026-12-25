@@ -1190,7 +1190,6 @@ function __mc_msgfmt_parse_simple(__McMsgArg $a, string $locale, ?string $tz, __
                 $v = \__mc_icu_ufmt_getLong($u, $e);
             } elseif ($type === 5) {
                 $v = \__mc_icu_ufmt_getInt64($u, $e);
-                if ($v === PHP_INT_MIN) { $v = (float)$v; }
             } else {
                 $v = \__mc_icu_ufmt_getDouble($u, $e);
             }

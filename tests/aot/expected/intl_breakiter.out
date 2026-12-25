@@ -37,8 +37,7 @@ IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterat
 IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 6)
 IntlRuleBasedBreakIterator::__construct(): unable to create RuleBasedBreakIterator from rules (parse error on line 1, offset 3)
 IntlRuleBasedBreakIterator::__construct(): unable to create instance from compiled rules
-bool(false)
-string(77) "IntlBreakIterator::getLocale(): invalid locale type: U_ILLEGAL_ARGUMENT_ERROR"
+IntlBreakIterator::getLocale(): Argument #1 ($type) must be either Locale::ACTUAL_LOCALE or Locale::VALID_LOCALE
 int(0)
 string(12) "U_ZERO_ERROR"
 IntlBreakIterator::following(): Argument #1 ($offset) must be between -2147483648 and 2147483647
