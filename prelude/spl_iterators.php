@@ -741,7 +741,7 @@ class SplFileObject extends SplFileInfo implements RecursiveIterator, SeekableIt
         $fp = $filename === '' ? false : @\fopen($filename, $mode);
         if ($fp === false) {
             $why = \file_exists($filename) ? 'Permission denied' : 'No such file or directory';
-            throw new RuntimeException('SplFileObject::__construct(' . $filename . '): Failed to open stream: ' . $why);
+            throw new RuntimeException('SplFileObject::__construct(): Failed to open stream: ' . $why);
         }
         $this->__fp = $fp;
     }
@@ -1109,8 +1109,7 @@ class DirectoryIterator extends SplFileInfo implements SeekableIterator
         }
         $h = @\opendir($directory);
         if ($h === false) {
-            throw new UnexpectedValueException(static::class . '::__construct(' . $directory
-                . '): Failed to open directory: No such file or directory');
+            throw new UnexpectedValueException(static::class . '::__construct(): Failed to open directory: No such file or directory');
         }
         $entries = [];
         while (($e = \readdir($h)) !== false) { $entries[] = $e; }

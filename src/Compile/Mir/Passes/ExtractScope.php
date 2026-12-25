@@ -71,8 +71,10 @@ final class ExtractScope
                 $params[$p->name] = true;
             }
             $lits = [];
-            self::scan($fn->body, $sites, $names, $lits);
-            if ($sites === []) { continue; }
+            /** @var Call[] $gdv */
+            $gdv = [];
+            self::scan($fn->body, $sites, $gdv, $names, $lits);
+            if ($sites === [] && $gdv === []) { continue; }
             $locals = [];
             foreach ($names as $n => $_b) {
                 $n = (string)$n;
@@ -82,12 +84,8 @@ final class ExtractScope
             // first-appearance order, as get_defined_vars() lists them
             $ordered = $locals;
             \sort($locals);
+            foreach ($gdv as $call) { self::fillDefinedVars($call, $ordered, $params); }
             foreach ($sites as $site) {
-                $first = $site->stmts[0];
-                if ($first instanceof Call && $first->function === self::GDV_SITE) {
-                    self::fillDefinedVars($site, $ordered, $params);
-                    continue;
-                }
                 self::fill($site, $locals, $params, $fn->name === '__main', $lits);
             }
         }
@@ -95,16 +93,18 @@ final class ExtractScope
 
     /**
      * @param Block[] $sites
+     * @param Call[] $gdv
      * @param array<string, bool> $names
      * @param array<string, bool> $lits
      */
-    private static function scan(Node $n, array &$sites, array &$names, array &$lits): void
+    private static function scan(Node $n, array &$sites, array &$gdv, array &$names, array &$lits): void
     {
         if ($n instanceof StringConst && $n->value !== '') { $lits[(string)$n->value] = true; }
         if ($n instanceof Block && \count($n->stmts) === 1) {
             $c = $n->stmts[0];
-            if ($c instanceof Call && ($c->function === self::SITE || $c->function === self::GDV_SITE || $c->function === self::VV_READ || $c->function === self::VV_WRITE)) { $sites[] = $n; }
+            if ($c instanceof Call && ($c->function === self::SITE || $c->function === self::VV_READ || $c->function === self::VV_WRITE)) { $sites[] = $n; }
         }
+        if ($n instanceof Call && $n->function === self::GDV_SITE) { $gdv[] = $n; }
         if ($n instanceof LoadLocal) { $names[$n->name] = true; }
         elseif ($n instanceof StoreLocal) { $names[$n->name] = true; }
         elseif ($n instanceof Foreach_) {
@@ -119,7 +119,7 @@ final class ExtractScope
         elseif ($n instanceof RefBind_) { $names[$n->target] = true; }
         elseif ($n instanceof RefAddr_) { $names[$n->target] = true; }
         foreach ($n->children() as $ch) {
-            self::scan($ch, $sites, $names, $lits);
+            self::scan($ch, $sites, $gdv, $names, $lits);
         }
     }
 
@@ -176,7 +176,7 @@ final class ExtractScope
      * @param string[] $locals
      * @param array<string, bool> $params
      */
-    private static function fillDefinedVars(Block $site, array $locals, array $params): void
+    private static function fillDefinedVars(Call $call, array $locals, array $params): void
     {
         $vals = [];
         $defs = [];
@@ -188,10 +188,8 @@ final class ExtractScope
                 : new Isset_([new LoadLocal($n, Type::unknown())], Type::bool_());
             $defs[] = new ArrayElement_(new StringConst($n, Type::string_()), $def);
         }
-        $site->stmts = [new Call('__mc_gdv_filter', [
-            new ArrayLit($vals, Type::unknown()),
-            new ArrayLit($defs, Type::unknown()),
-        ], Type::unknown())];
+        $call->function = '__mc_gdv_filter';
+        $call->args = [new ArrayLit($vals, Type::unknown()), new ArrayLit($defs, Type::unknown())];
     }
 
     /**

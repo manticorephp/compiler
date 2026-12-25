@@ -496,6 +496,7 @@ final class PreludeDemand
                     $this->mysqliLit = true;
                 }
                 $this->walkInterpolation($t->lexeme);
+                if (\substr($t->lexeme, 1, -1) === 'error_handler') { $this->names['error_handler:literal'] = true; }
                 if (self::literalUsedAsCallable($toks, $i)) {
                     $this->calls[\strtolower(\ltrim(\substr($t->lexeme, 1, -1), '\\'))] = true;
                 }

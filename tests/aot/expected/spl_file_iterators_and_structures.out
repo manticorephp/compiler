@@ -8,7 +8,7 @@ R/missing,R,missing,missing,,--,R/missing
 5 file R/x.txt pi
 SplFileInfo::getSize(): stat failed for R/missing
 .*:R/. | ..*:R/.. | a:R/a | c:R/c | link:R/link | x.txt:R/x.txt
-DirectoryIterator::__construct(R/nope): Failed to open directory: No such file or directory
+DirectoryIterator::__construct(): Failed to open directory: No such file or directory
 R/a=>SplFileInfo | R/c=>SplFileInfo | R/link=>SplFileInfo | R/x.txt=>SplFileInfo
 ..=>R/.. | .=>R/. | a=>R/a | c=>R/c | link=>R/link | x.txt=>R/x.txt
 0: R/a/b/z.md | R/a/y.php | R/link | R/x.txt

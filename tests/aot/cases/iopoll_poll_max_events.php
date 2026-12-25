@@ -11,12 +11,12 @@ for ($i = 0; $i < 3; $i++) {
     $ws[$i] = $ctx->add(new StreamPollHandle($p[0]), [Event::Read]);
     fwrite($p[1], "x");
 }
-echo count($ctx->wait(0, 0, 2)), "\n";
-echo count($ctx->wait(0, 0, 2)), "\n";
-echo count($ctx->wait(0)), "\n";
+echo count($ctx->wait(Time\Duration::fromSeconds(0), 2)), "\n";
+echo count($ctx->wait(Time\Duration::fromSeconds(0), 2)), "\n";
+echo count($ctx->wait(Time\Duration::fromSeconds(0))), "\n";
 $seen = [];
 for ($r = 0; $r < 3; $r++) {
-    foreach ($ctx->wait(0, 0, 1) as $w) {
+    foreach ($ctx->wait(Time\Duration::fromSeconds(0), 1) as $w) {
         foreach ($ws as $i => $x) { if ($x === $w) { $seen[$i] = true; } }
     }
 }

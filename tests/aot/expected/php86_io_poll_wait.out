@@ -1,0 +1,7 @@
+0
+1
+1
+1
+Io\Poll\Context::wait(): Argument #1 ($timeout) must not be negative
+Io\Poll\Context::wait(): Argument #2 ($maxEvents) must be greater than 0
+Io\Poll\Context::wait(): Argument #2 ($maxEvents) must be greater than 0
