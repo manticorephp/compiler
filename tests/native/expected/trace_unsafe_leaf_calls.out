@@ -1,0 +1,7 @@
+RangeException @5 check:29 loop:62
+LogicException @20 D->__destruct:38 drops:63
+3
+84
+ValueError @47 mb_convert_encoding:47 bytes:64
+DivisionByZeroError @4 intdiv:4 div:58 M::run:65
+RangeException @5 check:66 {closure}:67

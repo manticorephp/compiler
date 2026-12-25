@@ -121,6 +121,9 @@ Compute-heavy code already runs 2–50× faster than php 8.5; associative arrays
 - [x] Native JSON decoder with strict mode; `gzencode` 10× faster than the pure-PHP path
 - [~] `SplFixedArray` on native buffers (typed access and iteration done; bounds-check
       hoisting open)
+- [~] Stdlib on the unsafe surface ([design](design/native/unsafe-stdlib.md)): escaping, codecs, byte scans, case mapping,
+      UTF-8 and mbstring search within ~2.7× of php natively; open: non-ASCII `mb_detect_encoding` (12×) and case mapping
+      (2–5×), fresh non-ASCII `mb_str_pad` (22×), array functions (2–10×)
 - [ ] JSON decode allocator
 - [ ] Small-string interning; cheaper property-bag literals
 - [ ] Replace pointer-plausibility guesses in erased channels with checked representations

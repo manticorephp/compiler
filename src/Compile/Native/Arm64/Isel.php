@@ -848,7 +848,7 @@ final class Isel
             $this->writeBack($op->dst, $d);
             return;
         }
-        if ($o === 'veqw' || $o === 'vfindb' || $o === 'vcntb' || $o === 'vrepb') {
+        if ($o === 'veqw' || $o === 'vfindb' || $o === 'vhighb' || $o === 'vcntb' || $o === 'vsetb' || $o === 'vrepb' || $o === 'vflipb' || $o === 'vrev16b' || $o === 'vtbl64b' || $o === 'vtbl128b') {
             $this->vector($op);
             return;
         }
@@ -859,15 +859,30 @@ final class Isel
             $this->writeBack($op->dst, $d);
             return;
         }
+        if ($o === 'sel') {
+            // (a reload of a spilled value leaves the flags alone)
+            $this->compare($op);
+            $n = \count($op->srcs);
+            $a = $this->src($op->srcs[$n - 2], 16);
+            $b = $this->src($op->srcs[$n - 1], 17);
+            $d = $this->dstReg($op->dst);
+            $this->i('csel', [$d, $a, $b], self::COND[$op->cond]);
+            $this->writeBack($op->dst, $d);
+            return;
+        }
         if ($o === 'call' || $o === 'calli') {
             $this->call($op);
             return;
         }
         if ($o === 'ovf') {
             $a = $this->src($op->srcs[0], 16);
-            $b = $this->src($op->srcs[1], 17);
+            $b = $op->hasImm ? -1 : $this->src($op->srcs[1], 17);
             $d = $this->dstReg($op->dst);
-            if ($op->sym === 'mul') {
+            if ($op->hasImm) {
+                // `a + -5` overflows exactly when `a - 5` does
+                $this->i(($op->sym === 'add') === ($op->imm > 0) ? 'addsi' : 'subsi', [$d, $a], \abs($op->imm));
+                $c = self::COND['vs'];
+            } elseif ($op->sym === 'mul') {
                 // overflow iff the high word is not the sign of the low word (x8 = hi, x17 = sign)
                 $this->i('smulh', [8, $a, $b]);
                 $this->i('mul', [$d, $a, $b]);
@@ -1169,6 +1184,51 @@ final class Isel
             $this->i('vstq', [3, $d], 0);
             return;
         }
+        if ($o === 'vflipb') {
+            $this->i('vdup16b', [0, $this->src($op->srcs[2], 8)]);
+            $this->i('vdup16b', [2, $this->src($op->srcs[3], 8)]);
+            $d = $this->src($op->srcs[0], 16);
+            $this->i('vldq', [1, $this->src($op->srcs[1], 17)], 0);
+            // v3 = (byte >= lo && hi >= byte) ? 0x20 : 0, unsigned
+            $this->i('vcmhs16b', [3, 1, 0]);
+            $this->i('vcmhs16b', [4, 2, 1]);
+            $this->i('vand', [3, 3, 4]);
+            $this->i('vmovi16b', [4], 0x20);
+            $this->i('vand', [3, 3, 4]);
+            $this->i('veor', [1, 1, 3]);
+            $this->i('vstq', [1, $d], 0);
+            return;
+        }
+        if ($o === 'vrev16b') {
+            $d = $this->src($op->srcs[0], 16);
+            $this->i('vldq', [1, $this->src($op->srcs[1], 17)], 0);
+            // the bytes of each half, then the halves
+            $this->i('vrev64', [1, 1]);
+            $this->i('vext', [1, 1, 1], 8);
+            $this->i('vstq', [1, $d], 0);
+            return;
+        }
+        if ($o === 'vtbl64b' || $o === 'vtbl128b') {
+            $d = $this->src($op->srcs[0], 16);
+            $t = $this->src($op->srcs[2], 8);
+            $this->i('vldq', [1, $this->src($op->srcs[1], 17)], 0);
+            $this->i('vldpq', [4, 5, $t], 0);
+            $this->i('vldpq', [6, 7, $t], 32);
+            $this->i('vtbl4', [2, 4, 1]);
+            if ($o === 'vtbl128b') {
+                // an index past 63 looks up 0: the byte ^ 64 is 0..63 for the table's second half only; 255 where the top bit is set
+                $this->i('vldpq', [4, 5, $t], 64);
+                $this->i('vldpq', [6, 7, $t], 96);
+                $this->i('vmovi16b', [0], 64);
+                $this->i('veor', [0, 0, 1]);
+                $this->i('vtbl4', [0, 4, 0]);
+                $this->i('vorr', [2, 2, 0]);
+                $this->i('vcmltz16b', [1, 1]);
+                $this->i('vorr', [2, 2, 1]);
+            }
+            $this->i('vstq', [2, $d], 0);
+            return;
+        }
         if ($o === 'veqw') {
             $p = $this->src($op->srcs[1], 17);
             $this->i('vdup2d', [0, $this->src($op->srcs[0], 16)]);
@@ -1186,12 +1246,40 @@ final class Isel
             $this->writeBack($op->dst, $d);
             return;
         }
+        if ($o === 'vsetb') {
+            // v1:v2 = the set as a 32-byte table (little endian: byte b is bit b & 7 of table byte b >> 3)
+            for ($k = 0; $k < 2; $k++) {
+                $this->i('fmov_dx', [1 + $k, $this->src($op->srcs[1 + 2 * $k], 16)]);
+                $this->i('vins_d1', [1 + $k, $this->src($op->srcs[2 + 2 * $k], 16)]);
+            }
+            $this->i('vldq', [0, $this->src($op->srcs[0], 16)], 0);
+            $this->i('vushr16b', [3, 0], 3);
+            $this->i('vtbl2', [3, 1, 3]);
+            $this->i('vmovi16b', [4], 7);
+            $this->i('vand', [4, 0, 4]);
+            $this->i('vmovi16b', [5], 1);
+            $this->i('vushl16b', [4, 5, 4]);
+            $this->i('vcmtst16b', [3, 3, 4]);
+            $d = $this->dstReg($op->dst);
+            $this->i('vshrn4', [3, 3]);
+            $this->i('fmov_xd', [$d, 3]);
+            $this->i('rbit', [$d, $d]);
+            $this->i('clz', [$d, $d]);
+            $this->i('lsri', [$d, $d], 2);
+            $this->writeBack($op->dst, $d);
+            return;
+        }
         $p = $this->src($op->srcs[0], 16);
-        $this->i('vdup16b', [0, $this->src($op->srcs[1], 17)]);
-        $this->i('vldq', [1, $p], 0);
-        $this->i('vcmeq16b', [1, 1, 0]);
+        if ($o === 'vhighb') {
+            $this->i('vldq', [1, $p], 0);
+            $this->i('vcmltz16b', [1, 1]);
+        } else {
+            $this->i('vdup16b', [0, $this->src($op->srcs[1], 17)]);
+            $this->i('vldq', [1, $p], 0);
+            $this->i('vcmeq16b', [1, 1, 0]);
+        }
         $d = $this->dstReg($op->dst);
-        if ($o === 'vfindb') {
+        if ($o === 'vfindb' || $o === 'vhighb') {
             // four mask bits per byte: the first set bit / 4 (no bit: clz 64 → 16)
             $this->i('vshrn4', [1, 1]);
             $this->i('fmov_xd', [$d, 1]);

@@ -176,6 +176,8 @@ final class __McCurl
     public static array $headerCb = [];
     /** @var array<int,mixed> id => CURLOPT_READFUNCTION callable */
     public static array $readCb = [];
+    /** @var array<int,mixed> id => CURLOPT_SEEKFUNCTION callable */
+    public static array $seekCb = [];
     /** @var array<int,mixed> id => CURLOPT_XFERINFOFUNCTION / PROGRESSFUNCTION callable */
     public static array $progressCb = [];
 
@@ -380,6 +382,11 @@ function __mc_curl_read_tramp(\Ffi\Ptr $buf, int $size, int $nmemb, \Ffi\Ptr $ud
         try {
             $stream = isset(__McCurl::$src[$id]) ? __McCurl::$src[$id] : null;
             $r = \__mc_curl_call3($cb, __McCurl::$obj[$id], $stream, $want);
+            // 0, CURL_READFUNC_ABORT and CURL_READFUNC_PAUSE go back to libcurl as they are.
+            if (\is_int($r)) {
+                if ($r === 0 || $r === 268435456 || $r === 268435457) { return $r; }
+                throw new \ValueError('The CURLOPT_READFUNCTION callback must return a string or CURL_READFUNC_ABORT or CURL_READFUNC_PAUSE');
+            }
             if (!\is_string($r)) { return 0; }
             $len = \strlen($r);
             if ($len === 0) { return 0; }
@@ -407,6 +414,26 @@ function __mc_curl_read_tramp(\Ffi\Ptr $buf, int $size, int $nmemb, \Ffi\Ptr $ud
         }
     }
     return 0;
+}
+
+/**
+ * `int seek_cb(void *userp, curl_off_t offset, int origin)`: a bad return is parked like any callback error and
+ * answers CURL_SEEKFUNC_CANTSEEK.
+ */
+function __mc_curl_seek_tramp(\Ffi\Ptr $ud, int $offset, int $origin): int
+{
+    $id = \ptr_to_int($ud);
+    if (!isset(__McCurl::$seekCb[$id])) { return 2; }
+    try {
+        $r = \__mc_curl_call3(__McCurl::$seekCb[$id], __McCurl::$obj[$id], $offset, $origin);
+        if ($r === 0 || $r === 1 || $r === 2) { return $r; }
+        $msg = 'The CURLOPT_SEEKFUNCTION callback must return one of CURL_SEEKFUNC_OK, CURL_SEEKFUNC_FAIL or CURL_SEEKFUNC_CANTSEEK';
+        if (\is_int($r)) { throw new \ValueError($msg); }
+        throw new \TypeError($msg);
+    } catch (\Throwable $e) {
+        __McCurl::$cbErr[$id] = $e;
+        return 2;
+    }
 }
 
 /**
@@ -482,6 +509,7 @@ function __mc_curl_release(int $id): void
     unset(__McCurl::$writeCb[$id]);
     unset(__McCurl::$headerCb[$id]);
     unset(__McCurl::$readCb[$id]);
+    unset(__McCurl::$seekCb[$id]);
     unset(__McCurl::$progressCb[$id]);
     unset(__McCurl::$body[$id]);
     unset(__McCurl::$writeMethod[$id]);
@@ -528,6 +556,8 @@ function __mc_curl_install(\Ffi\Ptr $h, int $id): void
     \__mc_curl_easy_setopt($h, 10029, $id);
     \__mc_curl_easy_setopt($h, 20012, \ptr_to_int(\fn_to_ptr('__mc_curl_read_tramp')));
     \__mc_curl_easy_setopt($h, 10009, $id);
+    // only where the program set one; a duplicated handle still points at its source's id
+    if (isset(__McCurl::$seekCb[$id])) { \__mc_curl_seek_install($h, $id); }
     if (isset(__McCurl::$errBuf[$id]) && __McCurl::$errBuf[$id] !== 0) {
         \__mc_curl_easy_setopt($h, 10010, __McCurl::$errBuf[$id]);
     }
@@ -537,6 +567,12 @@ function __mc_curl_install(\Ffi\Ptr $h, int $id): void
                                             // is unsafe in a process with fibers.
     \__mc_curl_easy_setopt($h, 68, 20);     // MAXREDIRS
     \__mc_curl_easy_setopt($h, 92, 120);    // DNS_CACHE_TIMEOUT
+}
+
+function __mc_curl_seek_install(\Ffi\Ptr $h, int $id): void
+{
+    \__mc_curl_easy_setopt($h, 20167, \ptr_to_int(\fn_to_ptr('__mc_curl_seek_tramp')));   // SEEKFUNCTION
+    \__mc_curl_easy_setopt($h, 10168, $id);                                                // SEEKDATA
 }
 
 // ── The option table ────────────────────────────────────────────────────────
@@ -727,6 +763,12 @@ function curl_setopt(CurlHandle $handle, int $option, mixed $value): bool
         return true;
     }
     if ($option === 20012) { __McCurl::$readCb[$id] = $value; return true; }
+    if ($option === 20167) {                       // SEEKFUNCTION
+        __McCurl::$seekCb[$id] = $value;
+        if ($value === null) { return \__mc_curl_easy_setopt($h, 20167, 0) === 0; }
+        \__mc_curl_seek_install($h, $id);
+        return true;
+    }
     if ($option === 20219 || $option === 20056) {  // XFERINFOFUNCTION / PROGRESSFUNCTION
         __McCurl::$progressCb[$id] = $value;
         if ($value === null) {
@@ -912,6 +954,7 @@ function curl_reset(CurlHandle $handle): void
     unset(__McCurl::$writeCb[$id]);
     unset(__McCurl::$headerCb[$id]);
     unset(__McCurl::$readCb[$id]);
+    unset(__McCurl::$seekCb[$id]);
     unset(__McCurl::$progressCb[$id]);
     unset(__McCurl::$sink[$id]);
     unset(__McCurl::$hdrSink[$id]);
@@ -951,6 +994,7 @@ function curl_copy_handle(CurlHandle $handle): CurlHandle
     if (isset(__McCurl::$writeCb[$src])) { __McCurl::$writeCb[$id] = __McCurl::$writeCb[$src]; }
     if (isset(__McCurl::$headerCb[$src])) { __McCurl::$headerCb[$id] = __McCurl::$headerCb[$src]; }
     if (isset(__McCurl::$readCb[$src])) { __McCurl::$readCb[$id] = __McCurl::$readCb[$src]; }
+    if (isset(__McCurl::$seekCb[$src])) { __McCurl::$seekCb[$id] = __McCurl::$seekCb[$src]; }
     if (isset(__McCurl::$progressCb[$src])) { __McCurl::$progressCb[$id] = __McCurl::$progressCb[$src]; }
     if (isset(__McCurl::$sink[$src])) { __McCurl::$sink[$id] = __McCurl::$sink[$src]; }
     if (isset(__McCurl::$hdrSink[$src])) { __McCurl::$hdrSink[$id] = __McCurl::$hdrSink[$src]; }
@@ -1211,6 +1255,9 @@ function curl_getinfo(CurlHandle $handle, ?int $option = null): mixed
     $out['pretransfer_time'] = \__mc_curl_info_float($h, 3145734);
     $out['size_upload'] = \__mc_curl_info_float($h, 3145735);
     $out['size_download'] = \__mc_curl_info_float($h, 3145736);
+    // libcurl >= 8.20; an older one rejects the id and php built against it has no key either
+    $delivered = \__mc_curl_info($h, 6291527);
+    if (\is_int($delivered)) { $out['size_delivered'] = $delivered; }
     $out['speed_download'] = \__mc_curl_info_float($h, 3145737);
     $out['speed_upload'] = \__mc_curl_info_float($h, 3145738);
     $out['download_content_length'] = \__mc_curl_info_float($h, 3145743);
@@ -1596,6 +1643,7 @@ const CURLINFO_RTSP_SESSION_ID           = 1048612;
 const CURLINFO_SCHEME                    = 1048625;
 const CURLINFO_SIZE_DOWNLOAD             = 3145736;
 const CURLINFO_SIZE_DOWNLOAD_T           = 6291464;
+const CURLINFO_SIZE_DELIVERED            = 6291527;
 const CURLINFO_SIZE_UPLOAD               = 3145735;
 const CURLINFO_SIZE_UPLOAD_T             = 6291463;
 const CURLINFO_SPEED_DOWNLOAD            = 3145737;
@@ -1823,6 +1871,7 @@ const CURLOPT_RANDOM_FILE                = 10076;
 const CURLOPT_RANGE                      = 10007;
 const CURLOPT_READDATA                   = 10009;
 const CURLOPT_READFUNCTION               = 20012;
+const CURLOPT_SEEKFUNCTION               = 20167;
 const CURLOPT_REDIR_PROTOCOLS            = 182;
 const CURLOPT_REDIR_PROTOCOLS_STR        = 10319;
 const CURLOPT_REFERER                    = 10016;
@@ -2046,7 +2095,11 @@ const CURL_PREREQFUNC_ABORT    = 1;
 const CURL_PREREQFUNC_OK       = 0;
 const CURL_PUSH_DENY           = 1;
 const CURL_PUSH_OK             = 0;
+const CURL_READFUNC_ABORT      = 268435456;
 const CURL_READFUNC_PAUSE      = 268435457;
+const CURL_SEEKFUNC_OK         = 0;
+const CURL_SEEKFUNC_FAIL       = 1;
+const CURL_SEEKFUNC_CANTSEEK   = 2;
 const CURL_TLSAUTH_SRP         = 1;
 const CURL_WRITEFUNC_PAUSE     = 268435457;
 

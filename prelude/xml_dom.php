@@ -36,6 +36,39 @@ class DOMException extends Exception
 {
 }
 
+/** php 8.6: the class declaring `$name` as `public private(set)` on `$node`, '' when it is not such a property. */
+function __mc_dom_private_set(DOMNode $node, string $name): string
+{
+    if (\in_array($name, ['nodeName', 'nodeType', 'parentNode', 'parentElement', 'isConnected', 'childNodes', 'firstChild',
+        'lastChild', 'previousSibling', 'nextSibling', 'attributes', 'ownerDocument', 'namespaceURI', 'localName', 'baseURI'], true)) {
+        return 'DOMNode';
+    }
+    $element = ['firstElementChild', 'lastElementChild', 'childElementCount'];
+    $sibling = ['previousElementSibling', 'nextElementSibling'];
+    if ($node instanceof DOMDocument) {
+        return \in_array($name, ['doctype', 'implementation', 'documentElement', 'actualEncoding', 'xmlEncoding', 'config'], true)
+            || \in_array($name, $element, true) ? 'DOMDocument' : '';
+    }
+    if ($node instanceof DOMElement) {
+        return \in_array($name, ['tagName', 'schemaTypeInfo'], true) || \in_array($name, $element, true)
+            || \in_array($name, $sibling, true) ? 'DOMElement' : '';
+    }
+    if ($node instanceof DOMAttr) {
+        return \in_array($name, ['name', 'specified', 'ownerElement', 'schemaTypeInfo'], true) ? 'DOMAttr' : '';
+    }
+    if ($node instanceof DOMCharacterData) {
+        if ($name === 'length' || \in_array($name, $sibling, true)) { return 'DOMCharacterData'; }
+        return $name === 'wholeText' && $node instanceof DOMText ? 'DOMText' : '';
+    }
+    if ($node instanceof DOMProcessingInstruction) {
+        return $name === 'target' ? 'DOMProcessingInstruction' : '';
+    }
+    if ($node instanceof DOMDocumentFragment) {
+        return \in_array($name, $element, true) ? 'DOMDocumentFragment' : '';
+    }
+    return '';
+}
+
 class DOMNode implements \Dom\Node
 {
     /** Names are `__`-prefixed: the DOM property surface is served by __get, so
@@ -203,6 +236,11 @@ class DOMNode implements \Dom\Node
 
     public function __set(string $name, mixed $value): void
     {
+        // ponytail: always reports "global scope"; a write from inside a subclass would name its scope in php.
+        $owner = \__mc_dom_private_set($this, $name);
+        if ($owner !== '') {
+            throw new \Error('Cannot modify private(set) property ' . $owner . '::$' . $name . ' from global scope');
+        }
         $d = $this->__d;
         $n = $this->__n;
         if ($d === null) {

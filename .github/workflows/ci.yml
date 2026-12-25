@@ -126,6 +126,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: COMPILER_VERSION is consistent
         run: bash tools/check_version.sh
+      - name: The string hash word is only accessed through StrHdr
+        run: bash tools/check_string_header.sh
 
   # Each Linux target is its own build -> test (-> pdo-net, mysqli-net) pipeline
   # (linux-target.yml), so a target's shards start when ITS build is done, not

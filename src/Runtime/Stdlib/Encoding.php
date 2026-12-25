@@ -5,55 +5,105 @@
 
 // ── base64 ─────────────────────────────────────────────────────────────
 
-/** Native codegen builtin; this body is the bootstrap fallback. */
+/** Two groups of three bytes, each as a 32-bit half `b2 b1 b0 b2` (first lowest): eight sextets, one per byte, first lowest. */
+function __mc_b64_split(int $v): int
+{
+    return (($v >> 18) & 0x0000003F0000003F) | (($v >> 4) & 0x00003F0000003F00) | (($v << 10) & 0x003F0000003F0000) | ($v & 0x3F0000003F000000);
+}
+
+/** Eight sextets, one per byte, first lowest: each four of them as one 24-bit number (its first byte highest) in a 32-bit half. */
+function __mc_b64_join(int $v): int
+{
+    $y = (($v & 0x003F003F003F003F) << 6) | (($v >> 8) & 0x003F003F003F003F);
+    return (($y & 0x00000FFF00000FFF) << 12) | (($y >> 16) & 0x00000FFF00000FFF);
+}
+
+/** Native codegen builtin on LLVM; the native backend runs this body. */
 function __mc_b64_enc(string $data): string
 {
     $chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-    $out = '';
     $n = \strlen($data);
+    $p = \Runtime\Unsafe\addr($data);
+    $t = \Runtime\Unsafe\addr($chars);
+    $out = \Runtime\Unsafe\str_alloc(\intdiv($n + 2, 3) * 4);
+    $o = \Runtime\Unsafe\addr($out);
+    $w = 0;
     $i = 0;
-    while ($i < $n) {
-        $b0 = \ord($data[$i]);
-        $has1 = $i + 1 < $n;
-        $has2 = $i + 2 < $n;
-        $b1 = $has1 ? \ord($data[$i + 1]) : 0;
-        $b2 = $has2 ? \ord($data[$i + 2]) : 0;
-        $out = $out . $chars[$b0 >> 2];
-        $out = $out . $chars[(($b0 & 3) << 4) | ($b1 >> 4)];
-        $out = $out . ($has1 ? $chars[(($b1 & 15) << 2) | ($b2 >> 6)] : '=');
-        $out = $out . ($has2 ? $chars[$b2 & 63] : '=');
+    // 24 bytes a step: the 64 bytes ahead are the table of a lookup by position, which puts each group's bytes where
+    // __mc_b64_split wants them; the split, then each sextet's char, in place
+    $positions = "\x02\x01\x00\x02\x05\x04\x03\x05\x08\x07\x06\x08\x0B\x0A\x09\x0B\x0E\x0D\x0C\x0E\x11\x10\x0F\x11\x14\x13\x12\x14\x17\x16\x15\x17";
+    $order = \Runtime\Unsafe\addr($positions);
+    while ($i + 64 <= $n) {
+        $in = \Runtime\Unsafe\offset($p, $i);
+        $to = \Runtime\Unsafe\offset($o, $w);
+        \Runtime\Unsafe\lookup16($to, $order, 0, 0, $in);
+        \Runtime\Unsafe\lookup16($to, $order, 16, 16, $in);
+        \Runtime\Unsafe\store_i64($to, 0, \__mc_b64_split(\Runtime\Unsafe\load_i64($to, 0)));
+        \Runtime\Unsafe\store_i64($to, 8, \__mc_b64_split(\Runtime\Unsafe\load_i64($to, 8)));
+        \Runtime\Unsafe\store_i64($to, 16, \__mc_b64_split(\Runtime\Unsafe\load_i64($to, 16)));
+        \Runtime\Unsafe\store_i64($to, 24, \__mc_b64_split(\Runtime\Unsafe\load_i64($to, 24)));
+        \Runtime\Unsafe\lookup16($to, $to, 0, 0, $t);
+        \Runtime\Unsafe\lookup16($to, $to, 16, 16, $t);
+        $i = $i + 24;
+        $w = $w + 32;
+    }
+    while ($i + 2 < $n) {
+        $v = (\Runtime\Unsafe\load_u8($p, $i) << 16) | (\Runtime\Unsafe\load_u8($p, $i + 1) << 8) | \Runtime\Unsafe\load_u8($p, $i + 2);
+        \Runtime\Unsafe\store_u8($o, $w, \Runtime\Unsafe\load_u8($t, $v >> 18));
+        \Runtime\Unsafe\store_u8($o, $w + 1, \Runtime\Unsafe\load_u8($t, ($v >> 12) & 63));
+        \Runtime\Unsafe\store_u8($o, $w + 2, \Runtime\Unsafe\load_u8($t, ($v >> 6) & 63));
+        \Runtime\Unsafe\store_u8($o, $w + 3, \Runtime\Unsafe\load_u8($t, $v & 63));
         $i = $i + 3;
+        $w = $w + 4;
+    }
+    if ($i < $n) {
+        // one or two bytes left: the missing ones read as 0 and print as '='
+        $two = $i + 1 < $n;
+        $v = \Runtime\Unsafe\load_u8($p, $i) << 16;
+        if ($two) { $v = $v | (\Runtime\Unsafe\load_u8($p, $i + 1) << 8); }
+        \Runtime\Unsafe\store_u8($o, $w, \Runtime\Unsafe\load_u8($t, $v >> 18));
+        \Runtime\Unsafe\store_u8($o, $w + 1, \Runtime\Unsafe\load_u8($t, ($v >> 12) & 63));
+        \Runtime\Unsafe\store_u8($o, $w + 2, $two ? \Runtime\Unsafe\load_u8($t, ($v >> 6) & 63) : 61);
+        \Runtime\Unsafe\store_u8($o, $w + 3, 61);
     }
     return $out;
 }
 
-/** Native codegen builtin; this body is the bootstrap fallback (php strict rules). */
+/**
+ * One byte per input byte, 16 per row: the sextet + 48 (`0`..`o`) for an alphabet char, `p` for any other byte,
+ * `q` for whitespace, `r` for `=`.
+ */
+function __mc_b64_table(): string
+{
+    return 'pppppppppqqppqpp' . 'pppppppppppppppp' . 'qppppppppppnpppo' . 'defghijklmppprpp'
+        . 'p0123456789:;<=>' . '?@ABCDEFGHIppppp' . 'pJKLMNOPQRSTUVWX' . 'YZ[\\]^_`abcppppp'
+        . 'pppppppppppppppp' . 'pppppppppppppppp' . 'pppppppppppppppp' . 'pppppppppppppppp'
+        . 'pppppppppppppppp' . 'pppppppppppppppp' . 'pppppppppppppppp' . 'pppppppppppppppp';
+}
+
+/** Native codegen builtin on LLVM; the native backend runs this body (php strict rules). */
 function __mc_b64_ok(string $data): int
 {
+    $table = \__mc_b64_table();
+    $t = \Runtime\Unsafe\addr($table);
+    $p = \Runtime\Unsafe\addr($data);
     $n = \strlen($data);
     $cnt = 0;
     $pad = 0;
     for ($i = 0; $i < $n; $i = $i + 1) {
-        $c = \ord($data[$i]);
-        if ($c === 61) { $pad = $pad + 1; continue; }
-        if ($c === 32 || $c === 9 || $c === 10 || $c === 13) { continue; }
-        if (\__mc_b64val($c) < 0 || $pad > 0) { return 0; }
-        $cnt = $cnt + 1;
+        $v = \Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $i)) - 48;
+        if ($v < 64) {
+            if ($pad > 0) { return 0; }
+            $cnt = $cnt + 1;
+        } elseif ($v === 66) {
+            $pad = $pad + 1;
+        } elseif ($v !== 65) {
+            return 0;
+        }
     }
     if (($cnt & 3) === 1) { return 0; }
     if ($pad > 0 && ($pad > 2 || (($cnt + $pad) & 3) !== 0)) { return 0; }
     return 1;
-}
-
-/** The value 0..63 of a base64 char, or -1 if not in the alphabet. */
-function __mc_b64val(int $c): int
-{
-    if ($c >= 65 && $c <= 90) { return $c - 65; }        // A-Z
-    if ($c >= 97 && $c <= 122) { return $c - 97 + 26; }  // a-z
-    if ($c >= 48 && $c <= 57) { return $c - 48 + 52; }   // 0-9
-    if ($c === 43) { return 62; }                        // +
-    if ($c === 47) { return 63; }                        // /
-    return -1;
 }
 
 function base64_encode(string $data): string
@@ -67,27 +117,115 @@ function base64_encode(string $data): string
  */
 function base64_decode(string $data, bool $strict = false): string|false
 {
+    if (\__native_backend()) {
+        return \__mc_b64_decode($data, $strict);
+    }
     if ($strict && \__mc_b64_ok($data) === 0) {
         return false;
     }
     return \__mc_b64_dec($data);
 }
 
-/** Native codegen builtin; this body is the bootstrap fallback (loose decode). */
+/**
+ * The first `$n` bytes of `$data` through `$table` ({@see __mc_b64_table}) and {@see __mc_b64_join}, 16 at a time (a
+ * scratch buffer: whole blocks, then 16 bytes of check); '' when a byte is no alphabet char, or for under 64 bytes.
+ */
+function __mc_b64_groups(string $data, int $n, string $table): string
+{
+    if ($n < 64) { return ''; }
+    $t = \Runtime\Unsafe\addr($table);
+    $p = \Runtime\Unsafe\addr($data);
+    $out = \Runtime\Unsafe\str_alloc($n + 16);
+    $o = \Runtime\Unsafe\addr($out);
+    $all = 0;
+    for ($i = 0; $i + 16 <= $n; $i = $i + 16) {
+        $to = \Runtime\Unsafe\offset($o, $i);
+        \Runtime\Unsafe\map16($to, $p, 0, $i, $t);
+        $a = \Runtime\Unsafe\load_i64($to, 0) - 0x3030303030303030;
+        $b = \Runtime\Unsafe\load_i64($to, 8) - 0x3030303030303030;
+        \Runtime\Unsafe\store_i64($to, 0, \__mc_b64_join($a));
+        \Runtime\Unsafe\store_i64($to, 8, \__mc_b64_join($b));
+        $all = $all | $a | $b;
+    }
+    \Runtime\Unsafe\map16($o, $p, $n, $n - 16, $t);
+    $all = $all | (\Runtime\Unsafe\load_i64($o, $n) - 0x3030303030303030) | (\Runtime\Unsafe\load_i64($o, $n + 8) - 0x3030303030303030);
+    // bit 6: any table byte past the 64 sextets
+    return ($all & 0x4040404040404040) === 0 ? $out : '';
+}
+
+/** The bootstrap twin of LLVM's loose-decode builtin. */
 function __mc_b64_dec(string $data): string
 {
-    $out = '';
+    return (string)\__mc_b64_decode($data, false);
+}
+
+/** The native backend's base64_decode: one pass over a clean input both checks and decodes it. */
+function __mc_b64_decode(string $data, bool $strict): string|false
+{
+    $table = \__mc_b64_table();
+    $t = \Runtime\Unsafe\addr($table);
+    $p = \Runtime\Unsafe\addr($data);
     $n = \strlen($data);
+    while ($n > 0 && \Runtime\Unsafe\load_u8($p, $n - 1) === 61) { $n = $n - 1; }
+    $groups = \__mc_b64_groups($data, $n, $table);
+    $clean = $groups !== '';
+    if ($strict) {
+        if ($clean) {
+            // {@see __mc_b64_ok}'s rules for `$n` alphabet chars, then only '='
+            $pad = \strlen($data) - $n;
+            if (($n & 3) === 1 || ($pad > 0 && ($pad > 2 || (($n + $pad) & 3) !== 0))) { return false; }
+        } elseif (\__mc_b64_ok($data) === 0) {
+            return false;
+        }
+    }
+    $cnt = $clean ? $n : 0;
+    if (!$clean) {
+        for ($i = 0; $i < $n; $i = $i + 1) {
+            if (\Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $i)) < 112) { $cnt = $cnt + 1; }
+        }
+    }
+    $out = \Runtime\Unsafe\str_alloc(($cnt * 3) >> 2);
+    $o = \Runtime\Unsafe\addr($out);
     $acc = 0;
     $bits = 0;
-    for ($i = 0; $i < $n; $i = $i + 1) {
-        $v = \__mc_b64val(\ord($data[$i]));
-        if ($v < 0) { continue; }
+    $w = 0;
+    $i = 0;
+    if ($clean) {
+        // 16 chars → 12 bytes, each group's three in order, and 4 bytes the next step writes again
+        $m = \Runtime\Unsafe\addr($groups);
+        $positions = "\x02\x01\x00\x06\x05\x04\x0A\x09\x08\x0E\x0D\x0C\x12\x11\x10\x16";
+        $order = \Runtime\Unsafe\addr($positions);
+        while ($i + 64 <= $n) {
+            \Runtime\Unsafe\lookup16($o, $order, $w, 0, \Runtime\Unsafe\offset($m, $i));
+            $i = $i + 16;
+            $w = $w + 12;
+        }
+    }
+    while ($i < $n) {
+        // on a quantum boundary, four alphabet chars at once
+        while ($bits === 0 && $i + 3 < $n) {
+            $a = \Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $i)) - 48;
+            $b = \Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $i + 1)) - 48;
+            $c = \Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $i + 2)) - 48;
+            $d = \Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $i + 3)) - 48;
+            if (($a | $b | $c | $d) > 63) { break; }
+            $v = ($a << 18) | ($b << 12) | ($c << 6) | $d;
+            \Runtime\Unsafe\store_u8($o, $w, $v >> 16);
+            \Runtime\Unsafe\store_u8($o, $w + 1, ($v >> 8) & 255);
+            \Runtime\Unsafe\store_u8($o, $w + 2, $v & 255);
+            $w = $w + 3;
+            $i = $i + 4;
+        }
+        if ($i === $n) { break; }
+        $v = \Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $i)) - 48;
+        $i = $i + 1;
+        if ($v > 63) { continue; }
         $acc = (($acc << 6) | $v) & 0xFFFF;
         $bits = $bits + 6;
         if ($bits >= 8) {
             $bits = $bits - 8;
-            $out = $out . \chr(($acc >> $bits) & 255);
+            \Runtime\Unsafe\store_u8($o, $w, ($acc >> $bits) & 255);
+            $w = $w + 1;
         }
     }
     return $out;
@@ -95,45 +233,60 @@ function __mc_b64_dec(string $data): string
 
 // ── URL encoding ───────────────────────────────────────────────────────
 
-/** Uppercase hex digit for 0..15. */
-function __mc_hexdig(int $v): string
-{
-    if ($v < 10) { return \chr(48 + $v); }
-    return \chr(55 + $v);   // 'A'..'F'
-}
-
-/** An unreserved char under the form (`urlencode`) or raw (`rawurlencode`) set. */
-function __mc_url_unreserved(int $c, bool $raw): bool
-{
-    if (($c >= 65 && $c <= 90) || ($c >= 97 && $c <= 122) || ($c >= 48 && $c <= 57)) {
-        return true;
-    }
-    if ($c === 45 || $c === 95 || $c === 46) { return true; }   // - _ .
-    if ($raw && $c === 126) { return true; }                    // ~ (raw only)
-    return false;
-}
-
+/**
+ * One digit per byte value, 16 per row: '0' kept as is, '1' written as '+', '2' written as `%XX`. `rawurlencode`
+ * differs in two places: space is `%20`, `~` is kept.
+ */
 function __mc_url_encode(string $s, bool $raw): string
 {
+    $form = '2222222222222222' . '2222222222222222'
+        . '1222222222222002' . '0000000000222222'
+        . '2000000000000000' . '0000000000022220'
+        . '2000000000000000' . '0000000000022222'
+        . '2222222222222222' . '2222222222222222' . '2222222222222222' . '2222222222222222'
+        . '2222222222222222' . '2222222222222222' . '2222222222222222' . '2222222222222222';
+    $rfc = '2222222222222222' . '2222222222222222'
+        . '2222222222222002' . '0000000000222222'
+        . '2000000000000000' . '0000000000022220'
+        . '2000000000000000' . '0000000000022202'
+        . '2222222222222222' . '2222222222222222' . '2222222222222222' . '2222222222222222'
+        . '2222222222222222' . '2222222222222222' . '2222222222222222' . '2222222222222222';
+    $table = $raw ? $rfc : $form;
+    $hex = '0123456789ABCDEF';
     $n = \strlen($s);
+    $p = \Runtime\Unsafe\addr($s);
+    $t = \Runtime\Unsafe\addr($table);
+    $extra = 0;
+    $any = 0;
+    for ($i = 0; $i < $n; $i = $i + 1) {
+        $class = \Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $i)) - 48;
+        $extra = $extra + ($class & 2);
+        $any = $any | $class;
+    }
     // Nothing to escape (the common case): hand the input back, no copy.
-    $i = 0;
-    while ($i < $n && \__mc_url_unreserved(\ord($s[$i]), $raw)) { $i = $i + 1; }
-    if ($i === $n) { return $s; }
-    $out = \substr($s, 0, $i);
-    for (; $i < $n; $i = $i + 1) {
-        $c = \ord($s[$i]);
-        if (\__mc_url_unreserved($c, $raw)) {
-            $out = $out . $s[$i];
-        } elseif (!$raw && $c === 32) {
-            $out = $out . '+';   // form encoding: space -> '+'
+    if ($any === 0) { return $s; }
+    $out = \Runtime\Unsafe\str_alloc($n + $extra);
+    $o = \Runtime\Unsafe\addr($out);
+    $h = \Runtime\Unsafe\addr($hex);
+    $w = 0;
+    for ($i = 0; $i < $n; $i = $i + 1) {
+        $c = \Runtime\Unsafe\load_u8($p, $i);
+        $class = \Runtime\Unsafe\load_u8($t, $c);
+        if ($class === 48) {
+            \Runtime\Unsafe\store_u8($o, $w, $c);
+            $w = $w + 1;
+        } elseif ($class === 49) {
+            \Runtime\Unsafe\store_u8($o, $w, 43);
+            $w = $w + 1;
         } else {
-            $out = $out . '%' . \__mc_hexdig($c >> 4) . \__mc_hexdig($c & 15);
+            \Runtime\Unsafe\store_u8($o, $w, 37);
+            \Runtime\Unsafe\store_u8($o, $w + 1, \Runtime\Unsafe\load_u8($h, $c >> 4));
+            \Runtime\Unsafe\store_u8($o, $w + 2, \Runtime\Unsafe\load_u8($h, $c & 15));
+            $w = $w + 3;
         }
     }
     return $out;
 }
-
 function urlencode(string $string): string { return \__mc_url_encode($string, false); }
 function rawurlencode(string $string): string { return \__mc_url_encode($string, true); }
 
@@ -148,30 +301,51 @@ function __mc_unhex(int $c): int
 
 function __mc_url_decode(string $s, bool $raw): string
 {
-    // Nothing to decode (the common case): hand the input back, no copy.
-    if (\strpos($s, '%') === false && ($raw || \strpos($s, '+') === false)) { return $s; }
-    $out = '';
+    // hex digit value + 48 per byte, '@' (16) for a non-digit, 16 per row
+    $hex = '@@@@@@@@@@@@@@@@' . '@@@@@@@@@@@@@@@@' . '@@@@@@@@@@@@@@@@' . '0123456789@@@@@@'
+        . '@:;<=>?@@@@@@@@@' . '@@@@@@@@@@@@@@@@' . '@:;<=>?@@@@@@@@@' . '@@@@@@@@@@@@@@@@'
+        . '@@@@@@@@@@@@@@@@' . '@@@@@@@@@@@@@@@@' . '@@@@@@@@@@@@@@@@' . '@@@@@@@@@@@@@@@@'
+        . '@@@@@@@@@@@@@@@@' . '@@@@@@@@@@@@@@@@' . '@@@@@@@@@@@@@@@@' . '@@@@@@@@@@@@@@@@';
     $n = \strlen($s);
-    $i = 0;
-    while ($i < $n) {
-        $c = \ord($s[$i]);
-        if (!$raw && $c === 43) {   // '+' -> space (form only)
-            $out = $out . ' ';
-            $i = $i + 1;
-        } elseif ($c === 37 && $i + 2 < $n) {   // %XX
-            $hi = \__mc_unhex(\ord($s[$i + 1]));
-            $lo = \__mc_unhex(\ord($s[$i + 2]));
-            if ($hi >= 0 && $lo >= 0) {
-                $out = $out . \chr(($hi << 4) | $lo);
-                $i = $i + 3;
-            } else {
-                $out = $out . $s[$i];
-                $i = $i + 1;
+    $p = \Runtime\Unsafe\addr($s);
+    $t = \Runtime\Unsafe\addr($hex);
+    $plus = $raw ? -1 : 43;
+    $codes = 0;
+    $spaces = 0;
+    for ($i = 0; $i < $n; $i = $i + 1) {
+        $c = \Runtime\Unsafe\load_u8($p, $i);
+        if ($c === 37) {
+            if ($i + 2 < $n
+                && ((\Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $i + 1)) - 48)
+                    | (\Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $i + 2)) - 48)) < 16) {
+                $codes = $codes + 1;
+                $i = $i + 2;
             }
-        } else {
-            $out = $out . $s[$i];
-            $i = $i + 1;
+        } elseif ($c === $plus) {
+            $spaces = $spaces + 1;
         }
+    }
+    // Nothing to decode (the common case): hand the input back, no copy.
+    if ($codes === 0 && $spaces === 0) { return $s; }
+    $out = \Runtime\Unsafe\str_alloc($n - 2 * $codes);
+    $o = \Runtime\Unsafe\addr($out);
+    $w = 0;
+    for ($i = 0; $i < $n; $i = $i + 1) {
+        $c = \Runtime\Unsafe\load_u8($p, $i);
+        if ($c === 37) {
+            if ($i + 2 < $n) {
+                $hi = \Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $i + 1)) - 48;
+                $lo = \Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $i + 2)) - 48;
+                if (($hi | $lo) < 16) {
+                    $c = ($hi << 4) | $lo;
+                    $i = $i + 2;
+                }
+            }
+        } elseif ($c === $plus) {
+            $c = 32;
+        }
+        \Runtime\Unsafe\store_u8($o, $w, $c);
+        $w = $w + 1;
     }
     return $out;
 }

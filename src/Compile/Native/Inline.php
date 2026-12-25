@@ -707,6 +707,45 @@ final class Inline
         return true;
     }
 
+    /** @var array<string, bool> symbol → {@see callsNothing} of its final body */
+    private array $quiet = [];
+
+    /** No call and no raise in `$g`: no trace is ever taken while it runs. */
+    private static function callsNothing(LirFunc $g): bool
+    {
+        foreach ($g->blocks as $b) {
+            foreach ($b->ops as $op) {
+                if ($op->isCall() || $op->op === 'setexc') {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Drops the callee's name and the call line stored right before a call ({@see LowerExceptions::traceCall}), at the end of `$b`:
+     * the call is replaced by a body no trace can see, and the next call writes both again. A line marked `btk` stays.
+     */
+    private static function dropCallTrace(LirBlock $b): void
+    {
+        $n = \count($b->ops);
+        if ($n === 0 || $b->ops[$n - 1]->op !== 'st' || ($b->ops[$n - 1]->sym !== 'btl' && $b->ops[$n - 1]->sym !== 'btk')) {
+            return;
+        }
+        $line = $b->ops[$n - 1];
+        // name store, the line's constant, line store
+        $at = $n >= 3 && $b->ops[$n - 3]->op === 'st' && $b->ops[$n - 3]->sym === 'btc' ? $n - 3 : -1;
+        /** @var list<LirOp> $kept */
+        $kept = [];
+        foreach ($b->ops as $i => $op) {
+            if ($i !== $at && ($i !== $n - 1 || $line->sym === 'btk')) {
+                $kept[] = $op;
+            }
+        }
+        $b->ops = $kept;
+    }
+
     /**
      * `$b` (holding the ops before the call) goes on into a copy of `$call`'s callee (inliner.md §2.2); `$next` is the op
      * after the call. Returns the empty continuation block, which the caller fills with the ops after the call.
@@ -714,6 +753,10 @@ final class Inline
     private function inlineAt(LirFunc $f, LirBlock $b, LirOp $call, ?LirOp $next): LirBlock
     {
         $g = $this->bySym[$call->sym];
+        $quiet = $this->quiet[$g->symbol] ??= self::callsNothing($g);
+        if ($quiet) {
+            self::dropCallTrace($b);
+        }
         $ov = $f->nextVreg;
         $f->nextVreg += $g->nextVreg;
         $ob = $f->nextBlock;
@@ -793,7 +836,7 @@ final class Inline
         // (`btn`, LowerExceptions::traceEntry) writes there, not through its address computed from the depth word
         $ent = -1;
         for ($i = \count($b->ops) - 1; $i >= 0; $i--) {
-            if ($b->ops[$i]->op === 'st' && $b->ops[$i]->sym === 'btl') {
+            if ($b->ops[$i]->op === 'st' && ($b->ops[$i]->sym === 'btl' || $b->ops[$i]->sym === 'btk')) {
                 $ent = $b->ops[$i]->srcs[1];
                 break;
             }
@@ -828,6 +871,9 @@ final class Inline
                     $srcs[] = $map[$s] ?? $s + $ov;
                 }
                 $sym = $op->sym;
+                if ($op->op === 'st' && $sym === 'btn' && $quiet) {
+                    continue;
+                }
                 if ($op->op === 'st' && $sym === 'btn') {
                     // (a copy is no callee's own store any more: a later inlining of this caller leaves it alone)
                     $sym = 'bt';

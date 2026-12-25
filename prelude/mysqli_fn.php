@@ -303,6 +303,11 @@ function mysqli_real_connect(mysqli $mysql, ?string $hostname = null, ?string $u
     return $mysql->real_connect($hostname, $username, $password, $database, $port, $socket, $flags);
 }
 
+function mysqli_quote_string(mysqli $mysql, string $string): string
+{
+    return $mysql->quote_string($string);
+}
+
 function mysqli_real_escape_string(mysqli $mysql, string $string): string
 {
     return $mysql->real_escape_string($string);

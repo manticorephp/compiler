@@ -1103,6 +1103,15 @@ trait LowerExceptions
                 || $x instanceof \Compile\Mir\NewObj || $x instanceof \Compile\Mir\NewDynObj) {
                 return false;
             }
+            $live = $x instanceof \Compile\Mir\If_ ? self::backendTruth($x->cond) : null;
+            if ($live !== null) {
+                // (an arm the backend knows dead is not lowered)
+                $arm = $live ? $x->then : $x->else;
+                if ($arm !== null) {
+                    $work[] = $arm;
+                }
+                continue;
+            }
             foreach (\Compile\Mir\Walk::children($x) as $c) {
                 $work[] = $c;
             }
@@ -1118,7 +1127,9 @@ trait LowerExceptions
         }
         $this->rt->bss[ObjectRuntime::BT] = (1 << ObjectRuntime::$btShift) * ObjectRuntime::BT_CAP;
         $this->rt->bss[ObjectRuntime::BT_DEPTH] = 8;
-        $this->btD = $this->ldw($this->adrSym(ObjectRuntime::BT_DEPTH), 0);
+        // (marked: {@see Dce} drops it from a body that keeps no trace)
+        $this->btD = $this->f->newVreg();
+        $this->emit(new LirOp('ld', $this->btD, [$this->adrSym(ObjectRuntime::BT_DEPTH)], 0, false, 'bt'));
         $n = $this->fd->name;
         $this->btPass = $this->btPassName($n);
         $self = $this->genPhase === 0 && isset($this->btSelf[self::symbol($n)]);
@@ -1200,9 +1211,9 @@ trait LowerExceptions
             return;
         }
         if ($op->op === 'calli' || !isset($this->btSelf[$sym])) {
-            $this->cur->ops[] = new LirOp('st', -1, [$this->lit($this->btNames[$sym]), $this->btEnt], 0);
+            $this->cur->ops[] = new LirOp('st', -1, [$this->lit($this->btNames[$sym]), $this->btEnt], 0, false, 'btc');
         }
-        // (marked: an inlined callee's own name store moves to this entry, {@see Inline::inlineAt})
+        // (marked: an inlined callee's own name store moves to this entry, and one that calls nothing drops both, {@see Inline::inlineAt})
         $this->cur->ops[] = new LirOp('st', -1, [$this->kInt($this->curLine), $this->btEnt], 8, false, 'btl');
         $this->btCalls[] = $op;
     }
@@ -1236,6 +1247,16 @@ trait LowerExceptions
                 // code's frame takes the depth word's index and names itself into the entry below it, which must be ours
                 if ($op->op === 'call' && !isset($isCall[\spl_object_id($op)]) && $this->helperRunsCode($op->sym)) {
                     $isCall[\spl_object_id($op)] = true;
+                }
+            }
+        }
+        if (\count($isCall) > \count($named)) {
+            // a destructor such a helper runs reports the line last stored here: an inlined callee's line store stays (`btk`)
+            foreach ($this->f->blocks as $b) {
+                foreach ($b->ops as $k => $op) {
+                    if ($op->op === 'st' && $op->sym === 'btl') {
+                        $b->ops[$k] = (new LirOp('st', -1, $op->srcs, $op->imm, false, 'btk'))->at($op);
+                    }
                 }
             }
         }

@@ -110,6 +110,9 @@ final class AsmText
             case 'addi':
             case 'subi':
                 return "\t" . \substr($op, 0, 3) . ' ' . self::xs($r[0]) . ', ' . self::xs($r[1]) . ', #' . $in->imm;
+            case 'addsi':
+            case 'subsi':
+                return "\t" . \substr($op, 0, 4) . ' ' . $x(0) . ', ' . $x(1) . ', #' . $in->imm;
             case 'addi12':
             case 'subi12':
                 return "\t" . \substr($op, 0, 3) . ' ' . self::xs($r[0]) . ', ' . self::xs($r[1]) . ', #' . $in->imm . ', lsl #12';
@@ -130,7 +133,8 @@ final class AsmText
             case 'negs':
                 return "\tnegs " . $x(0) . ', ' . $x(1);
             case 'csneg':
-                return "\tcsneg " . $x(0) . ', ' . $x(1) . ', ' . $x(2) . ', ' . self::CONDS[$in->imm];
+            case 'csel':
+                return "\t" . $op . ' ' . $x(0) . ', ' . $x(1) . ', ' . $x(2) . ', ' . self::CONDS[$in->imm];
             case 'cmp':
                 return "\tcmp " . $x(0) . ', ' . $x(1);
             case 'cmpi':
@@ -222,8 +226,31 @@ final class AsmText
                 return "\tcmeq v" . $r[0] . '.2d, v' . $r[1] . '.2d, v' . $r[2] . '.2d';
             case 'vcmeq16b':
             case 'vorr':
+            case 'veor':
             case 'vbsl':
+            case 'vand':
+            case 'vcmhs16b':
+            case 'vushl16b':
                 return "\t" . \substr($op, 1, 4) . ' v' . $r[0] . '.16b, v' . $r[1] . '.16b, v' . $r[2] . '.16b';
+            case 'vcmtst16b':
+                return "\tcmtst v" . $r[0] . '.16b, v' . $r[1] . '.16b, v' . $r[2] . '.16b';
+            case 'vrev64':
+                return "\trev64 v" . $r[0] . '.16b, v' . $r[1] . '.16b';
+            case 'vcmltz16b':
+                return "\tcmlt v" . $r[0] . '.16b, v' . $r[1] . '.16b, #0';
+            case 'vext':
+                return "\text v" . $r[0] . '.16b, v' . $r[1] . '.16b, v' . $r[2] . '.16b, #' . $in->imm;
+            case 'vtbl4':
+                return "\ttbl v" . $r[0] . '.16b, { v' . $r[1] . '.16b, v' . ($r[1] + 1 & 31) . '.16b, v' . ($r[1] + 2 & 31) . '.16b, v'
+                    . ($r[1] + 3 & 31) . '.16b }, v' . $r[2] . '.16b';
+            case 'vtbl2':
+                return "\ttbl v" . $r[0] . '.16b, { v' . $r[1] . '.16b, v' . ($r[1] + 1 & 31) . '.16b }, v' . $r[2] . '.16b';
+            case 'vushr16b':
+                return "\tushr v" . $r[0] . '.16b, v' . $r[1] . '.16b, #' . $in->imm;
+            case 'vins_d1':
+                return "\tins v" . $r[0] . '.d[1], x' . $r[1];
+            case 'vmovi16b':
+                return "\tmovi v" . $r[0] . '.16b, #' . $in->imm;
             case 'vaddpd':
                 return "\taddp d" . $r[0] . ', v' . $r[1] . '.2d';
             case 'vaddv16b':

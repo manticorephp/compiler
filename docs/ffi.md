@@ -290,12 +290,49 @@ A buffer that comes back from a C allocator (`malloc`, `calloc`, or bytes read i
 Before such a buffer flows into normal PHP code, **copy it into a real string**:
 
 ```php
-$buf = calloc($size + 1, 1);     // raw libc block — NO rc header
-$n   = fread($buf, 1, $size, $fp);
-return substr($buf, 0, $n);      // owned, rc-headered string — safe to return
+use Ffi\CType;
+use Ffi\Library;
+use Ffi\Ptr;
+use Ffi\Symbol;
+
+#[Library('c'), Symbol('fopen')]  function c_fopen(string $path, string $mode): Ptr {}
+#[Library('c'), Symbol('fread')]  function c_fread(Ptr $buf, int $size, int $n, Ptr $fp): int { return 0; }
+#[Library('c'), Symbol('fclose'), CType('int')] function c_fclose(Ptr $fp): int { return 0; }
+#[Library('c'), Symbol('calloc')] function c_calloc(int $n, int $size): Ptr {}   // a `string` here would be wrong
+#[Library('c'), Symbol('free')]   function c_free(Ptr $p): void {}
+
+$size = 64;
+$fp  = c_fopen(__FILE__, 'r');
+$buf = c_calloc($size, 1);              // raw libc block — NO rc header
+$n   = c_fread($buf, 1, $size, $fp);
+$s   = str_from_buffer($buf, $n);       // owned, rc-headered copy — safe to keep and return
+c_free($buf);
+c_fclose($fp);
+echo strlen($s), " ", substr($s, 0, 5), "\n";
 ```
 
-`substr` and friends allocate a properly headered string; the raw `calloc` block is left alone
+**C writing into a PHP string.** A string's header caches its hash and what is known about its bytes (valid UTF-8, ASCII
+only), and `mb_*` and `preg_*` trust it. Every FFI call forgets that cache for each PHP string argument when it returns, so a
+callee may write into the buffer it was handed. Not covered:
+
+- C keeping the pointer and writing after the call returned;
+- writing through an address taken with `str_bytes()` (`poke_*`, a `\Ffi\Ptr` parameter);
+- a PHP callback that C calls after it wrote into the string and before the call returns (`qsort` over a string's own
+  bytes): in the callback, `mb_*`, `preg_*` and an array lookup may still answer for the old bytes.
+
+Hand such a string to the filling call itself, as `string`, and look at it only after the call, or fill a raw buffer and
+copy it with `str_from_buffer`.
+
+A `string` parameter also takes an address of C memory (`\Ffi\Ptr`, `int`): nothing in front of it is read or written.
+The binding must see that type, so call it by name. Through a first-class callable (`strnlen(...)`) or any PHP `string`
+variable the address passes for a PHP string.
+
+An address that is already typed `string` is treated as a PHP string: one that reached `string` through a first-class
+callable (LLVM), or C memory a binding declares as returning `string`. Handing it to a `string` parameter can **corrupt
+memory or crash**: the clearing after the call writes into the bytes in front of the block, which are not a string header
+(another block, allocator data, an unmapped page). Declare such a result `\Ffi\Ptr` and copy it into a PHP string.
+
+`str_from_buffer` allocates a properly headered string; the raw `calloc` block is left alone
 (the compiler does not refcount FFI-call results). Returning the raw buffer directly would let
 `rc_release` run on a header-less block and corrupt the heap.
 

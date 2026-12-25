@@ -1337,6 +1337,9 @@ final class Program
     /** Range scan and selection of one function. */
     private static function select(LirFunc $lf): InstList
     {
+        if (!isset(Optimize::$off['ifconv'])) {
+            $lf = IfConvert::run($lf);
+        }
         $dump = (string)\getenv('NBE_DUMP_LIR');
         if ($dump !== '' && \str_starts_with($dump, $lf->symbol . '=')) {
             // debug: the optimized LIR of one function as selection receives it, for NBE_RA_BENCH (debugging.md)
@@ -2540,6 +2543,10 @@ final class Program
             Optimize::run($lf);
             $dig = \md5($dig . PartCache::encodeLir($lf));
             $t0 = \hrtime(true);
+            $lf = IfConvert::run($lf);
+            $t1 = \hrtime(true);
+            self::addUs('ifconv', \intdiv($t1 - $t0, 1000));
+            $t0 = $t1;
             $ra = RangeScan::run($lf);
             $t1 = \hrtime(true);
             $insts = $isel->select($lf, $ra);

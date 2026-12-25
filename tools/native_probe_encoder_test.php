@@ -81,6 +81,13 @@ $main = [
     i('cmp', [21, 22]),
     i('cset', [19], LT),
     ...prn(19),
+    // csel, both ways: 3 < 5 -> 3, then 5
+    i('cmp', [21, 22]),
+    i('csel', [19, 21, 22], LT),
+    ...prn(19),
+    i('cmp', [22, 21]),
+    i('csel', [19, 21, 22], LT),
+    ...prn(19),
     i('cmpi', [21], 3),
     i('bcond', [], NE, '.L3'),
     i('cset', [19], NE),
@@ -180,7 +187,7 @@ $rdata = ['rw' => \pack('P', 100)];
 $relocs = ['tab' => [0 => 'twice', 8 => 'fmt']];
 ObjectWriter::writeObject("$dir/t.o", $fns, $cdata, [], $pdata, $rdata, $relocs);
 
-$expected = \implode("\n", [15, -7, 0x123456789ABCDEF0, 14, 2, 42, 1, 0, 8, 14, 6, 1024, -128, 84, 1024, 15, -128, 1, 1, 4101, 42, 7, 1, 105]) . "\n";
+$expected = \implode("\n", [15, -7, 0x123456789ABCDEF0, 14, 2, 42, 1, 3, 5, 0, 8, 14, 6, 1024, -128, 84, 1024, 15, -128, 1, 1, 4101, 42, 7, 1, 105]) . "\n";
 
 
 \exec('cd ' . \escapeshellarg($dir) . ' && cc t.o -o t 2>&1 && ./t 2>&1 | head -c 4000', $lines, $rc);
@@ -220,11 +227,16 @@ $cross = [
     i('fcmp', [1, 2]), i('fcmpz', [3]),
     i('ldrd', [8, SP], 16), i('strd', [15, 29], 32760), i('ldrb', [1, 2], 5), i('strb', [3, 4], 4095),
     i('ldur', [1, 2], -16), i('stur', [3, 4], -8), i('cset', [5], 4), i('cset', [6], 6), i('blr', [17]),
+    i('andi', [1, 2], 0x00FF00FF00FF00FF), i('andi', [3, 4], 0x3F0000003F), i('orri', [5, 6], 0x3F0000003F000000), i('eori', [7, 8], 0x5555555555555555),
+    i('andi', [1, 2], 0x7E7E7E7E7E7E7E7E), i('andi', [1, 2], ~0x0101010101010101), i('orri', [1, 2], 0x1111111111111111), i('andi', [1, 2], 0xFFFFFF000000), i('andi', [1, 2], -16),
+    i('addsi', [1, 2], 16), i('subsi', [30, 0], 4095),
     i('umulh', [1, 2, 3]), i('lsrv', [4, 5, 6]), i('umulh', [30, 0, 17]), i('lsrv', [9, 31, 10]),
     i('vdup2d', [0, 1]), i('vdup2d', [7, 30]), i('vdup16b', [3, 17]), i('vldq', [1, 2], 0), i('vldq', [31, SP], 65520),
     i('vstq', [5, 9], 16), i('vldpq', [1, 2, 3], 32), i('vldpq', [4, 5, 17], -1024), i('vldpq', [6, 7, 0], 1008),
     i('vcmeq2d', [1, 2, 3]), i('vcmeq16b', [4, 5, 31]), i('vorr', [6, 7, 8]), i('vbsl', [0, 30, 2]),
     i('vaddpd', [1, 2]), i('vaddv16b', [3, 4]), i('vshrn4', [5, 6]), i('rbit', [1, 2]), i('clz', [30, 0]),
+    i('vrev64', [1, 30]), i('vext', [1, 2, 31], 8), i('vtbl4', [2, 4, 1]), i('vtbl4', [0, 4, 0]), i('vmovi16b', [3], 64), i('vmovi16b', [31], 192), i('veor', [0, 7, 31]), i('vcmltz16b', [1, 30]), i('vcmhs16b', [3, 1, 30]), i('vand', [3, 31, 4]),
+    i('vtbl2', [3, 1, 3]), i('vtbl2', [0, 30, 31]), i('vushr16b', [3, 0], 3), i('vushr16b', [31, 1], 8), i('vushl16b', [4, 5, 31]), i('vcmtst16b', [3, 31, 4]), i('vins_d1', [1, 30]), i('vins_d1', [31, 0]),
     i('crc32b', [1, 2, 3]), i('crc32h', [30, 0, 17]), i('crc32w', [4, 5, 6]), i('crc32x', [7, 8, 9]), i('crc32x', [0, 31, 30]),
 ];
 $enc = (new Encoder())->encode(InstList::of($cross));

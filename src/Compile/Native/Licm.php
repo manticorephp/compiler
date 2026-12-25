@@ -142,7 +142,8 @@ final class Licm
                     return null;
                 }
             }
-            if (!isset($preds[$i])) {
+            if ($i === 0 || !isset($preds[$i])) {
+                // (the function's entry block is entered from outside, back edges to it or not)
                 return null;
             }
         }

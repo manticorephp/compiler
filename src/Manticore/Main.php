@@ -5147,6 +5147,8 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
     $bcmathSrc = prelude_src_or_empty("bcmath.php");
     // Manticore\Overloadable — operator-overloading interface, demand-gated on the qualifier (and by BcMath\Number).
     $overloadSrc = prelude_src_or_empty("overloadable.php");
+    // PHP 8.6 Time\Duration — DEMAND-GATED on the `Time` qualifier.
+    $timeSrc = prelude_src_or_empty("time.php");
     if ($dsSrc !== "" && $dsMapSrc !== "") {
         $dsSrc .= "\n" . $dsMapSrc;
     }
@@ -5397,6 +5399,8 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
     $useDs = $demand->mentions('Ds');
     $useRandom = $demand->mentions('Random');
     $useBcmath = $demand->mentions('BcMath');
+    $useTime = ($demand->dynClassLookup() && !CompileArgs::$emitLibrary)
+        || $demand->mentionsAny(['Duration', 'TimeException']);
     $useSortDirection = $demand->mentions('SortDirection');
     $useOverload = $useBcmath || $demand->mentions('Overloadable');
     // Filter\ exceptions are UNCONDITIONAL: the stdlib's filter_var() throws one by name
@@ -5795,7 +5799,7 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         || $demand->mentionsAny(['Normalizer', 'IntlException', 'IntlIterator']);
     // WeakMap / WeakReference: two global class names php owns outright.
     \Compile\Debug::$lazyObjects = $demand->mentionsAny(['newLazyGhost']);
-    \Compile\Debug::$btObjects = $demand->calls('debug_backtrace');
+    \Compile\Debug::$btObjects = $demand->queriesBacktrace();
     $useWeak = \Compile\Debug::$lazyObjects || $demand->mentionsAny(['WeakMap', 'WeakReference']);
     // (the native printers, prelude/native/printers.php, call the prelude bodies by their own names)
     $useVarDump = $demand->callsAny(['var_dump', '__mir_var_dump']);
@@ -5829,10 +5833,8 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         // filter_input() & co. read $_SERVER; its seed (__mc_server) lives in cli.php.
         || $useFilterFns;
     // Stack traces cost a frame push at EVERY call, so instrument only when the
-    // program actually QUERIES a trace — the arrow-call form, never the prelude's
-    // own `function getTrace(…)` definitions.
-    $useBacktrace = $demand->callsAnyMethod(['getTrace', 'getTraceAsString'])
-        || $demand->calls('debug_backtrace') || $demand->calls('debug_print_backtrace');
+    // program actually QUERIES a trace.
+    $useBacktrace = $demand->queriesTrace();
     // PreludeDemand has scanned every input source and is no longer needed after
     // the gates above. Its release drops the token-derived maps and, critically,
     // the full source-array ownership it retained during the scan.
@@ -6012,6 +6014,7 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         $lower->httpSrc = $useHttp ? $httpSrc : "";
         $lower->wsSrc = $useWs ? $wsSrc : "";
         $lower->dsSrc = $useDs ? $dsSrc : "";
+        $lower->timeSrc = $useTime ? $timeSrc : "";
         $lower->randomSrc = $useRandom ? $randomSrc : "";
         $lower->bcmathSrc = $useBcmath ? $bcmathSrc : "";
         $lower->sortDirectionSrc = $useSortDirection ? $sortDirectionSrc : "";

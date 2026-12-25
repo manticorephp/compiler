@@ -46,8 +46,8 @@ final class CfgClean
             } elseif ($t->op === 'ovf') {
                 $t1 = self::resolve($fwd, $t->t1);
                 $t2 = self::resolve($fwd, $t->t2);
-                if (!$plain || $t1 !== $t->t1 || $t2 !== $t->t2 || $t->imm !== 0 || $t->hasImm || $t->cond !== '') {
-                    $b->ops[$n - 1] = new LirOp('ovf', $t->dst, $t->srcs, 0, false, $t->sym, '', $t1, $t2);
+                if (!$plain || $t1 !== $t->t1 || $t2 !== $t->t2 || $t->cond !== '') {
+                    $b->ops[$n - 1] = new LirOp('ovf', $t->dst, $t->srcs, $t->imm, $t->hasImm, $t->sym, '', $t1, $t2);
                 }
             } elseif ($t->op === 'cbr') {
                 $t1 = self::resolve($fwd, $t->t1);

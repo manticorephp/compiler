@@ -1,0 +1,24 @@
+TypeError: deflate_init(): Argument #2 ($options) the value for option "level" must be of type int, string given
+TypeError: deflate_init(): Argument #2 ($options) the value for option "level" must be of type int, string given
+TypeError: deflate_init(): Argument #2 ($options) the value for option "level" must be of type int, array given
+TypeError: deflate_init(): Argument #2 ($options) the value for option "level" must be of type int, stdClass given
+TypeError: deflate_init(): Argument #2 ($options) the value for option "memory" must be of type int, string given
+TypeError: deflate_init(): Argument #2 ($options) the value for option "memory" must be of type int, string given
+TypeError: deflate_init(): Argument #2 ($options) the value for option "memory" must be of type int, array given
+TypeError: deflate_init(): Argument #2 ($options) the value for option "memory" must be of type int, stdClass given
+TypeError: deflate_init(): Argument #2 ($options) the value for option "window" must be of type int, string given
+TypeError: deflate_init(): Argument #2 ($options) the value for option "window" must be of type int, string given
+TypeError: deflate_init(): Argument #2 ($options) the value for option "window" must be of type int, array given
+TypeError: deflate_init(): Argument #2 ($options) the value for option "window" must be of type int, stdClass given
+TypeError: deflate_init(): Argument #2 ($options) the value for option "strategy" must be of type int, string given
+TypeError: deflate_init(): Argument #2 ($options) the value for option "strategy" must be of type int, string given
+TypeError: deflate_init(): Argument #2 ($options) the value for option "strategy" must be of type int, array given
+TypeError: deflate_init(): Argument #2 ($options) the value for option "strategy" must be of type int, stdClass given
+TypeError: inflate_init(): Argument #2 ($options) the value for option "window" must be of type int, string given
+TypeError: inflate_init(): Argument #2 ($options) the value for option "window" must be of type int, string given
+TypeError: inflate_init(): Argument #2 ($options) the value for option "window" must be of type int, array given
+TypeError: inflate_init(): Argument #2 ($options) the value for option "window" must be of type int, stdClass given
+DeflateContext
+InflateContext
+ValueError: deflate_init(): "level" option must be between -1 and 9
+TypeError: deflate_init(): Argument #2 ($options) the value for option "level" must be of type int, string given

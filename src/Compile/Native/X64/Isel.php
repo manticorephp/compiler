@@ -755,7 +755,7 @@ final class Isel
             $this->writeBack($op->dst, $d);
             return;
         }
-        if ($o === 'veqw' || $o === 'vfindb' || $o === 'vcntb' || $o === 'vrepb') {
+        if ($o === 'veqw' || $o === 'vfindb' || $o === 'vhighb' || $o === 'vcntb' || $o === 'vrepb' || $o === 'vflipb' || $o === 'vrev16b' || $o === 'vtbl64b' || $o === 'vtbl128b') {
             $this->vector($op);
             return;
         }
@@ -794,8 +794,33 @@ final class Isel
             $this->writeBack($op->dst, $d);
             return;
         }
+        if ($o === 'sel') {
+            // (mov and a reload leave the flags alone; an integer compare: one condition code)
+            $cc = $this->compare($op);
+            $n = \count($op->srcs);
+            $a = $this->src($op->srcs[$n - 2], self::R11);
+            $b = $this->src($op->srcs[$n - 1], self::RAX);
+            $d = $this->dstReg($op->dst);
+            if ($d === $a) {
+                $this->i('cmov', [$d, $b], $cc ^ 1);
+            } else {
+                $this->mov($d, $b);
+                $this->i('cmov', [$d, $a], $cc);
+            }
+            $this->writeBack($op->dst, $d);
+            return;
+        }
         if ($o === 'call' || $o === 'calli') {
             $this->call($op);
+            return;
+        }
+        if ($o === 'ovf' && $op->hasImm) {
+            $a = $this->src($op->srcs[0], self::RAX);
+            $d = $this->dstReg($op->dst);
+            $this->mov($d, $a);
+            $this->i($op->sym . 'i', [$d], $op->imm);
+            $this->writeBack($op->dst, $d);
+            $this->branch(self::CC['o'], $op->t1, $op->t2, $next);
             return;
         }
         if ($o === 'ovf') {
@@ -962,6 +987,66 @@ final class Isel
             $this->i('movdqu_st', [3, $d], 0);
             return;
         }
+        if ($o === 'vflipb') {
+            $this->bcastByte(0, $this->src($op->srcs[2], self::RCX));
+            $this->bcastByte(2, $this->src($op->srcs[3], self::RCX));
+            $d = $this->src($op->srcs[0], self::R11);
+            $this->i('movdqu_ld', [1, $this->src($op->srcs[1], self::RAX)], 0);
+            // SSE2 has no unsigned compare: byte >= lo is max(byte, lo) == byte, byte <= hi is min(byte, hi) == byte
+            $this->i('movaps', [3, 1]);
+            $this->i('pmaxub', [3, 0]);
+            $this->i('pcmpeqb', [3, 1]);
+            $this->i('movaps', [4, 1]);
+            $this->i('pminub', [4, 2]);
+            $this->i('pcmpeqb', [4, 1]);
+            $this->i('pand', [3, 4]);
+            $this->i('movi', [self::RCX], 0x20);
+            $this->bcastByte(0, self::RCX);
+            $this->i('pand', [3, 0]);
+            $this->i('pxor', [1, 3]);
+            $this->i('movdqu_st', [1, $d], 0);
+            return;
+        }
+        if ($o === 'vrev16b') {
+            $d = $this->src($op->srcs[0], self::R11);
+            $this->i('movdqu_ld', [1, $this->src($op->srcs[1], self::RAX)], 0);
+            // the bytes of each word, the words of each half, the halves (SSE2: no pshufb)
+            $this->i('movaps', [2, 1]);
+            $this->i('psrlwi', [1], 8);
+            $this->i('psllwi', [2], 8);
+            $this->i('por', [1, 2]);
+            $this->i('pshuflw', [1, 1], 0x1B);
+            $this->i('pshufhw', [1, 1], 0x1B);
+            $this->i('pshufd', [1, 1], 0x4E);
+            $this->i('movdqu_st', [1, $d], 0);
+            return;
+        }
+        if ($o === 'vtbl64b' || $o === 'vtbl128b') {
+            // no table lookup in SSE2: byte by byte, unrolled
+            $d = $this->src($op->srcs[0], self::R11);
+            $s = $this->src($op->srcs[1], self::RAX);
+            $t = $this->src($op->srcs[2], self::RDX);
+            if ($o === 'vtbl128b') {
+                $this->i('movdqu_ld', [1, $s], 0);
+            }
+            for ($k = 0; $k < 16; $k++) {
+                $this->i('ldb', [self::RCX, $s], $k);
+                // (vtbl64b: an unspecified entry, but of the table)
+                $this->i('andi', [self::RCX], $o === 'vtbl128b' ? 127 : 63);
+                $this->i('add', [self::RCX, $t]);
+                $this->i('ldb', [self::RCX, self::RCX], 0);
+                $this->i('stb', [self::RCX, $d], $k);
+            }
+            if ($o === 'vtbl128b') {
+                // 0 > byte: 255 where the top bit is set
+                $this->i('pxor', [2, 2]);
+                $this->i('pcmpgtb', [2, 1]);
+                $this->i('movdqu_ld', [3, $d], 0);
+                $this->i('por', [3, 2]);
+                $this->i('movdqu_st', [3, $d], 0);
+            }
+            return;
+        }
         if ($o === 'veqw') {
             $p = $this->src($op->srcs[1], self::RAX);
             $this->i('movq_xr', [0, $this->src($op->srcs[0], self::R11)]);
@@ -982,11 +1067,16 @@ final class Isel
             return;
         }
         $p = $this->src($op->srcs[0], self::RAX);
-        $this->bcastByte(0, $this->src($op->srcs[1], self::RCX));
+        if ($o !== 'vhighb') {
+            $this->bcastByte(0, $this->src($op->srcs[1], self::RCX));
+        }
         $this->i('movdqu_ld', [1, $p], 0);
-        $this->i('pcmpeqb', [1, 0]);
+        if ($o !== 'vhighb') {
+            // vhighb: pmovmskb takes the top bits themselves
+            $this->i('pcmpeqb', [1, 0]);
+        }
         $d = $this->dstReg($op->dst);
-        if ($o === 'vfindb') {
+        if ($o === 'vfindb' || $o === 'vhighb') {
             // bit 16 set: no match answers 16
             $this->i('pmovmskb', [self::RCX, 1]);
             $this->i('ori', [self::RCX], 0x10000);

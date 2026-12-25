@@ -197,6 +197,9 @@ namespace {
     /** Schedule SIGALRM in $seconds (0 cancels). Returns any previous alarm's remainder. */
     function pcntl_alarm(int $seconds): int
     {
+        if ($seconds < 0 || $seconds > 4294967295) {
+            throw new \ValueError('pcntl_alarm(): Argument #1 ($seconds) must be between 0 and 4294967295');
+        }
         return \__mc_proc_alarm($seconds);
     }
 

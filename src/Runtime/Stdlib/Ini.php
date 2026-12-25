@@ -239,7 +239,7 @@ function parse_ini_file(string $filename, bool $process_sections = false, int $s
  * that are genuinely observable here and `false` for everything else, which is
  * also php's answer for an unknown name.
  *
- * The `session.*` block carries php 8.5's own defaults verbatim, because the
+ * The `session.*` block carries php 8.6's own defaults verbatim, because the
  * session extension reads its whole configuration through `ini_get`/`ini_set`
  * rather than keeping a second copy of it.
  */
@@ -270,16 +270,15 @@ function __mc_ini_table(): array
         "session.gc_divisor" => "1000",
         "session.gc_maxlifetime" => "1440",
         "session.lazy_write" => "1",
-        "session.use_strict_mode" => "0",
+        "session.use_strict_mode" => "1",
         "session.use_cookies" => "1",
         "session.use_only_cookies" => "1",
         "session.cookie_lifetime" => "0",
         "session.cookie_path" => "/",
         "session.cookie_domain" => "",
         "session.cookie_secure" => "0",
-        // php's built-in default really is empty, not "0", unlike cookie_secure.
-        "session.cookie_httponly" => "",
-        "session.cookie_samesite" => "",
+        "session.cookie_httponly" => "1",
+        "session.cookie_samesite" => "Lax",
         "session.cache_limiter" => "nocache",
         "session.cache_expire" => "180",
         "session.sid_length" => "32",
@@ -433,6 +432,11 @@ function ini_set(string $option, mixed $value): mixed
         return false;
     }
     $sv = \__mc_ini_str($value);
+    // php warns and keeps the old value; this runtime throws.
+    if (\strpos($sv, "\0") !== false && ($option === 'session.save_path' || $option === 'session.cookie_path'
+        || $option === 'session.cookie_domain' || $option === 'session.cache_limiter')) {
+        throw new \ValueError('ini_set(): "' . $option . '" must not contain null bytes');
+    }
     // date.timezone and date_default_timezone_set() are ONE value in php, so a
     // write here has to reach the live slot or the two APIs would disagree.
     if ($option === 'date.timezone' && !\date_default_timezone_set($sv)) {

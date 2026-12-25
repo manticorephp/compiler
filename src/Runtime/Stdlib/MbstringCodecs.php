@@ -123,7 +123,7 @@ function __mc_mb_dec8(string $enc, string $s, bool $big = false): string
     if ($enc === "UUENCODE") { return \__mc_mb_uuencode_dec8($s); }
     if ($enc === "HTML-ENTITIES") { return \__mc_mb_htmlent_dec8($s); }
     $kind = \__mc_mb_kind_of($enc);
-    if ($kind === 0) { return \__mc_mb_scrub_range(0, $s, 0, \strlen($s), "\xFF"); }
+    if ($kind === 0) { return \__mc_mb_u8_valid($s) ? $s : \__mc_mb_scrub_range(0, $s, 0, \strlen($s), "\xFF"); }
     if ($kind === 1) { return \__mc_mb_sb_dec8($enc, $s); }
     if (\__mc_mb_is_wide($enc)) { return \__mc_mb_wide_dec8($enc, $s, $big); }
     if ($enc === "UTF-7" || $enc === "UTF7-IMAP") { return \__mc_mb_utf7_dec8($s, $enc === "UTF7-IMAP"); }

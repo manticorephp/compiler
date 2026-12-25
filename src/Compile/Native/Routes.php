@@ -62,6 +62,9 @@ final class Routes
      */
     public const REACH = [
         'var_dump' => ['__mc_dtoa_core', '__nat_dump_object', self::VAR_DUMP_LIST, '__mir_var_dump'],
+        // LowerExprs: the checked argument of `getenv($name)` / `putenv($assignment)`
+        'getenv' => ['__mc_env_name'],
+        'putenv' => ['__mc_env_assignment'],
         'var_export' => ['__mc_dtoa_core', '__mc_var_export_qstr', '__nat_export_object', '__nat_var_export_dyn'],
         'print_r' => ['__nat_print_r_object', '__nat_print_r_dyn', '__nat_debug_info'],
         'set_exception_handler' => ['__nat_call_dyn', '__nat_xh_dispatch', '__nat_xh_stack'],
@@ -202,6 +205,22 @@ final class Routes
     }
 
     /**
+     * Does the `)` at token `$i` close a cast (`(int)($x + 1)`)? Not when `(int)` is an argument list: a constant of that name
+     * passed to a call whose result is called (`f(INT)($x)`).
+     * @param \Lexer\Token[] $toks
+     */
+    private static function castEnd(array $toks, int $i): bool
+    {
+        if ($i < 2 || $toks[$i - 2]->kind !== TokenKind::OpenParen
+            || \preg_match('/^(int|integer|bool|boolean|float|double|real|string|binary|array|object|unset|void)$/i', $toks[$i - 1]->lexeme) !== 1) {
+            return false;
+        }
+        $before = $i > 2 ? $toks[$i - 3]->kind : '';
+        return !\in_array($before, [TokenKind::Identifier, TokenKind::Variable, TokenKind::CloseParen, TokenKind::CloseBracket,
+            TokenKind::CloseBrace, TokenKind::StringLiteral], true);
+    }
+
+    /**
      * @param \Lexer\Token[] $toks
      * @return string[]
      */
@@ -273,7 +292,7 @@ final class Routes
             // `$x instanceof $cls` / `static::$cls`: the front end's `is_a` with a run-time class (LowerBuiltins)
             return self::REACH['is_a'];
         }
-        if ($t->kind === TokenKind::CloseParen && $nk === TokenKind::OpenParen) {
+        if ($t->kind === TokenKind::CloseParen && $nk === TokenKind::OpenParen && !self::castEnd($toks, $i)) {
             // `(expr)(args)` / `f()(args)`: the result of an expression is invoked
             return self::DYN;
         }
