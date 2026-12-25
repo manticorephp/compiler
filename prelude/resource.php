@@ -253,6 +253,10 @@ final class Resource
      */
     public bool $pooled = false;
     public int $poolJobs = 0;
+    /** KIND_CONTEXT: the `stream` / `socket` option groups as the caller gave them. Appended last. */
+    public mixed $options = null;
+    /** KIND_TLS: STREAM_CRYPTO_STATUS_* of the last read. */
+    public int $cryptoStatus = 0;
 
     public function __construct(int $kind, string $type, int $addr, bool $persistent = false)
     {
