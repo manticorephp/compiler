@@ -676,7 +676,7 @@ function __mc_ossl_algo_name(string $fn, int $algorithm): string
 }
 
 /** Signature of $data under the private key $privPem, or false. */
-function __mc_ossl_sign(string $data, string $privPem, string $algo)
+function __mc_ossl_sign(string $data, string $privPem, string $algo, int $padding, int $saltLength)
 {
     $md = \__mc_ossl_md('openssl_sign', 4, 'algorithm', $algo);
     \__mc_ossl_clear_errors();
@@ -686,7 +686,10 @@ function __mc_ossl_sign(string $data, string $privPem, string $algo)
     $ctx = \Runtime\Crypto\mdCtxNew();
     $res = false;
     $lenCell = \__mc_ossl_buf(8);
-    if (\Runtime\Crypto\digestSignInit($ctx, $nul, $md, $nul, $k) === 1
+    $pctx = \__mc_ossl_buf(8);
+    $bad = '';
+    if (\Runtime\Crypto\digestSignInit($ctx, $pctx, $md, $nul, $k) === 1
+        && ($bad = \__mc_ossl_rsa_sig_opts(\peek_i64($pctx, 0), $k, $padding, $saltLength)) === ''
         && \Runtime\Crypto\digestSign($ctx, $nul, $lenCell, $data, \strlen($data)) === 1) {
         $cap = \peek_i64($lenCell, 0);
         $sig = \__mc_ossl_buf($cap);
@@ -696,14 +699,16 @@ function __mc_ossl_sign(string $data, string $privPem, string $algo)
         \Runtime\Libc\free($sig);
     }
     \Runtime\Libc\free($lenCell);
+    \Runtime\Libc\free($pctx);
     \Runtime\Crypto\mdCtxFree($ctx);
     \Runtime\Crypto\pkeyFree($k);
+    if ($bad !== '') { throw new \ValueError('openssl_sign(): ' . $bad); }
 
     return $res;
 }
 
 /** 1 valid, 0 invalid, -1 error — php's openssl_verify answer. */
-function __mc_ossl_verify(string $data, string $signature, string $pubPem, string $algo): int
+function __mc_ossl_verify(string $data, string $signature, string $pubPem, string $algo, int $padding, int $saltLength): int
 {
     $md = \__mc_ossl_md('openssl_verify', 4, 'algorithm', $algo);
     \__mc_ossl_clear_errors();
@@ -712,14 +717,38 @@ function __mc_ossl_verify(string $data, string $signature, string $pubPem, strin
     $nul = \__mc_ossl_null();
     $ctx = \Runtime\Crypto\mdCtxNew();
     $r = -1;
-    if (\Runtime\Crypto\digestVerifyInit($ctx, $nul, $md, $nul, $k) === 1) {
+    $pctx = \__mc_ossl_buf(8);
+    $bad = '';
+    if (\Runtime\Crypto\digestVerifyInit($ctx, $pctx, $md, $nul, $k) === 1
+        && ($bad = \__mc_ossl_rsa_sig_opts(\peek_i64($pctx, 0), $k, $padding, $saltLength)) === '') {
         $v = \Runtime\Crypto\digestVerify($ctx, $signature, \strlen($signature), $data, \strlen($data));
         $r = $v === 1 ? 1 : ($v === 0 ? 0 : -1);
     }
+    \Runtime\Libc\free($pctx);
     \Runtime\Crypto\mdCtxFree($ctx);
     \Runtime\Crypto\pkeyFree($k);
+    if ($bad !== '') { throw new \ValueError('openssl_verify(): ' . $bad); }
 
     return $r;
+}
+
+/**
+ * openssl_sign / openssl_verify's $padding (0 = the key's default) and RSA-PSS $saltLength (-2 = leave OpenSSL's
+ * default) applied to the EVP_PKEY_CTX. Returns php's warning text when php would warn, '' otherwise.
+ */
+function __mc_ossl_rsa_sig_opts(int $pctx, int $pkey, int $padding, int $saltLength): string
+{
+    if ($padding === 0) { return ''; }
+    $type = \Runtime\Crypto\pkeyBaseId($pkey);
+    if ($type !== 6) { return 'Padding parameter is only supported for RSA keys'; }   // EVP_PKEY_RSA
+    if ($padding === 1) { return ''; }                                               // RSA_PKCS1_PADDING
+    if ($padding !== 6) { return 'Unknown padding type'; }                           // RSA_PKCS1_PSS_PADDING
+    if (\Runtime\Crypto\pkeyCtxSetRsaPadding($pctx, 6) <= 0) { return 'Unknown padding type'; }
+    if ($saltLength !== -2 && \Runtime\Crypto\pkeyCtxSetRsaPssSaltlen($pctx, $saltLength) <= 0) {
+        return 'Could not set RSA-PSS salt length';
+    }
+
+    return '';
 }
 
 /**
@@ -904,6 +933,8 @@ function __mc_ossl_x509_parse(string $pem, bool $shortNames)
 
     /** @var array<string,string> $exts */
     $exts = [];
+    /** @var string[] $critical */
+    $critical = [];
     $ne = \Runtime\Crypto\x509ExtCount($x);
     $tb = \__mc_ossl_buf(128);
     for ($i = 0; $i < $ne; $i = $i + 1) {
@@ -916,12 +947,14 @@ function __mc_ossl_x509_parse(string $pem, bool $shortNames)
             \Runtime\Crypto\objObj2txt($tb, 128, $obj, 1);
             $key = \cstr_to_str($tb);
         }
+        if (\Runtime\Crypto\extGetCritical($ex) > 0) { $critical[] = $key; }
         $mem = \Runtime\Crypto\bioNew(\Runtime\Crypto\bioSMem());
         \Runtime\Crypto\x509v3ExtPrint($mem, $ex, 0, 0);
         $exts[$key] = \__mc_ossl_bio_take($mem);
     }
     \Runtime\Libc\free($tb);
     $o['extensions'] = $exts;
+    if (\count($critical) > 0) { $o['criticalExtensions'] = $critical; }
     \Runtime\Crypto\x509Free($x);
 
     return $o;
@@ -1726,4 +1759,88 @@ function __mc_ossl_cms_decrypt(string $blob, int $enc, string $certPem, string $
     if ($k !== 0) { \Runtime\Crypto\pkeyFree($k); }
 
     return $res;
+}
+
+// ── Openssl\Session (prelude/openssl_classes.php) ─────────────────────────
+
+/** SSL_SESSION* read from a PEM (or DER) blob, 0 when it is none; the caller frees it. */
+function __mc_ossl_sess_load(string $data, bool $der): int
+{
+    \__mc_ossl_clear_errors();
+    if (!$der) {
+        $bio = \Runtime\Crypto\bioNewMemBuf($data, \strlen($data));
+        $nul = \__mc_ossl_null();
+        $s = \Runtime\Openssl\pemReadSession($bio, $nul, $nul, $nul);
+        \Runtime\Crypto\bioFree($bio);
+
+        return $s;
+    }
+    $n = \strlen($data);
+    if ($n === 0) { return 0; }
+    $buf = \__mc_ossl_buf($n);
+    for ($i = 0; $i < $n; $i = $i + 1) { \poke_i8($buf, $i, \ord($data[$i])); }
+    $pp = \__mc_ossl_buf(8);
+    \poke_i64($pp, 0, \ptr_to_int($buf));
+    $s = \Runtime\Openssl\d2iSession(\__mc_ossl_null(), $pp, $n);
+    \Runtime\Libc\free($pp);
+    \Runtime\Libc\free($buf);
+
+    return $s;
+}
+
+/** The session re-encoded as PEM (or DER), '' when $data holds no session. */
+function __mc_ossl_sess_convert(string $data, bool $fromDer, bool $toDer): string
+{
+    $s = \__mc_ossl_sess_load($data, $fromDer);
+    if ($s === 0) { return ''; }
+    $out = '';
+    if ($toDer) {
+        $n = \Runtime\Openssl\i2dSession($s, \__mc_ossl_null());
+        if ($n > 0) {
+            $buf = \__mc_ossl_buf($n);
+            $pp = \__mc_ossl_buf(8);
+            \poke_i64($pp, 0, \ptr_to_int($buf));
+            \Runtime\Openssl\i2dSession($s, $pp);
+            $out = \str_from_buffer($buf, $n);
+            \Runtime\Libc\free($pp);
+            \Runtime\Libc\free($buf);
+        }
+    } else {
+        $mem = \Runtime\Crypto\bioNew(\Runtime\Crypto\bioSMem());
+        \Runtime\Openssl\pemWriteSession($mem, $s);
+        $out = \__mc_ossl_bio_take($mem);
+    }
+    \Runtime\Openssl\sessionFree($s);
+
+    return $out;
+}
+
+/**
+ * Everything Openssl\Session answers about a session, read in one parse.
+ *
+ * @return array<string,mixed>
+ */
+function __mc_ossl_sess_info(string $pem): array
+{
+    /** @var array<string,mixed> $o */
+    $o = [];
+    $s = \__mc_ossl_sess_load($pem, false);
+    if ($s === 0) { return $o; }
+    $len = \__mc_ossl_buf(8);
+    $id = \Runtime\Openssl\sessionGetId($s, $len);
+    $o['id'] = \str_from_buffer($id, \peek_i32($len, 0));
+    \Runtime\Libc\free($len);
+    $o['resumable'] = \Runtime\Openssl\sessionIsResumable($s) === 1;
+    $o['timeout'] = \Runtime\Openssl\sessionGetTimeout($s);
+    $o['created'] = \Runtime\Openssl\sessionGetTime($s);
+    $v = \Runtime\Openssl\sessionGetProtocolVersion($s);
+    $o['protocol'] = $v === 772 ? 'TLSv1.3' : ($v === 771 ? 'TLSv1.2' : ($v === 770 ? 'TLSv1.1' : ($v === 769 ? 'TLSv1.0' : null)));
+    $c = \Runtime\Openssl\sessionGetCipher($s);
+    $o['cipher'] = $c === 0 ? null : \__mc_ossl_static_str(\Runtime\Openssl\cipherName($c));
+    $ticket = \Runtime\Openssl\sessionHasTicket($s) === 1;
+    $o['ticket'] = $ticket;
+    $o['hint'] = $ticket ? \Runtime\Openssl\sessionGetTicketLifetimeHint($s) : null;
+    \Runtime\Openssl\sessionFree($s);
+
+    return $o;
 }

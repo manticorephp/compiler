@@ -421,6 +421,7 @@ final class LibrarySymbols
             // And again for OpenSSLAsymmetricKey: `function f(OpenSSLAsymmetricKey $k)`
             // is the ordinary spelling, and closed-world it would read as unknown.
             "openssl_x509.php",
+            "openssl_classes.php",
             // And again for CurlHandle / CurlMultiHandle / CurlShareHandle — a
             // `function fetch(CurlHandle $ch)` hint is the ordinary way to write
             // ext/curl code, and closed-world it would read as an unknown class.

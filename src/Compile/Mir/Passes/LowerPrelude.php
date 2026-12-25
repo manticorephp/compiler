@@ -274,7 +274,7 @@ trait LowerPrelude
                 "<?php\n" . $this->asyncSrc, "<?php\n" . $this->bufferSrc, "<?php\n" . $this->httpSrc,
                 "<?php\n" . $this->wsSrc, "<?php\n" . $this->dsSrc, "<?php\n" . $this->randomSrc,
                 "<?php\n" . $this->bcmathSrc, "<?php\n" . $this->overloadSrc,
-                "<?php\n" . $this->wsSrc, "<?php\n" . $this->dsSrc, "<?php\n" . $this->filterSrc, "<?php\n" . $this->timeSrc,
+                "<?php\n" . $this->wsSrc, "<?php\n" . $this->dsSrc, "<?php\n" . $this->filterSrc, "<?php\n" . $this->timeSrc, "<?php\n" . $this->opensslClassesSrc,
             ]);
             if (!$this->includeArrayFnsExt
                 && $own->callsAny(\Compile\Mir\PreludeDemand::definedFunctions($this->arrayFnsExtSrc))) {
@@ -362,6 +362,11 @@ trait LowerPrelude
         if ($this->timeSrc !== '') {
             $tm = \Parser\Parser::parseSource("<?php\n" . $this->timeSrc);
             foreach ($tm->statements as $s) { $stmts[] = $s; }
+        }
+        // Openssl\ (PHP 8.6 Session / Psk / OpensslException) — braced namespace, extends \Exception only.
+        if ($this->opensslClassesSrc !== '') {
+            $os = \Parser\Parser::parseSource("<?php\n" . $this->opensslClassesSrc);
+            foreach ($os->statements as $s) { $stmts[] = $s; }
         }
         // BcMath\ — braced namespace, calls the stdlib bc* functions only.
         if ($this->bcmathSrc !== '') {
@@ -1757,6 +1762,9 @@ trait LowerPrelude
             'OPENSSL_NO_PADDING' => 3,
             'OPENSSL_PKCS1_OAEP_PADDING' => 4,
             'OPENSSL_PKCS1_PSS_PADDING' => 6,
+            'OPENSSL_RSA_PSS_SALTLEN_DIGEST' => -1,
+            'OPENSSL_RSA_PSS_SALTLEN_AUTO' => -2,
+            'OPENSSL_RSA_PSS_SALTLEN_MAX' => -3,
             'OPENSSL_KEYTYPE_RSA' => 0,
             'OPENSSL_KEYTYPE_DSA' => 1,
             'OPENSSL_KEYTYPE_DH' => 2,

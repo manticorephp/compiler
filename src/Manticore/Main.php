@@ -5208,6 +5208,7 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
     $tokenizerSrc = prelude_src_or_empty("tokenizer.php");
     $tokenizerApiSrc = prelude_src_or_empty("tokenizer_api.php");
     $opensslSrc = prelude_src_or_empty("openssl_x509.php");
+    $opensslClassesSrc = prelude_src_or_empty("openssl_classes.php");
     $intlSrc = prelude_src_or_empty("intl.php");
     $weakSrc = prelude_src_or_empty("weak.php");
     \Compile\Stats::step('prelude read (all files)', $statT, -1, -1);
@@ -5401,6 +5402,7 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
     $useBcmath = $demand->mentions('BcMath');
     $useTime = ($demand->dynClassLookup() && !CompileArgs::$emitLibrary)
         || $demand->mentionsAny(['Duration', 'TimeException']);
+    $useOpensslClasses = ($demand->dynClassLookup() && !CompileArgs::$emitLibrary) || $demand->mentions('Openssl');
     $useSortDirection = $demand->mentions('SortDirection');
     $useOverload = $useBcmath || $demand->mentions('Overloadable');
     // Filter\ exceptions are UNCONDITIONAL: the stdlib's filter_var() throws one by name
@@ -6035,6 +6037,7 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         $lower->tokenizerSrc = $useTokenizer ? $tokenizerSrc : "";
         $lower->tokenizerApiSrc = $useTokenizer ? $tokenizerApiSrc : "";
         $lower->opensslSrc = $useOpenssl ? $opensslSrc : "";
+        $lower->opensslClassesSrc = $useOpensslClasses ? $opensslClassesSrc : "";
         $lower->intlSrc = ($useIntl ? $intlSrc : "") . $intlPicked;
         $lower->weakSrc = $useWeak ? $weakSrc : "";
         $lower->backtraceSrc = $backtraceSrc;

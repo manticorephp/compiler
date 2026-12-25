@@ -1,0 +1,23 @@
+int(-1)
+int(-2)
+int(-3)
+bool(true)
+sign salt=-1 len=256 verify: 1 1 0 0 1 0 pkcs1=0
+bool(true)
+sign salt=-2 len=256 verify: 1 pkcs1=0
+bool(true)
+sign salt=-3 len=256 verify: 0 1 1 0 0 0 pkcs1=0
+bool(true)
+sign salt=0 len=256 verify: 0 1 0 1 0 0 pkcs1=0
+bool(true)
+sign salt=32 len=256 verify: 1 1 0 0 1 0 pkcs1=0
+bool(true)
+sign salt=10 len=256 verify: 0 1 0 0 0 1 pkcs1=0
+int(1)
+int(0)
+bool(false)
+bool(true)
+int(1)
+bool(true)
+openssl_sign(): Argument #6 ($salt_length) salt_length is too long
+openssl_verify(): Argument #6 ($salt_length) salt_length is too long

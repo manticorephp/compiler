@@ -144,6 +144,12 @@ function mdCtxNew(): int {}
 function mdCtxFree(int $ctx): void {}
 #[Library('crypto'), Symbol('EVP_DigestSignInit'), CType('int')]
 function digestSignInit(int $ctx, Ptr $pctx, int $md, Ptr $engine, int $pkey): int {}
+#[Library('crypto'), Symbol('EVP_PKEY_CTX_set_rsa_padding'), CType('int')]
+function pkeyCtxSetRsaPadding(int $ctx, #[CType('int')] int $padding): int {}
+#[Library('crypto'), Symbol('EVP_PKEY_CTX_set_rsa_pss_saltlen'), CType('int')]
+function pkeyCtxSetRsaPssSaltlen(int $ctx, #[CType('int')] int $saltlen): int {}
+#[Library('crypto'), Symbol('X509_EXTENSION_get_critical'), CType('int')]
+function extGetCritical(int $ext): int {}
 #[Library('crypto'), Symbol('EVP_DigestSign'), CType('int')]
 function digestSign(int $ctx, Ptr $sig, Ptr $siglen, string $tbs, #[CType('size_t')] int $tbslen): int {}
 #[Library('crypto'), Symbol('EVP_DigestVerifyInit'), CType('int')]
