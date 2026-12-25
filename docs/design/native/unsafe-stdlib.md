@@ -28,11 +28,16 @@ base + offset; the table below is the round 1 int form, the round 2 signatures a
 | `load_u8(int $p): int` | byte at `$p` | `peek_u8`: gep + load i8 + zext | `ldb` |
 | `store_u8(int $p, int $v): void` | low byte of `$v` at `$p` | `poke_i8`: trunc + store | `stb` |
 | `load_i64` / `store_i64` | 8-byte word | `peek_i64` / `poke_i64` | `ld` / `st` |
-| `find_byte(int $p, int $n, int $byte): int` | offset of the first `$byte` in `[p, p+n)`, -1 | libc `memchr` (FFI) | libc `memchr` (direct call) |
+| `find_byte(int $p, int $n, int $byte): int` | offset of the first `$byte` in `[p, p+n)`, -1 | libc `memchr` (FFI) | a loop over `find16`, `memchr` past 64 bytes (§2.2) |
 | `find(int $p, int $n, int $q, int $m): int` | offset of the first `[q, q+m)` in `[p, p+n)`, -1; `m` = 1 → `find_byte` | libc `memmem` | libc `memmem` |
 | `copy(int $dst, int $src, int $n): void` | `memcpy` (`n` ≤ 0: nothing) | libc `memcpy` | libc `memcpy` |
 | `str_from(int $p, int $n): string` | fresh string, copy of `[p, p+n)` | `str_from_buffer` → `__mir_str_new` | `str_from_buffer` → `__nrt_x_str_from` |
 | `str_alloc(int $len): string` | fresh unshared string of `$len` unspecified bytes, NUL at `[len]`, to fill through `addr()` | builtin `__unsafe_str_alloc` → pooled `__mir_str_alloc(len+1)` + NUL store | builtin → `__nrt_str_alloc` (pooled, see §8) |
+| `utf8_flags(string $s): int` | what the header remembers of the bytes: 0 nothing, 2 well-formed UTF-8, 3 and ASCII only | builtin `__unsafe_utf8_flags` → `__mir_str_utf8` | builtin: a load and a shift |
+| `utf8_mark(string $s, int $flags): void` | remember it, after a scan of ALL the bytes; a literal is baked with it | builtin `__unsafe_utf8_mark` → `__mir_str_utf8_mark` | builtin → `__nrt_str_mark` |
+
+A checked build (§4) scans the string whenever a flag is read or set, and fails when the header lies
+(`UNSAFE CHECK: the header of a N-byte string says …`). What forgets the flags: `docs/design/memory-abi.md` §2.
 
 Every op except `str_alloc` is a one-line PHP body over a raw-memory builtin that both backends **and the pinned
 release** already lower (`str_bytes`, `peek_*` / `poke_*`, `int_to_ptr` / `ptr_to_int`, `str_from_buffer`; the FFI
@@ -73,6 +78,29 @@ compiler-known value in registers, no heap object, no refcount.
   semantics), only slower, so the two-step rule binds only the speed, not correctness.
 - **`Ref<T>`: not needed.** Out-parameters are by-ref parameters (`int &$count`, `#[RefOut]`), which both backends lower
   without a box for a local; no pilot needed more.
+
+### 2.2 Block ops (2026-12-23)
+
+Kernels over bytes are PHP loops over ops of 16 bytes; `StdRuntime` has no hand-written byte loop any more. Each op has a
+scalar PHP body (LLVM, the checked build) and lowers natively to one LIR op that keeps its vectors inside
+(`Lower::UNSAFE_KERNELS`: skipped in a checked build).
+
+| op | meaning | LIR op |
+|---|---|---|
+| `find16(p, off, byte)` | index of the first `byte`, 16 when none | `vfindb` |
+| `count16(p, off, byte)` | how many are `byte` | `vcntb` |
+| `find_high16(p, off)` | index of the first byte >= 0x80, 16 when none (`ascii_len`: the UTF-8 walks, mbstring validation) | `vhighb` |
+| `replace16(dst, src, off, from, to)` | a copy with `from` as `to` | `vrepb` |
+| `flip16(dst, src, off, lo, hi)` | a copy with bit 0x20 flipped in the bytes of `[lo, hi]` | `vflipb` |
+| `reverse16(dst, src, dstOff, srcOff)` | the bytes in reverse order | `vrev16b` |
+| `lookup16(dst, src, dstOff, srcOff, table64)` | each byte 0..63 through a table (a checked build fails on another byte) | `vtbl64b` |
+| `map16(dst, src, dstOff, srcOff, table128)` | each byte through a table, 255 past 127 | `vtbl128b` |
+| `find_set16(p, off, m0, m1, m2, m3)` | index of the first byte in the 256-bit set, 16 when none | `vsetb` (arm64 only: `find_set` asks `vec_find_set()` and goes byte by byte elsewhere) |
+
+`find_byte`, `count_byte`, `replace_byte`, `flip_case` (native strtoupper / strtolower), `strrev`, `base64_encode`, `base64_decode` and `find_set` (strspn, strpbrk, native strcspn) are written on them. The three byte
+scans ask `__native_backend()` (a constant on both backends) and hop by libc `memchr` on LLVM, where a block op is a scalar loop. With the data
+as `table64` and constant positions as `src`, `lookup16` is a byte shuffle (`__mc_b64_enc`); it reads 64 bytes there. x86_64 is
+SSE2 only: the two lookups are 16 scalar loads.
 
 **Who may call it.** Recommendation, adopted: `src/Runtime` and `prelude/` only. A user program that wants raw memory
 already has FFI (`Ffi\Ptr`, `#[Symbol]` bindings). Opening it to user code is a superset feature to decide later; when
@@ -238,3 +266,40 @@ Per function:
    native helper.
 
 Round 1 result per pilot: §38.
+
+## 10. Draft public surface
+
+A draft, not a promise: the surface stays `src/Runtime` and `prelude/` only, and `unsafe.outside-runtime` stays.
+
+### 10.1 Patterns repeated across the bodies (2026-12-24)
+
+None was extracted. Each candidate is either already one function, or its copies differ in what they report, or a shared
+form would need a per-byte callback in the loop.
+
+| pattern | where | proposed public name | a user-facing version would check | why not extracted now |
+|---|---|---|---|---|
+| return the input if nothing changes, else count, `str_alloc` exact, fill | escaping, codecs, url functions | `str_build(int $len): StringBuilder` (write, then `finish(): string`) | every write inside `$len`; no write after `finish`; the header bits forgotten on each write | the two passes differ per function; a shared driver is a callback per byte |
+| 256-byte membership or class table | `__trim_table`, `__mc_word_table`, `addcslashes`; literal tables in `addslashes`, `urlencode`, `quotemeta` | `byte_set(string $characters): ByteSet` | `$characters` with php's `a..z` rules; a table of exactly 256 bytes | the two builders that parse ranges differ on invalid `..`; a literal table is the cheapest form |
+| first / count / replace of a byte, 16 at a time with an overlapping tail | `find_byte`, `count_byte`, `replace_byte`, `flip_case`, `strrev` | `find_byte(Bytes $s, int $byte): int`, `count_byte(...)`, `replace_byte(...)` | the view's range; `0 <= $byte <= 255`; source and destination do not overlap | already one function each |
+| set scan | `strspn`, `strpbrk`, `strcspn` through `__mc_span` | `find_set(Bytes $s, ByteSet $set, bool $member): int` | the view's range | one builder already (`__mc_span`) |
+| UTF-8 step | `__mc_mb_u8_scan` (valid or not), `__mc_mb_u8_step` (mbstring's error granularity), `__mc_utf8_seq_len` (`htmlentities`' error codes) | `utf8_next(Bytes $s, int $i): int` | `$i` inside the view; a truncated tail reads nothing past it | three different error contracts, each php-visible |
+| characters = bytes that are not continuations, a word at a time | `mbstring` length and seek | `utf8_count(Bytes $s): int` | valid UTF-8 (the header bit, or a scan) | two loops with different stop rules |
+
+`Bytes` is the view of §2.1. It does not exist yet, so a public op today would take `(Ptr, int)` and could check neither:
+a public surface needs the view (bounds in every build, not only `MANTICORE_UNSAFE_CHECK`), the string's borrow tracked
+against release, and a write only into a builder the caller owns. `load_*` / `store_*`, `addr` and `str_from` over a raw
+address are not candidates.
+
+### 10.2 What blocks user code (measured 2026-12-24)
+
+The same loop (copies of the `__mc_bin2hex` and `quotemeta` bodies as user functions, 6 KB, macOS arm64), user / stdlib:
+
+| program | native | LLVM |
+|---|---|---|
+| no trace query | 1.00x / 1.00x | 7x / 4.4x |
+| queries `debug_backtrace` | 1.55x / 1.00x | 17x / 8.5x |
+
+- Native inlines the ops into user code. With a trace query the user loop also stores the frame's line number before the
+  inlined ops (a stdlib body does not); no frame is pushed per inlined call. The earlier "about 3x" no longer holds.
+- LLVM: each op is a real call into the stdlib object (§7). This is the blocker: it needs the ops inlined across the object
+  boundary (or lowered as builtins) before user code gets the speed the stdlib has.

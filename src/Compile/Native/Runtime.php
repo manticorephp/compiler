@@ -23,6 +23,10 @@ final class Runtime
     public const NULL_STR = 'nrt_nullstr';
     public const RETAIN = '__nrt_str_retain';
     public const RELEASE = '__nrt_str_release';
+    /** (s, flags): the header remembers what a scan of all of `s` found ({@see StrHdr::mark}); a literal already knows. */
+    public const MARK = '__nrt_str_mark';
+    /** (s): C had the address of `s` and may have written into it; a null and a literal stay as they are. Never an address of C memory ({@see LowerBuiltins::ffiCall}). */
+    public const MUTATED = '__nrt_str_mutated';
     public const CONCAT = '__nrt_concat';
     public const RESERVE = '__nrt_reserve';
     public const INT_LEN = '__nrt_int_len';
@@ -190,7 +194,7 @@ final class Runtime
         $n = \strlen($s);
         /** @var array<int, int> $at header byte offset → field */
         $at = [
-            MemoryAbi::STRING_HASH_AT => MemoryAbi::stringHash($s),
+            MemoryAbi::STRING_HASH_AT => MemoryAbi::stringHeaderWord($s),
             MemoryAbi::STRING_CAP_AT => $n,
             MemoryAbi::STRING_LEN_AT => $n,
             MemoryAbi::STRING_RC_AT => MemoryAbi::STRING_RC_IMMORTAL,
@@ -304,6 +308,41 @@ final class Runtime
             $this->alloc($b, $name === self::ALLOC_A);
         } elseif ($name === self::RETAIN || $name === self::RELEASE) {
             $this->rc($b, $name === self::RETAIN);
+        } elseif ($name === self::MARK) {
+            $s = $b->param();
+            $flags = $b->param();
+            $heap = $b->block();
+            $out = $b->block();
+            $b->cbr('gt', $b->ld($s, MemoryAbi::STRING_RC_OFFSET), 0, true, $heap, $out);
+            $b->at($heap);
+            StrHdr::mark($b, $s, $flags);
+            $b->br($out);
+            $b->at($out);
+            $b->ret();
+        } elseif ($name === self::MUTATED) {
+            $s = $b->param();
+            $out = $b->block();
+            $next = $b->block();
+            $b->cbr('ne', $s, 0, true, $next, $out);
+            $b->at($next);
+            $rc = $b->ld($s, MemoryAbi::STRING_RC_OFFSET);
+            $next = $b->block();
+            $b->cbr('gt', $rc, 0, true, $next, $out);
+            $b->at($next);
+            $next = $b->block();
+            $b->cbr('le', $rc, $b->k(1 << 28), false, $next, $out);
+            $b->at($next);
+            $len = $b->ld($s, MemoryAbi::STRING_LEN_OFFSET);
+            $next = $b->block();
+            $b->cbr('ge', $len, 0, true, $next, $out);
+            $b->at($next);
+            $next = $b->block();
+            $b->cbr('le', $len, $b->ld($s, MemoryAbi::STRING_CAP_OFFSET), false, $next, $out);
+            $b->at($next);
+            StrHdr::mutated($b, $s);
+            $b->br($out);
+            $b->at($out);
+            $b->ret();
         } elseif ($name === self::CHECK_FAIL) {
             $this->data['nrt_chk_head'] = "NBE CHECK: \0";
             $this->data['nrt_chk_nl'] = "\n\0";
@@ -608,7 +647,7 @@ final class Runtime
             $b->at($fill);
         }
         $zero = $b->k(0);
-        $b->st($zero, $base, MemoryAbi::STRING_HASH_AT);
+        StrHdr::fresh($b, $zero, $base);
         $b->st($cap, $base, MemoryAbi::STRING_CAP_AT);
         $b->st($len, $base, MemoryAbi::STRING_LEN_AT);
         $b->st($b->k($arena ? MemoryAbi::STRING_RC_IMMORTAL : 1), $base, MemoryAbi::STRING_RC_AT);
@@ -1400,6 +1439,13 @@ final class Runtime
         $b->at($ok);
         $l = $b->ld($s, MemoryAbi::STRING_LEN_OFFSET);
         $d = $b->call(self::ALLOC, [$b->op('mul', $l, $n)]);
+        $one = $b->block();
+        $many = $b->block();
+        $b->cbr('eq', $l, 1, true, $one, $many);
+        $b->at($one);
+        $b->call('memset', [$d, $b->ldb($s), $n], false);
+        $b->ret($d);
+        $b->at($many);
         $p = $b->f->newVreg();
         $b->mov($p, $d);
         $i = $b->k(0);

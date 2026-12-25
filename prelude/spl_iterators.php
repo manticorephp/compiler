@@ -774,19 +774,21 @@ class SplFileObject extends SplFileInfo implements RecursiveIterator, SeekableIt
         }
         $buf = $this->__maxLen > 0 ? \fgets($fp, $this->__maxLen + 1) : \fgets($fp);
         if ($buf === false) {
-            $this->__line = '';
-        } else {
-            $s = (string)$buf;
-            if (!$csv && ($this->__flags & self::DROP_NEW_LINE) !== 0) {
-                $n = \strlen($s);
-                if ($n > 0 && $s[$n - 1] === "\n") {
-                    $n--;
-                    if ($n > 0 && $s[$n - 1] === "\r") { $n--; }
-                    $s = \substr($s, 0, $n);
-                }
+            if (!$silent) {
+                throw new RuntimeException('Cannot read from file ' . $this->__name);
             }
-            $this->__line = $s;
+            return false;
         }
+        $s = (string)$buf;
+        if (!$csv && ($this->__flags & self::DROP_NEW_LINE) !== 0) {
+            $n = \strlen($s);
+            if ($n > 0 && $s[$n - 1] === "\n") {
+                $n--;
+                if ($n > 0 && $s[$n - 1] === "\r") { $n--; }
+                $s = \substr($s, 0, $n);
+            }
+        }
+        $this->__line = $s;
         $this->__num += $lineAdd;
         return true;
     }
@@ -876,8 +878,19 @@ class SplFileObject extends SplFileInfo implements RecursiveIterator, SeekableIt
 
     public function fgets(): string
     {
-        $this->__readEx(false, 1, false);
-        return (string)$this->__line;
+        $line = $this->__line;
+        if ($line !== null) {
+            $this->__freeLine();
+            $this->__num++;
+            return $line;
+        }
+        if (!$this->__readEx(true, 1, false)) {
+            if (\feof($this->__stream())) { return ''; }
+            throw new RuntimeException('Cannot read from file ' . $this->__name);
+        }
+        $line = (string)$this->__line;
+        $this->__freeLine();
+        return $line;
     }
 
     public function getCurrentLine(): string
@@ -907,6 +920,9 @@ class SplFileObject extends SplFileInfo implements RecursiveIterator, SeekableIt
 
     public function next(): void
     {
+        if ($this->__line === null && $this->__row === null && !$this->__readLine(true)) {
+            return;
+        }
         $this->__freeLine();
         if (($this->__flags & self::READ_AHEAD) !== 0) {
             $this->__readLine(true);
@@ -921,7 +937,7 @@ class SplFileObject extends SplFileInfo implements RecursiveIterator, SeekableIt
         }
         $this->rewind();
         for ($i = 0; $i < $line; $i++) {
-            if (!$this->__readLine(true)) { return; }
+            if (!$this->__readLine(true)) { break; }
         }
         if ($line > 0 && ($this->__flags & self::READ_AHEAD) === 0) {
             $this->__num++;
@@ -1054,7 +1070,8 @@ class SplFileObject extends SplFileInfo implements RecursiveIterator, SeekableIt
 
     public function __toString(): string
     {
-        return (string)$this->current();
+        if ($this->__line === null && !$this->__readLine(true)) { return ''; }
+        return (string)$this->__line;
     }
 }
 

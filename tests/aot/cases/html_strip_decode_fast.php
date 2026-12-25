@@ -8,3 +8,8 @@ $ents = ["", "plain", "&amp;", "a &amp; b", "&lt;&gt;&quot;&#39;&#x41;&#65;", "&
 foreach ($ents as $e) {
     echo json_encode(html_entity_decode($e)), ' ', json_encode(html_entity_decode($e, ENT_NOQUOTES)), ' ', json_encode(html_entity_decode($e, ENT_COMPAT)), "\n";
 }
+// A numeric reference has no length bound: the scanner must not pack the length into 24 bits.
+foreach ([16777211, 16777212] as $z) {
+    $d = htmlspecialchars_decode("&#" . str_repeat("0", $z) . "38;x");
+    echo strlen($d), " ", $d === "&x" ? "ok" : "bad", "\n";
+}

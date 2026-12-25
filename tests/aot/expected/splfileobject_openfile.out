@@ -10,7 +10,7 @@ string(1) "
 "
 string(4) "four"
 bool(true)
-RuntimeException: Cannot read from file P
+string(0) ""
 string(4) "one
 "
 int(0)
@@ -36,7 +36,7 @@ string(4) "four"
 int(2)
 string(1) "
 "
-int(3)
+int(4)
 bool(false)
 bool(false)
 string(1) "o"

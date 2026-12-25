@@ -13,6 +13,7 @@
 });
 
 use Compile\Native\Gcse;
+use Compile\Native\IfConvert;
 use Compile\Native\LirBlock;
 use Compile\Native\LirFunc;
 use Compile\Native\LirOp;
@@ -98,9 +99,16 @@ function interp(LirFunc $f): string
                 case 'setexc': $x = $v(0); break;
                 case 'takeexc': $r[$op->dst] = $x; $x = 0; break;
                 case 'chkexc': $bi = $x !== 0 ? $op->t1 : $op->t2; continue 3;
+                case 'sel': $k = \count($s) - 2; $r[$op->dst] = $v(0) < ($op->hasImm ? $op->imm : $v(1)) ? $v($k) : $v($k + 1); break;
                 case 'ret': return 'ret ' . $v(0) . ' x' . $x;
+                case 'ovf':
+                    $y = $op->hasImm ? $op->imm : $v(1);
+                    $w = match ($op->sym) { 'add' => $v(0) + $y, 'sub' => $v(0) - $y, 'mul' => $v(0) * $y };
+                    $r[$op->dst] = $m($w);
+                    $bi = $w > 12 || $w < -12 ? $op->t1 : $op->t2;
+                    continue 3;
                 case 'br': $bi = $op->t1; continue 3;
-                case 'cbr': $bi = $v(0) < $v(1) ? $op->t1 : $op->t2; continue 3;
+                case 'cbr': $bi = $v(0) < ($op->hasImm ? $op->imm : $v(1)) ? $op->t1 : $op->t2; continue 3;
             }
         }
         return 'fell';
@@ -111,6 +119,11 @@ function interp(LirFunc $f): string
 $seeds = (int) ($argv[1] ?? 5000);
 $bad = 0;
 $changed = 0;
+$sels = 0;
+function sels(LirFunc $f): int
+{
+    return \array_sum(\array_map(fn($b) => \count(\array_filter($b->ops, fn($o) => $o->op === 'sel')), $f->blocks));
+}
 for ($seed = 0; $seed < $seeds; $seed++) {
     $f = gen($seed);
     $want = interp($f);
@@ -130,7 +143,18 @@ for ($seed = 0; $seed < $seeds; $seed++) {
     Optimize::$off['local'] = true;
     Optimize::run($h);
     $gotAll = interp($h);
-    foreach ([['gcse', $got], ['optimize', $gotAll]] as [$what, $res]) {
+    if (sels($h) !== 0) {
+        $bad++;
+        echo "optimized body with a sel, seed $seed: a caller that inlines it could not fold the branch\n";
+    }
+    $c = IfConvert::run($h);
+    $sels += sels($c);
+    if (sels($h) !== 0 || interp($h) !== $gotAll) {
+        $bad++;
+        echo "if-conversion changed its input, seed $seed\n";
+    }
+    $gotSel = interp($c);
+    foreach ([['gcse', $got], ['optimize', $gotAll], ['if-conversion', $gotSel]] as [$what, $res]) {
     if (\strncmp($want, 'fuel', 4) === 0 ? \strncmp($res, 'fuel', 4) !== 0 : $want !== $res) {
         $bad++;
         echo "MISMATCH $what seed $seed: $want vs $res\n";
@@ -139,6 +163,52 @@ for ($seed = 0; $seed < $seeds; $seed++) {
         }
     }
     }
+}
+// Checked arithmetic: `ovf` terminators (here "overflow" = a result past ±12, any deterministic test does) and sources that
+// are single-def constants. Gcse and Sink only: ValueRange knows the real 64-bit overflow.
+/** `gen($seed)` with some branches turned into `ovf`s over the locals and small constants */
+function genOvf(int $seed): LirFunc
+{
+    $f = gen($seed);
+    $nb = \count($f->blocks);
+    foreach ($f->blocks as $bi => $b) {
+        $t = $b->ops[\count($b->ops) - 1];
+        if (($t->op !== 'br' && $t->op !== 'cbr') || \mt_rand(0, 3) === 0) {
+            continue;
+        }
+        \array_pop($b->ops);
+        $k = $f->newVreg();
+        $b->ops[] = new LirOp('const', $k, [], \mt_rand(1, 2));
+        $b->ops[] = new LirOp('ovf', $f->newVreg(), [\mt_rand(0, 3), \mt_rand(0, 1) ? $k : \mt_rand(0, 3)], 0, false,
+            ['add', 'sub', 'mul'][\mt_rand(0, 2)], '', \mt_rand(0, $nb - 1), \mt_rand(0, $nb - 1));
+        // its result is read on both edges
+        foreach ([$b->ops[\count($b->ops) - 1]->t1, $b->ops[\count($b->ops) - 1]->t2] as $to) {
+            \array_splice($f->blocks[$to]->ops, 0, 0, [new LirOp('eor', \mt_rand(0, 3), [\mt_rand(0, 3), $b->ops[\count($b->ops) - 1]->dst])]);
+        }
+    }
+    return $f;
+}
+$dropped = 0;
+$ovfs = fn(LirFunc $f): int => \array_sum(\array_map(fn($b) => \count(\array_filter($b->ops, fn($o) => $o->op === 'ovf')), $f->blocks));
+for ($seed = 0; $seed < $seeds * 4; $seed++) {
+    $f = genOvf($seed);
+    $want = interp($f);
+    $g = genOvf($seed);
+    Gcse::run($g);
+    Sink::run($g);
+    $got = interp($g);
+    $dropped += $ovfs($f) - $ovfs($g);
+    if (\strncmp($want, 'fuel', 4) === 0 ? \strncmp($got, 'fuel', 4) !== 0 : $want !== $got) {
+        $bad++;
+        echo "MISMATCH ovf seed $seed: $want vs $got\n";
+        if ($bad > 5) {
+            break;
+        }
+    }
+}
+if ($dropped === 0) {
+    $bad++;
+    echo "no repeated ovf was dropped\n";
 }
 // Object ops: `ldh` (immutable header word) is pure — a repeat, even across a store or an indirect
 // call, becomes a mov and an unread one is dropped; field loads (`ld`, `ldf`) never are.
@@ -172,6 +242,76 @@ $wantSeq = 'param ldh mov st ld ld ldf calli mov stf ret';
 if (\implode(' ', $seq) !== $wantSeq) {
     $bad++;
     echo 'ldh purity: got ' . \implode(' ', $seq) . "\n  want $wantSeq\n";
+}
+// If-conversion: a diamond or a triangle whose arms are at most one cheap op each becomes a `sel`; an arm that may fault, has an
+// effect, holds more or is entered from elsewhere stays behind its branch.
+if ($sels === 0) {
+    $bad++;
+    echo "no random program was if-converted\n";
+}
+/** `d = 7; if (a < b) $x else $y; ret d` (vregs a 0, b 1, d 2, spare 3), an arm's block left out when it is null */
+$pick = function (int $a, ?array $x, ?array $y, bool $imm, bool $shared = false): LirFunc {
+    $f = new LirFunc('p', 'p');
+    $f->nextVreg = 4;
+    [$e, $t, $n, $j] = $f->blocks = [$f->newBlock(), $f->newBlock(), $f->newBlock(), $f->newBlock()];
+    $e->ops = [new LirOp('const', 0, [], $a), new LirOp('const', 1, [], 4), new LirOp('const', 2, [], 7),
+        new LirOp('cbr', -1, $imm ? [0] : [0, 1], $imm ? 4 : 0, $imm, '', 'lt', $x === null ? 3 : 1, $y === null ? 3 : 2)];
+    $t->ops = [...($x ?? []), new LirOp('br', -1, [], 0, false, '', '', 3)];
+    $n->ops = [...($y ?? []), new LirOp('br', -1, [], 0, false, '', '', $shared ? 1 : 3)];
+    $j->ops = [new LirOp('ret', -1, [2])];
+    return $f;
+};
+$add = [new LirOp('add', 2, [0, 1])];
+$own = [new LirOp('addi', 2, [2], 5, true)];
+$mov = [new LirOp('mov', 2, [0])];
+$k = [new LirOp('const', 2, [], 9)];
+foreach ([[$add, $own], [$own, $mov], [$mov, $k], [$k, null], [null, $add], [$own, null], [null, $mov]] as $i => [$x, $y]) {
+    foreach ([3, 4, 5] as $a) {
+        foreach ([false, true] as $imm) {
+            $p = $pick($a, $x, $y, $imm);
+            $want = interp($p);
+            $c = IfConvert::run($p);
+            if ($c === $p || sels($c) !== 1 || interp($c) !== $want) {
+                $bad++;
+                echo "if-conversion $i, a = $a: ", $c !== $p ? "wrong, want $want got " . interp($c) : 'not done', "\n";
+            }
+        }
+    }
+}
+foreach (['load' => [new LirOp('ld', 2, [0], 8)], 'byte load' => [new LirOp('ldb', 2, [0])], 'store' => [new LirOp('st', -1, [0, 1], 8)],
+          'call' => [new LirOp('call', 2, [0], 0, false, 'f')], 'div' => [new LirOp('div', 2, [0, 1])], 'mod' => [new LirOp('mod', 2, [0, 1], 1)],
+          'shift that traps' => [new LirOp('shl', 2, [0, 1])], 'setexc' => [new LirOp('setexc', -1, [0])], 'takeexc' => [new LirOp('takeexc', 2)],
+          'two ops' => [new LirOp('mov', 3, [0]), new LirOp('addi', 2, [3], 1, true)]] as $what => $arm) {
+    foreach ([[$arm, null], [null, $arm], [$arm, $mov], [$mov, $arm]] as [$x, $y]) {
+        $p = $pick(3, $x, $y, false);
+        if (IfConvert::run($p) !== $p) {
+            $bad++;
+            echo "if-conversion of a $what arm\n";
+        }
+    }
+}
+$p = $pick(3, $mov, [], false);
+$p->blocks[1]->ops[1] = new LirOp('ovf', 2, [0, 1], 0, false, 'add', '', 3, 3);
+$q = $pick(3, $mov, [new LirOp('mov', 3, [0])], false);
+if (IfConvert::run($p) !== $p || IfConvert::run($q) !== $q) {
+    $bad++;
+    echo "if-conversion of an overflow check or of arms with two results\n";
+}
+// an else arm that goes on into the then arm: that arm has two ways in and stays, the else arm alone is picked
+foreach ([3, 5] as $a) {
+    $p = $pick($a, $add, $k, false, true);
+    $want = interp($p);
+    $c = IfConvert::run($p);
+    if (sels($c) !== 1 || interp($c) !== $want) {
+        $bad++;
+        echo "if-conversion around a shared arm, a = $a\n";
+    }
+}
+$p = $pick(3, $mov, null, false);
+$p->fpr = [0 => true, 1 => true];
+if (IfConvert::run($p) !== $p) {
+    $bad++;
+    echo "if-conversion of a float compare\n";
 }
 echo $bad === 0 ? "gcse ok: $seeds programs ($changed rewritten)\n" : "gcse FAIL: $bad\n";
 exit($bad === 0 ? 0 : 1);

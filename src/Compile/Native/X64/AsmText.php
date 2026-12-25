@@ -24,9 +24,9 @@ final class AsmText
     private const R1 = ['neg' => 'neg', 'not' => 'not', 'imul1' => 'imul', 'mul1' => 'mul', 'idiv' => 'idiv',
         'push' => 'push', 'pop' => 'pop'];
     private const XX = ['movaps' => 'movaps', 'addsd' => 'addsd', 'subsd' => 'subsd', 'mulsd' => 'mulsd', 'divsd' => 'divsd',
-        'sqrtsd' => 'sqrtsd', 'ucomisd' => 'ucomisd', 'xorpd' => 'xorpd', 'pcmpeqb' => 'pcmpeqb', 'pcmpeqd' => 'pcmpeqd',
+        'sqrtsd' => 'sqrtsd', 'ucomisd' => 'ucomisd', 'xorpd' => 'xorpd', 'pcmpeqb' => 'pcmpeqb', 'pcmpgtb' => 'pcmpgtb', 'pcmpeqd' => 'pcmpeqd',
         'pand' => 'pand', 'pandn' => 'pandn', 'por' => 'por', 'pxor' => 'pxor', 'punpcklbw' => 'punpcklbw', 'punpcklwd' => 'punpcklwd',
-        'punpcklqdq' => 'punpcklqdq', 'psubb' => 'psubb', 'psadbw' => 'psadbw'];
+        'punpcklqdq' => 'punpcklqdq', 'psubb' => 'psubb', 'psadbw' => 'psadbw', 'pmaxub' => 'pmaxub', 'pminub' => 'pminub'];
 
     private AsmData $ad;
     private string $fnTag = '';
@@ -148,8 +148,13 @@ final class AsmText
                 return "\troundsd xmm" . $r[0] . ', xmm' . $r[1] . ', ' . (string)$in->imm;
             case 'pmovmskb':
                 return "\tpmovmskb " . self::R32[$r[0]] . ', xmm' . $r[1];
+            case 'psrlwi':
+            case 'psllwi':
+                return "\t" . \substr($op, 0, 5) . ' xmm' . $r[0] . ', ' . (string)$in->imm;
             case 'pshufd':
-                return "\tpshufd xmm" . $r[0] . ', xmm' . $r[1] . ', ' . (string)$in->imm;
+            case 'pshuflw':
+            case 'pshufhw':
+                return "\t" . $op . ' xmm' . $r[0] . ', xmm' . $r[1] . ', ' . (string)$in->imm;
             case 'movdqu_ld':
                 return "\tmovdqu xmm" . $r[0] . ', ' . self::mem('xmmword', $r[1], $in->imm);
             case 'movdqu_st':

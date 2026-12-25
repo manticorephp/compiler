@@ -208,36 +208,41 @@ function __mir_similar_text(string $string1, string $string2): int
 }
 
 /** Levenshtein edit distance between `$string1` and `$string2`, each insertion, replacement and
- *  deletion priced by its cost. One DP row in a malloc'd int64 buffer, updated in place
- *  (`$diag` carries the cell up-left of `$j`): raw loads and stores, no array. */
+ *  deletion priced by its cost. One DP row in an int64 scratch buffer, updated in place
+ *  (`$diag` carries the up-left cell): raw loads and stores, no array. */
 function levenshtein(string $string1, string $string2, int $insertion_cost = 1, int $replacement_cost = 1, int $deletion_cost = 1): int
 {
     $la = \strlen($string1);
     $lb = \strlen($string2);
     if ($la === 0) { return $lb * $insertion_cost; }
     if ($lb === 0) { return $la * $deletion_cost; }
-    $row = \Runtime\Libc\malloc(($lb + 1) * 8);
-    for ($j = 0; $j <= $lb; $j = $j + 1) { \poke_i64($row, $j * 8, $j * $insertion_cost); }
+    $buf = \Runtime\Unsafe\str_alloc(($lb + 1) * 8);
+    $row = \Runtime\Unsafe\addr($buf);
+    $p = \Runtime\Unsafe\addr($string1);
+    $q = \Runtime\Unsafe\addr($string2);
+    for ($j = 0; $j <= $lb; $j = $j + 1) { \Runtime\Unsafe\store_i64($row, $j * 8, $j * $insertion_cost); }
+    $left = 0;
+    $end = $lb * 8;
     for ($i = 0; $i < $la; $i = $i + 1) {
-        $c = \ord($string1[$i]);
-        $diag = \peek_i64($row, 0);
+        $c = \Runtime\Unsafe\load_u8($p, $i);
+        $diag = \Runtime\Unsafe\load_i64($row, 0);
         $left = $diag + $deletion_cost;
-        \poke_i64($row, 0, $left);
-        for ($j = 1; $j <= $lb; $j = $j + 1) {
-            $up = \peek_i64($row, $j * 8);
-            $m = $diag + (\ord($string2[$j - 1]) === $c ? 0 : $replacement_cost);
+        \Runtime\Unsafe\store_i64($row, 0, $left);
+        // $o is the cell's byte offset in the row: one induction value, no index arithmetic per load and store
+        for ($o = 8; $o <= $end; $o = $o + 8) {
+            $up = \Runtime\Unsafe\load_i64($row, $o);
+            $m = $diag;
+            if (\Runtime\Unsafe\load_u8($q, ($o >> 3) - 1) !== $c) { $m = $m + $replacement_cost; }
             $d = $up + $deletion_cost;
             if ($d < $m) { $m = $d; }
             $d = $left + $insertion_cost;
             if ($d < $m) { $m = $d; }
-            \poke_i64($row, $j * 8, $m);
+            \Runtime\Unsafe\store_i64($row, $o, $m);
             $left = $m;
             $diag = $up;
         }
     }
-    $r = \peek_i64($row, $lb * 8);
-    \Runtime\Libc\free($row);
-    return $r;
+    return $left;
 }
 
 /** Case-insensitive {@see strrpos}. */
@@ -263,13 +268,12 @@ function stristr(string $haystack, string $needle, bool $before_needle = false):
  *  or false when none does (PHP `strpbrk`). */
 function strpbrk(string $string, string $characters): string|false
 {
-    $n = \strlen($string);
-    for ($i = 0; $i < $n; $i = $i + 1) {
-        if (__mask_has_byte($characters, \ord($string[$i]))) {
-            return \substr($string, $i);
-        }
+    if ($characters === '') {
+        throw new \ValueError('strpbrk(): Argument #2 ($characters) must be a non-empty string');
     }
-    return false;
+    $n = \strlen($string);
+    $i = __mc_span($string, $characters, 0, $n, false);
+    return $i < $n ? \substr($string, $i) : false;
 }
 
 /** Length of the initial segment of `$subject` consisting only of bytes in
@@ -317,13 +321,22 @@ function substr_replace(string $string, string $replace, int $offset, int $lengt
  *  (PHP `chunk_split`). */
 function chunk_split(string $string, int $length = 76, string $separator = "\r\n"): string
 {
-    if ($length < 1) { $length = 1; }
+    if ($length < 1) {
+        throw new \ValueError('chunk_split(): Argument #2 ($length) must be greater than 0');
+    }
     $n = \strlen($string);
-    $out = "";
-    $i = 0;
-    while ($i < $n) {
-        $out = $out . \substr($string, $i, $length) . $separator;
-        $i = $i + $length;
+    if ($length > $n) { return $string . $separator; }
+    $sl = \strlen($separator);
+    $out = \Runtime\Unsafe\str_alloc($n + \intdiv($n + $length - 1, $length) * $sl);
+    $o = \Runtime\Unsafe\addr($out);
+    $p = \Runtime\Unsafe\addr($string);
+    $q = \Runtime\Unsafe\addr($separator);
+    $w = 0;
+    for ($i = 0; $i < $n; $i = $i + $length) {
+        $k = $n - $i < $length ? $n - $i : $length;
+        \Runtime\Unsafe\copy(\Runtime\Unsafe\offset($o, $w), \Runtime\Unsafe\offset($p, $i), $k);
+        \Runtime\Unsafe\copy(\Runtime\Unsafe\offset($o, $w + $k), $q, $sl);
+        $w = $w + $k + $sl;
     }
     return $out;
 }
@@ -332,16 +345,30 @@ function chunk_split(string $string, int $length = 76, string $separator = "\r\n
  *  `quotemeta`). */
 function quotemeta(string $string): string
 {
+    // '1' for $ ( ) * + . ? [ \ ] ^ , '0' for every other byte value, 16 per row
+    $special = '0000000000000000' . '0000000000000000' . '0000100011110010' . '0000000000000001'
+        . '0000000000000000' . '0000000000011110' . '0000000000000000' . '0000000000000000'
+        . '0000000000000000' . '0000000000000000' . '0000000000000000' . '0000000000000000'
+        . '0000000000000000' . '0000000000000000' . '0000000000000000' . '0000000000000000';
     $n = \strlen($string);
-    $out = "";
+    $p = \Runtime\Unsafe\addr($string);
+    $t = \Runtime\Unsafe\addr($special);
+    $extra = 0;
     for ($i = 0; $i < $n; $i = $i + 1) {
-        $c = $string[$i];
-        if ($c === '.' || $c === '\\' || $c === '+' || $c === '*' || $c === '?'
-            || $c === '[' || $c === '^' || $c === ']' || $c === '$'
-            || $c === '(' || $c === ')') {
-            $out = $out . '\\';
+        $extra = $extra + (\Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $i)) - 48);
+    }
+    if ($extra === 0) { return $string; }
+    $out = \Runtime\Unsafe\str_alloc($n + $extra);
+    $o = \Runtime\Unsafe\addr($out);
+    $w = 0;
+    for ($i = 0; $i < $n; $i = $i + 1) {
+        $c = \Runtime\Unsafe\load_u8($p, $i);
+        if (\Runtime\Unsafe\load_u8($t, $c) !== 48) {
+            \Runtime\Unsafe\store_u8($o, $w, 92);
+            $w = $w + 1;
         }
-        $out = $out . $c;
+        \Runtime\Unsafe\store_u8($o, $w, $c);
+        $w = $w + 1;
     }
     return $out;
 }
@@ -352,15 +379,19 @@ function bin2hex(string $string): string
     return \__mc_bin2hex($string);
 }
 
-/** Native codegen builtin; this body is the bootstrap fallback. */
+/** Native codegen builtin on LLVM; the native backend runs this body. */
 function __mc_bin2hex(string $string): string
 {
-    $d = "0123456789abcdef";
+    $digits = '0123456789abcdef';
+    $d = \Runtime\Unsafe\addr($digits);
+    $p = \Runtime\Unsafe\addr($string);
     $n = \strlen($string);
-    $out = "";
+    $out = \Runtime\Unsafe\str_alloc($n * 2);
+    $o = \Runtime\Unsafe\addr($out);
     for ($i = 0; $i < $n; $i = $i + 1) {
-        $o = \ord($string[$i]);
-        $out = $out . $d[($o >> 4) & 15] . $d[$o & 15];
+        $c = \Runtime\Unsafe\load_u8($p, $i);
+        \Runtime\Unsafe\store_u8($o, $i * 2, \Runtime\Unsafe\load_u8($d, $c >> 4));
+        \Runtime\Unsafe\store_u8($o, $i * 2 + 1, \Runtime\Unsafe\load_u8($d, $c & 15));
     }
     return $out;
 }
@@ -378,62 +409,100 @@ function hex2bin(string $string): string
     return \__mc_hex2bin($string);
 }
 
-/** Native codegen builtin; this body is the bootstrap fallback. 1 when every byte is a hex digit. */
+/** One byte per input byte, 16 per row: the hex digit value + 48, `@` (value 16) for a non-digit. */
+function __mc_hex_table(): string
+{
+    return '@@@@@@@@@@@@@@@@' . '@@@@@@@@@@@@@@@@' . '@@@@@@@@@@@@@@@@' . '0123456789@@@@@@'
+        . '@:;<=>?@@@@@@@@@' . '@@@@@@@@@@@@@@@@' . '@:;<=>?@@@@@@@@@' . '@@@@@@@@@@@@@@@@'
+        . '@@@@@@@@@@@@@@@@' . '@@@@@@@@@@@@@@@@' . '@@@@@@@@@@@@@@@@' . '@@@@@@@@@@@@@@@@'
+        . '@@@@@@@@@@@@@@@@' . '@@@@@@@@@@@@@@@@' . '@@@@@@@@@@@@@@@@' . '@@@@@@@@@@@@@@@@';
+}
+
+/** Native codegen builtin on LLVM; the native backend runs this body. 1 when every byte is a hex digit. */
 function __mc_hex_ok(string $string): int
 {
-    return \strspn($string, '0123456789abcdefABCDEF') === \strlen($string) ? 1 : 0;
+    $table = \__mc_hex_table();
+    $t = \Runtime\Unsafe\addr($table);
+    $p = \Runtime\Unsafe\addr($string);
+    $n = \strlen($string);
+    $any = 0;
+    for ($i = 0; $i < $n; $i = $i + 1) {
+        $any = $any | (\Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $i)) - 48);
+    }
+    return $any < 16 ? 1 : 0;
 }
 
-/** Native codegen builtin; this body is the bootstrap fallback. */
+/** Native codegen builtin on LLVM; the native backend runs this body. The caller has validated `$string`. */
 function __mc_hex2bin(string $string): string
 {
-    $n = \strlen($string);
-    $out = "";
-    $i = 0;
-    while ($i + 1 < $n) {
-        $out = $out . \chr((__mc_hexval($string[$i]) << 4) | __mc_hexval($string[$i + 1]));
-        $i = $i + 2;
+    $table = \__mc_hex_table();
+    $t = \Runtime\Unsafe\addr($table);
+    $p = \Runtime\Unsafe\addr($string);
+    $n = \strlen($string) >> 1;
+    $out = \Runtime\Unsafe\str_alloc($n);
+    $o = \Runtime\Unsafe\addr($out);
+    for ($i = 0; $i < $n; $i = $i + 1) {
+        \Runtime\Unsafe\store_u8($o, $i, ((\Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $i * 2)) - 48) << 4)
+            | (\Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $i * 2 + 1)) - 48));
     }
     return $out;
-}
-
-/** Hex-digit value of a single byte, 0 for a non-digit. */
-function __mc_hexval(string $c): int
-{
-    $o = \ord($c);
-    if ($o >= 48 && $o <= 57) { return $o - 48; }
-    if ($o >= 97 && $o <= 102) { return $o - 87; }
-    if ($o >= 65 && $o <= 70) { return $o - 55; }
-    return 0;
 }
 
 /** ROT13 the ASCII letters, pass everything else through (PHP `str_rot13`). */
 function str_rot13(string $string): string
 {
     $n = \strlen($string);
-    $out = "";
+    static $tab = '';
+    if ($tab === '') {
+        $new = \Runtime\Unsafe\str_alloc(256);
+        $np = \Runtime\Unsafe\addr($new);
+        for ($c = 0; $c < 256; $c = $c + 1) {
+            $l = $c | 32;
+            \Runtime\Unsafe\store_u8($np, $c, $l >= 97 && $l <= 122 ? ($l < 110 ? $c + 13 : $c - 13) : $c);
+        }
+        $tab = $new;
+    }
+    $table = $tab;
+    $t = \Runtime\Unsafe\addr($table);
+    $p = \Runtime\Unsafe\addr($string);
+    $out = \Runtime\Unsafe\str_alloc($n);
+    $o = \Runtime\Unsafe\addr($out);
     for ($i = 0; $i < $n; $i = $i + 1) {
-        $o = \ord($string[$i]);
-        if ($o >= 65 && $o <= 90) { $o = ($o - 65 + 13) % 26 + 65; }
-        elseif ($o >= 97 && $o <= 122) { $o = ($o - 97 + 13) % 26 + 97; }
-        $out = $out . \chr($o);
+        \Runtime\Unsafe\store_u8($o, $i, \Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $i)));
     }
     return $out;
 }
 
-/** Un-escape a backslash-quoted string (PHP `stripslashes`): `\\`→`\`, and a
- *  backslash before any other byte is dropped, keeping that byte. */
+/** Un-escape a backslash-quoted string (PHP `stripslashes`): a backslash is
+ *  dropped, keeping the byte after it (`\0` becomes NUL); a trailing lone one
+ *  is dropped too. */
 function stripslashes(string $string): string
 {
     $n = \strlen($string);
-    $out = "";
-    $i = 0;
-    while ($i < $n) {
-        if ($string[$i] === '\\' && $i + 1 < $n) {
+    $p = \Runtime\Unsafe\addr($string);
+    $first = \Runtime\Unsafe\find_byte($p, $n, 92);
+    if ($first < 0) { return $string; }
+    $drop = 0;
+    for ($i = $first; $i < $n; $i = $i + 1) {
+        if (\Runtime\Unsafe\load_u8($p, $i) === 92) {
+            $drop = $drop + 1;
             $i = $i + 1;
         }
-        $out = $out . $string[$i];
-        $i = $i + 1;
+    }
+    $out = \Runtime\Unsafe\str_alloc($n - $drop);
+    $o = \Runtime\Unsafe\addr($out);
+    \Runtime\Unsafe\copy($o, $p, $first);
+    $w = $first;
+    for ($i = $first; $i < $n; $i = $i + 1) {
+        $c = \Runtime\Unsafe\load_u8($p, $i);
+        if ($c === 92) {
+            $i = $i + 1;
+            if ($i === $n) { break; }
+            $c = \Runtime\Unsafe\load_u8($p, $i);
+            if ($c === 48) { $c = 0; }
+        }
+        \Runtime\Unsafe\store_u8($o, $w, $c);
+        $w = $w + 1;
     }
     return $out;
 }
@@ -462,9 +531,8 @@ function strtr(string $string, array|string $from, ?string $to = null): string
  * The byte form: each byte of `$from` becomes the byte at the same index in
  * `$to`, up to the shorter of the two; for a byte `$from` repeats, the LAST
  * index wins. One 256-byte translation table (the identity, then one store per
- * mapped byte in order) and one pass over the string; the result is a copy of
- * the input made on the first byte that changes, so a string with nothing to
- * translate (a lower-case header name against an upper-case map) returns itself.
+ * mapped byte in order); a string with nothing to translate (a lower-case
+ * header name against an upper-case map) returns itself.
  */
 #[\Manticore\Attr\Overload('strtr')]
 function strtr__bytes(string $string, string $from, string $to): string
@@ -479,18 +547,33 @@ function strtr__bytes(string $string, string $from, string $to): string
     static $tt = '';
     static $tab = '';
     if ($tab === '' || $from !== $tf || $to !== $tt) {
-        $t = '';
-        for ($k = 0; $k < 256; $k = $k + 1) { $t = $t . \chr($k); }
-        for ($j = 0; $j < $m; $j = $j + 1) { $t[\ord($from[$j])] = $to[$j]; }
+        $new = \Runtime\Unsafe\str_alloc(256);
+        $np = \Runtime\Unsafe\addr($new);
+        for ($k = 0; $k < 256; $k = $k + 1) { \Runtime\Unsafe\store_u8($np, $k, $k); }
+        $fp = \Runtime\Unsafe\addr($from);
+        $tp = \Runtime\Unsafe\addr($to);
+        for ($j = 0; $j < $m; $j = $j + 1) {
+            \Runtime\Unsafe\store_u8($np, \Runtime\Unsafe\load_u8($fp, $j), \Runtime\Unsafe\load_u8($tp, $j));
+        }
         $tf = $from;
         $tt = $to;
-        $tab = $t;
+        $tab = $new;
     }
-    $t = $tab;
-    $out = $string;
-    for ($i = 0; $i < $n; $i = $i + 1) {
-        $c = \ord($string[$i]);
-        if (\ord($t[$c]) !== $c) { $out[$i] = $t[$c]; }
+    $table = $tab;
+    $t = \Runtime\Unsafe\addr($table);
+    $p = \Runtime\Unsafe\addr($string);
+    $i = 0;
+    while ($i < $n) {
+        $c = \Runtime\Unsafe\load_u8($p, $i);
+        if (\Runtime\Unsafe\load_u8($t, $c) !== $c) { break; }
+        $i = $i + 1;
+    }
+    if ($i === $n) { return $string; }
+    $out = \Runtime\Unsafe\str_alloc($n);
+    $o = \Runtime\Unsafe\addr($out);
+    \Runtime\Unsafe\copy($o, $p, $i);
+    for (; $i < $n; $i = $i + 1) {
+        \Runtime\Unsafe\store_u8($o, $i, \Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $i)));
     }
     return $out;
 }
@@ -708,8 +791,8 @@ function __mc_utf8_lead(int $b): bool
 
 /**
  * Position after the `;` when the `&` at $i opens an entity the doc type
- * accepts (a numeric reference to a code point ≤ U+10FFFF — non-zero outside
- * HTML401 — or a named one from the HTML 4.01 table, plus `apos` outside
+ * accepts (a numeric reference to a code point ≤ U+10FFFF, or a named one
+ * from the HTML 4.01 table, plus `apos` outside
  * HTML401), else 0. The `$double_encode=false` test.
  */
 function __mc_hs_entity_end(string $s, int $i, int $n, int $doc): int
@@ -733,7 +816,7 @@ function __mc_hs_entity_end(string $s, int $i, int $n, int $doc): int
             $j = $j + 1;
         }
         if ($digits === 0 || $j >= $n || \ord($s[$j]) !== 59) { return 0; }
-        if ($cp > 0x10FFFF || ($doc !== 0 && $cp === 0)) { return 0; }
+        if ($cp > 0x10FFFF) { return 0; }
         return $j + 1;
     }
     $k = $j;
@@ -782,55 +865,61 @@ function __mc_fix_exp(string $s): string
 
 /**
  * addcslashes — backslash-escape every byte of $string that appears in the
- * $characters set. The `"a..z"` range syntax is expanded; control bytes are
- * NOT rendered as `\nnn` octal (they escape literally), which covers symfony's
- * quoting use — the full octal form is not modelled.
+ * $characters set, `a..z` ranges included. A byte outside printable ASCII is
+ * written as its C escape (`\n`, `\t`, …) or three octal digits. An invalid
+ * `..` range builds the same set as php, without its warning.
  */
 function addcslashes(string $string, string $characters): string
 {
-    /** @var array<string, bool> $set */
-    $set = [];
+    // per byte value: how many bytes its escape adds (0 = not in the set)
+    $mask = \Runtime\Unsafe\str_alloc(256);
+    $t = \Runtime\Unsafe\addr($mask);
+    for ($i = 0; $i < 256; $i = $i + 8) { \Runtime\Unsafe\store_i64($t, $i, 0); }
     $cl = \strlen($characters);
-    $i = 0;
-    while ($i < $cl) {
-        // `x..y` inclusive byte range.
-        if ($i + 3 < $cl && $characters[$i + 1] === '.' && $characters[$i + 2] === '.') {
-            $lo = \ord($characters[$i]);
-            $hi = \ord($characters[$i + 3]);
-            if ($lo <= $hi) {
-                for ($b = $lo; $b <= $hi; $b = $b + 1) { $set[\chr($b)] = true; }
-            }
-            $i = $i + 4;
+    $q = \Runtime\Unsafe\addr($characters);
+    for ($i = 0; $i < $cl; $i = $i + 1) {
+        $lo = \Runtime\Unsafe\load_u8($q, $i);
+        $hi = $lo;
+        if ($i + 3 < $cl && \Runtime\Unsafe\load_u8($q, $i + 1) === 46 && \Runtime\Unsafe\load_u8($q, $i + 2) === 46
+            && \Runtime\Unsafe\load_u8($q, $i + 3) >= $lo) {
+            $hi = \Runtime\Unsafe\load_u8($q, $i + 3);
+            $i = $i + 3;
+        } elseif ($lo === 46 && $i + 1 < $cl && \Runtime\Unsafe\load_u8($q, $i + 1) === 46) {
             continue;
         }
-        $set[$characters[$i]] = true;
-        $i = $i + 1;
+        for ($b = $lo; $b <= $hi; $b = $b + 1) {
+            \Runtime\Unsafe\store_u8($t, $b, ($b >= 7 && $b <= 13) || ($b >= 32 && $b <= 126) ? 1 : 3);
+        }
     }
-    $out = '';
     $n = \strlen($string);
-    for ($j = 0; $j < $n; $j = $j + 1) {
-        $c = $string[$j];
-        if (!isset($set[$c])) { $out .= $c; continue; }
-        // php does NOT merely prefix a backslash: a byte outside printable
-        // ASCII is rendered as its C ESCAPE — \n \t \r \a \v \b \f, or a
-        // three-digit octal. Emitting `\` + the raw control byte instead made
-        // the output the same LENGTH but a different string, which is invisible
-        // until something diffs it.
-        $b = \ord($c);
-        if ($b < 32 || $b > 126) {
-            $out .= '\\';
-            if ($b === 10) { $out .= 'n'; continue; }
-            if ($b === 9) { $out .= 't'; continue; }
-            if ($b === 13) { $out .= 'r'; continue; }
-            if ($b === 7) { $out .= 'a'; continue; }
-            if ($b === 11) { $out .= 'v'; continue; }
-            if ($b === 8) { $out .= 'b'; continue; }
-            if ($b === 12) { $out .= 'f'; continue; }
-            $out .= \sprintf('%03o', $b);
-            continue;
+    $p = \Runtime\Unsafe\addr($string);
+    $extra = 0;
+    for ($i = 0; $i < $n; $i = $i + 1) {
+        $extra = $extra + \Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $i));
+    }
+    if ($extra === 0) { return $string; }
+    $letters = 'abtnvfr'; // bytes 7..13
+    $l = \Runtime\Unsafe\addr($letters);
+    $out = \Runtime\Unsafe\str_alloc($n + $extra);
+    $o = \Runtime\Unsafe\addr($out);
+    $w = 0;
+    for ($i = 0; $i < $n; $i = $i + 1) {
+        $c = \Runtime\Unsafe\load_u8($p, $i);
+        $e = \Runtime\Unsafe\load_u8($t, $c);
+        if ($e !== 0) {
+            \Runtime\Unsafe\store_u8($o, $w, 92);
+            $w = $w + 1;
+            if ($e === 3) {
+                \Runtime\Unsafe\store_u8($o, $w, 48 + ($c >> 6));
+                \Runtime\Unsafe\store_u8($o, $w + 1, 48 + (($c >> 3) & 7));
+                $w = $w + 2;
+                $c = 48 + ($c & 7);
+            } elseif ($c >= 7 && $c <= 13) {
+                $c = \Runtime\Unsafe\load_u8($l, $c - 7);
+            }
         }
-        $out .= '\\';
-        $out .= $c;
+        \Runtime\Unsafe\store_u8($o, $w, $c);
+        $w = $w + 1;
     }
     return $out;
 }
@@ -1153,33 +1242,64 @@ function version_compare(string $version1, string $version2, ?string $operator =
  */
 function count_chars(string $string, int $mode = 0): array|string
 {
-    $counts = [];
-    for ($i = 0; $i < 256; $i = $i + 1) { $counts[$i] = 0; }
-    $len = \strlen($string);
-    for ($i = 0; $i < $len; $i = $i + 1) {
-        $b = \ord($string[$i]);
-        $counts[$b] = $counts[$b] + 1;
+    if ($mode < 0 || $mode > 4) {
+        throw new \ValueError('count_chars(): Argument #2 ($mode) must be between 0 and 4 (inclusive)');
     }
-    if ($mode === 0) { return $counts; }
-    if ($mode === 1 || $mode === 2) {
-        $out = [];
-        for ($i = 0; $i < 256; $i = $i + 1) {
-            $hit = $counts[$i] > 0;
-            if ($mode === 1 ? $hit : !$hit) { $out[$i] = $counts[$i]; }
-        }
-        return $out;
-    }
-    if ($mode === 3 || $mode === 4) {
-        $out = '';
-        for ($i = 0; $i < 256; $i = $i + 1) {
-            $hit = $counts[$i] > 0;
-            if ($mode === 3 ? $hit : !$hit) { $out = $out . \chr($i); }
-        }
-        return $out;
-    }
-    throw new \ValueError('count_chars(): Argument #2 ($mode) must be between 0 and 4 (inclusive)');
+    if ($mode < 3) { return \__mc_count_chars_map($string, $mode); }
+    return \__mc_count_chars_set($string, $mode);
 }
 
+/** 256 native ints: how often each byte value occurs in `$string`. */
+function __mc_byte_counts(string $string): string
+{
+    $buf = \Runtime\Unsafe\str_alloc(2048);
+    $t = \Runtime\Unsafe\addr($buf);
+    for ($i = 0; $i < 2048; $i = $i + 8) { \Runtime\Unsafe\store_i64($t, $i, 0); }
+    $p = \Runtime\Unsafe\addr($string);
+    $n = \strlen($string);
+    for ($i = 0; $i < $n; $i = $i + 1) {
+        $o = \Runtime\Unsafe\load_u8($p, $i) << 3;
+        \Runtime\Unsafe\store_i64($t, $o, \Runtime\Unsafe\load_i64($t, $o) + 1);
+    }
+    return $buf;
+}
+
+/**
+ * count_chars modes 0-2: every byte, the used ones, the unused ones.
+ * @return array<int,int>
+ */
+function __mc_count_chars_map(string $string, int $mode): array
+{
+    $buf = \__mc_byte_counts($string);
+    $t = \Runtime\Unsafe\addr($buf);
+    $out = [];
+    for ($i = 0; $i < 256; $i = $i + 1) {
+        $c = \Runtime\Unsafe\load_i64($t, $i << 3);
+        if ($mode === 0 || ($mode === 1 ? $c > 0 : $c === 0)) { $out[$i] = $c; }
+    }
+    return $out;
+}
+
+/** count_chars modes 3 and 4: the used / unused bytes as a string. */
+function __mc_count_chars_set(string $string, int $mode): string
+{
+    $buf = \__mc_byte_counts($string);
+    $t = \Runtime\Unsafe\addr($buf);
+    $used = 0;
+    for ($i = 0; $i < 2048; $i = $i + 8) {
+        if (\Runtime\Unsafe\load_i64($t, $i) !== 0) { $used = $used + 1; }
+    }
+    $out = \Runtime\Unsafe\str_alloc($mode === 3 ? $used : 256 - $used);
+    $o = \Runtime\Unsafe\addr($out);
+    $w = 0;
+    for ($i = 0; $i < 256; $i = $i + 1) {
+        if ((\Runtime\Unsafe\load_i64($t, $i << 3) !== 0) === ($mode === 3)) {
+            \Runtime\Unsafe\store_u8($o, $w, $i);
+            $w = $w + 1;
+        }
+    }
+    return $out;
+}
 /**
  * `strtok()` — php's stateful tokenizer, both forms. The two-argument call sets
  * the string and takes the first token; the one-argument call continues from
@@ -1296,39 +1416,76 @@ function str_decrement(string $string): string
 
 function quoted_printable_encode(string $string): string
 {
-    $len = \strlen($string);
-    $out = '';
-    $lp = 0;
     $hex = '0123456789ABCDEF';
-    $i = 0;
-    while ($i < $len) {
-        $c = \ord($string[$i]);
-        $i = $i + 1;
-        if ($c === 13 && $i < $len && $string[$i] === "\n") {
-            $out = $out . "\r\n";
-            $i = $i + 1;
-            $lp = 0;
-            continue;
+    $h = \Runtime\Unsafe\addr($hex);
+    $len = \strlen($string);
+    $p = \Runtime\Unsafe\addr($string);
+    $out = '';
+    $size = 0;
+    // pass 0 measures, pass 1 writes into the exact-size result
+    for ($pass = 0; $pass < 2; $pass = $pass + 1) {
+        if ($pass === 1) {
+            // every change grows the text: same size means nothing was escaped or wrapped
+            if ($size === $len) { return $string; }
+            $out = \Runtime\Unsafe\str_alloc($size);
         }
-        $nextCr = $i < $len && $string[$i] === "\r";
-        if ($c < 32 || $c >= 127 || $c === 61 || ($c === 32 && $nextCr)) {
-            $lp = $lp + 3;
-            if (($lp > 75 && $c <= 0x7f)
-                || ($c > 0x7f && $c <= 0xdf && $lp + 3 > 75)
-                || ($c > 0xdf && $c <= 0xef && $lp + 6 > 75)
-                || ($c > 0xef && $c <= 0xf4 && $lp + 9 > 75)) {
-                $out = $out . "=\r\n";
-                $lp = 3;
+        $o = \Runtime\Unsafe\addr($out);
+        $w = 0;
+        $lp = 0;
+        for ($i = 0; $i < $len; $i = $i + 1) {
+            $c = \Runtime\Unsafe\load_u8($p, $i);
+            // the common byte: printable, not '=' or space, room on the line
+            if ($c > 32 && $c < 127 && $c !== 61 && $lp < 75) {
+                if ($pass === 1) { \Runtime\Unsafe\store_u8($o, $w, $c); }
+                $w = $w + 1;
+                $lp = $lp + 1;
+                continue;
             }
-            $out = $out . '=' . $hex[$c >> 4] . $hex[$c & 15];
-        } else {
-            $lp = $lp + 1;
-            if ($lp > 75) {
-                $out = $out . "=\r\n";
-                $lp = 1;
+            $next = $i + 1 < $len ? \Runtime\Unsafe\load_u8($p, $i + 1) : -1;
+            if ($c === 13 && $next === 10) {
+                if ($pass === 1) {
+                    \Runtime\Unsafe\store_u8($o, $w, 13);
+                    \Runtime\Unsafe\store_u8($o, $w + 1, 10);
+                }
+                $w = $w + 2;
+                $i = $i + 1;
+                $lp = 0;
+                continue;
             }
-            $out = $out . $string[$i - 1];
+            $esc = $c < 32 || $c >= 127 || $c === 61 || ($c === 32 && $next === 13);
+            if ($esc) {
+                $lp = $lp + 3;
+                // a UTF-8 sequence is not split: its lead byte reserves room for the rest
+                $wrap = ($lp > 75 && ($c <= 0xbf || $c > 0xf4))
+                    || ($c > 0xbf && $c <= 0xdf && $lp + 3 > 75)
+                    || ($c > 0xdf && $c <= 0xef && $lp + 6 > 75)
+                    || ($c > 0xef && $c <= 0xf4 && $lp + 9 > 75);
+            } else {
+                $lp = $lp + 1;
+                $wrap = $lp > 75;
+            }
+            if ($wrap) {
+                if ($pass === 1) {
+                    \Runtime\Unsafe\store_u8($o, $w, 61);
+                    \Runtime\Unsafe\store_u8($o, $w + 1, 13);
+                    \Runtime\Unsafe\store_u8($o, $w + 2, 10);
+                }
+                $w = $w + 3;
+                $lp = $esc ? 3 : 1;
+            }
+            if (!$esc) {
+                if ($pass === 1) { \Runtime\Unsafe\store_u8($o, $w, $c); }
+                $w = $w + 1;
+                continue;
+            }
+            if ($pass === 1) {
+                \Runtime\Unsafe\store_u8($o, $w, 61);
+                \Runtime\Unsafe\store_u8($o, $w + 1, \Runtime\Unsafe\load_u8($h, $c >> 4));
+                \Runtime\Unsafe\store_u8($o, $w + 2, \Runtime\Unsafe\load_u8($h, $c & 15));
+            }
+            $w = $w + 3;
         }
+        $size = $w;
     }
     return $out;
 }
@@ -1361,23 +1518,43 @@ function quoted_printable_decode(string $string): string
 function convert_uuencode(string $string): string
 {
     $len = \strlen($string);
-    $out = '';
+    $rem = $len % 45;
+    // a full line: length char, 60 chars, newline; then the "`\n" trailer
+    $size = \intdiv($len, 45) * 62 + ($rem > 0 ? \intdiv($rem + 2, 3) * 4 + 2 : 0) + 2;
+    $p = \Runtime\Unsafe\addr($string);
+    $out = \Runtime\Unsafe\str_alloc($size);
+    $o = \Runtime\Unsafe\addr($out);
+    $w = 0;
     $pos = 0;
     while ($pos < $len) {
         $n = $len - $pos;
         if ($n > 45) { $n = 45; }
-        $out = $out . ($n === 0 ? '`' : \chr(($n & 63) + 32));
-        for ($j = 0; $j < $n; $j += 3) {
-            $b0 = \ord($string[$pos + $j]);
-            $b1 = $pos + $j + 1 < $len ? \ord($string[$pos + $j + 1]) : 0;
-            $b2 = $pos + $j + 2 < $len ? \ord($string[$pos + $j + 2]) : 0;
-            $q = [$b0 >> 2, (($b0 << 4) & 48) | (($b1 >> 4) & 15), (($b1 << 2) & 60) | (($b2 >> 6) & 3), $b2 & 63];
-            foreach ($q as $v) { $out = $out . ($v === 0 ? '`' : \chr($v + 32)); }
+        \Runtime\Unsafe\store_u8($o, $w, $n + 32);
+        $w = $w + 1;
+        $end = $pos + $n;
+        for (; $pos < $end; $pos = $pos + 3) {
+            if ($pos + 2 < $end) {
+                $v = (\Runtime\Unsafe\load_u8($p, $pos) << 16) | (\Runtime\Unsafe\load_u8($p, $pos + 1) << 8)
+                    | \Runtime\Unsafe\load_u8($p, $pos + 2);
+            } else {
+                // one or two bytes left: the missing ones read as 0
+                $v = \Runtime\Unsafe\load_u8($p, $pos) << 16;
+                if ($pos + 1 < $end) { $v = $v | (\Runtime\Unsafe\load_u8($p, $pos + 1) << 8); }
+            }
+            // a zero sextet prints as '`' (96), any other as value + 32
+            \Runtime\Unsafe\store_u8($o, $w, ((($v >> 18) - 1) & 63) + 33);
+            \Runtime\Unsafe\store_u8($o, $w + 1, ((($v >> 12) - 1) & 63) + 33);
+            \Runtime\Unsafe\store_u8($o, $w + 2, ((($v >> 6) - 1) & 63) + 33);
+            \Runtime\Unsafe\store_u8($o, $w + 3, (($v - 1) & 63) + 33);
+            $w = $w + 4;
         }
-        $out = $out . "\n";
-        $pos = $pos + $n;
+        $pos = $end;
+        \Runtime\Unsafe\store_u8($o, $w, 10);
+        $w = $w + 1;
     }
-    return $out . "`\n";
+    \Runtime\Unsafe\store_u8($o, $w, 96);
+    \Runtime\Unsafe\store_u8($o, $w + 1, 10);
+    return $out;
 }
 
 /** One uuencoded byte's 6-bit value; past the end it reads as NUL, like php's terminator. */

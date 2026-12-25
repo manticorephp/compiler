@@ -633,7 +633,7 @@ final class NothrowSummary
             'is_array', 'is_null', 'is_numeric', 'is_scalar', 'is_iterable', 'is_object', 'is_callable',
             'gettype', 'get_debug_type', 'int_to_ptr', 'ptr_to_int', 'ptr_offset', 'peek_f64', 'peek_i16',
             'peek_i32', 'peek_i64', 'peek_i8', 'peek_u16', 'peek_u32', 'peek_u8', 'poke_f64', 'poke_i16',
-            'poke_i32', 'poke_i64', 'poke_i8'] as $pred) {
+            'poke_i32', 'poke_i64', 'poke_i8', '__unsafe_utf8_flags', '__unsafe_utf8_mark'] as $pred) {
             if ($pred === $fn) { return true; }
         }
         if ($fn === '__mc_array_id') {

@@ -20,8 +20,9 @@ function compile(string $pattern, int $length, int $options, Ptr $errorcode, Ptr
 #[Library('pcre2-8'), Symbol('pcre2_match_data_create_from_pattern_8')]
 function matchDataCreate(int $code, int $gcontext): int {}
 
+// The subject is an address, not a `string`: pcre2 only reads it, so the string's header keeps what it knows.
 #[Library('pcre2-8'), Symbol('pcre2_match_8')]
-function exec(int $code, string $subject, int $length, int $startoffset, int $options, int $matchData, int $mcontext): int {}
+function exec(int $code, Ptr $subject, int $length, int $startoffset, int $options, int $matchData, int $mcontext): int {}
 
 #[Library('pcre2-8'), Symbol('pcre2_get_ovector_pointer_8')]
 function ovectorPtr(int $matchData): Ptr {}

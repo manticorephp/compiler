@@ -648,11 +648,9 @@ final class RuntimeLibrary
      */
     private static function reflHash(): string
     {
-        $ho = (string)\Compile\MemoryAbi::STRING_HASH_OFFSET;
         $lo = (string)\Compile\MemoryAbi::STRING_LEN_OFFSET;
         $out = "define i64 @__mc_refl_hash(ptr %p) {\nentry:\n";
-        $out .= '  %hp = getelementptr i8, ptr %p, i64 ' . $ho . "\n";
-        $out .= "  %hc = load i64, ptr %hp\n";
+        $out .= StrHdr::hash('%p', '%hp', '%hc');
         $out .= "  %have = icmp ne i64 %hc, 0\n";
         $out .= "  br i1 %have, label %cached, label %calc\n";
         $out .= "cached:\n  ret i64 %hc\n";
@@ -693,8 +691,9 @@ final class RuntimeLibrary
         $out .= "  %f2 = mul i64 %f1, -49064778989728563\n";
         $out .= "  %f2s = lshr i64 %f2, 33\n  %f3 = xor i64 %f2, %f2s\n";
         $out .= "  %f4 = mul i64 %f3, -4265267296055464877\n";
-        $out .= "  %f4s = lshr i64 %f4, 33\n  %hf = xor i64 %f4, %f4s\n";
-        $out .= "  store i64 %hf, ptr %hp\n";
+        $out .= "  %f4s = lshr i64 %f4, 33\n  %f5 = xor i64 %f4, %f4s\n";
+        $out .= StrHdr::masked('%f5', '%hf');
+        $out .= StrHdr::setHash('%p', '%hf', '%hp2');
         $out .= "  ret i64 %hf\n}\n";
         return $out;
     }
@@ -1380,12 +1379,11 @@ final class RuntimeLibrary
         $out .= "\ndefine void @__mir_str_set_len(ptr %s, i64 %n) {\nentry:\n";
         $out .= "  %lp = getelementptr inbounds i8, ptr %s, i64 -16\n";
         $out .= "  store i64 %n, ptr %lp\n";
-        $out .= "  %hp = getelementptr inbounds i8, ptr %s, i64 -32\n";
-        $out .= "  store i64 0, ptr %hp\n";
+        $out .= StrHdr::mutated('%s', '%hp');
         $out .= "  ret void\n}\n";
+        $out .= StrHdr::helpers();
 
         $nH     = (string)\Compile\MemoryAbi::STRING_HEADER_SIZE;
-        $nHashAt = (string)\Compile\MemoryAbi::STRING_HASH_AT;
         $nCapAt = (string)\Compile\MemoryAbi::STRING_CAP_AT;
         $nLenAt = (string)\Compile\MemoryAbi::STRING_LEN_AT;
         $nRcAt  = (string)\Compile\MemoryAbi::STRING_RC_AT;
@@ -1399,8 +1397,7 @@ final class RuntimeLibrary
         $out .= "  store i64 %n, ptr %lp\n";                     // len
         $out .= "  %rp = getelementptr inbounds i8, ptr %p, i64 " . $nRcAt . "\n";
         $out .= "  store i64 1, ptr %rp\n";                      // rc
-        $out .= "  %hp = getelementptr inbounds i8, ptr %p, i64 " . $nHashAt . "\n";
-        $out .= "  store i64 0, ptr %hp\n";                      // hash = 0 (uncomputed)
+        $out .= StrHdr::fresh('%p', '%hp');
         $out .= "  %d = getelementptr inbounds i8, ptr %p, i64 " . $nH . "\n";
         $out .= "  %has = icmp sgt i64 %n, 0\n";
         $out .= "  %sn = icmp ne ptr %src, null\n";
@@ -1591,8 +1588,7 @@ final class RuntimeLibrary
         $out .= "  %fresh = icmp eq i64 %rc, 0\n";
         $out .= "  br i1 %fresh, label %fill, label %ret\n";
         $out .= "fill:\n";
-        $out .= "  %hp = getelementptr inbounds i8, ptr %ent, i64 " . $nHashAt . "\n";
-        $out .= "  store i64 0, ptr %hp\n";
+        $out .= StrHdr::fresh('%ent', '%hp');
         $out .= "  %ccp = getelementptr inbounds i8, ptr %ent, i64 " . $nCapAt . "\n";
         $out .= "  store i64 1, ptr %ccp\n";
         $out .= "  %llp = getelementptr inbounds i8, ptr %ent, i64 " . $nLenAt . "\n";
@@ -1717,8 +1713,7 @@ final class RuntimeLibrary
         $out .= "  store i8 %ipb, ptr %ipd\n";
         // Content changed under the same ptr → invalidate the cached hash, or an
         // assoc keyed by this string would look it up under its old contents.
-        $out .= "  %iph = getelementptr inbounds i8, ptr %s, i64 " . (string)\Compile\MemoryAbi::STRING_HASH_OFFSET . "\n";
-        $out .= "  store i64 0, ptr %iph\n";
+        $out .= StrHdr::mutated('%s', '%iph');
         $out .= "  ret ptr %s\n";
         $out .= "go:\n";
         $out .= "  %ix1 = add i64 %ix, 1\n";
@@ -1812,9 +1807,6 @@ final class RuntimeLibrary
         $out .= "  %nulp = getelementptr inbounds i8, ptr %s, i64 %need\n";
         $out .= "  store i8 0, ptr %nulp\n";
         $out .= "  call void @__mir_str_set_len(ptr %s, i64 %need)\n";
-        // Content changed under the same ptr → invalidate the cached hash.
-        $out .= "  %hinv = getelementptr inbounds i8, ptr %s, i64 " . (string)\Compile\MemoryAbi::STRING_HASH_OFFSET . "\n";
-        $out .= "  store i64 0, ptr %hinv\n";
         $out .= "  ret ptr %s\n";
         // ── SOLE-OWNER grow: extend the block instead of replacing it ──
         // Reached only from `chkcap`, i.e. rc == 1 AND the capacity ran out.
@@ -1859,10 +1851,6 @@ final class RuntimeLibrary
         $out .= "  %rcapp = getelementptr inbounds i8, ptr %rnd, i64 -24\n";
         $out .= "  store i64 %rcap, ptr %rcapp\n";
         $out .= "  call void @__mir_str_set_len(ptr %rnd, i64 %need)\n";
-        // Content moved and changed → the cached hash is stale.
-        $out .= "  %rhinv = getelementptr inbounds i8, ptr %rnd, i64 "
-              . (string)\Compile\MemoryAbi::STRING_HASH_OFFSET . "\n";
-        $out .= "  store i64 0, ptr %rhinv\n";
         $out .= "  ret ptr %rnd\n";
         $out .= "grow:\n";
         $out .= "  %la2 = call i64 @__mir_strlen(ptr %s)\n";
@@ -7255,6 +7243,8 @@ entry:
   br i1 %mt, label %empty, label %go
 empty:
   %em = call i64 @manticore___mc_json_err(i64 4)
+  %sw0 = ptrtoint ptr %s to i64
+  call i64 @manticore___mc_json_locate(i64 %sw0, i64 %depth, i64 %flags, i64 %assoc)
   %enul = call i64 @__manticore_box_null()
   ret i64 %enul
 go:
@@ -7272,6 +7262,8 @@ chk:
   br i1 %bad, label %reject, label %ok
 reject:
   call void @__mir_cell_drop(i64 %r)
+  %sw = ptrtoint ptr %s to i64
+  call i64 @manticore___mc_json_locate(i64 %sw, i64 %depth, i64 %flags, i64 %assoc)
   %rnul = call i64 @__manticore_box_null()
   ret i64 %rnul
 ok:

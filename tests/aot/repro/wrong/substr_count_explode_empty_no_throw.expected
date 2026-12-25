@@ -1,0 +1,2 @@
+substr_count(): Argument #2 ($needle) must not be empty
+explode(): Argument #1 ($separator) must not be empty, use str_split() to split a string into characters

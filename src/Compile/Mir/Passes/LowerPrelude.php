@@ -2187,9 +2187,21 @@ trait LowerPrelude
         if ($name === 'AF_INET6' || $name === 'PF_INET6' || $name === 'STREAM_PF_INET6'
             || $name === 'SOL_SOCKET'
             || \substr($name, 0, 3) === 'SO_' || \substr($name, 0, 4) === 'MSG_'
-            || \substr($name, 0, 8) === 'SOCKET_E') {
+            || \substr($name, 0, 8) === 'SOCKET_E' || \substr($name, 0, 4) === 'EAI_' || $name === 'TCP_USER_TIMEOUT') {
             $isDarwin = \Manticore\compile_os_family() === 'Darwin';
             $sock = [
+                // getaddrinfo(3) codes: positive on Darwin, negative on glibc.
+                'EAI_BADFLAGS' => $isDarwin ? 3 : -1,
+                'EAI_NONAME' => $isDarwin ? 8 : -2,
+                'EAI_AGAIN' => $isDarwin ? 2 : -3,
+                'EAI_FAIL' => $isDarwin ? 4 : -4,
+                'EAI_NODATA' => $isDarwin ? 7 : -5,
+                'EAI_FAMILY' => $isDarwin ? 5 : -6,
+                'EAI_SOCKTYPE' => $isDarwin ? 10 : -7,
+                'EAI_SERVICE' => $isDarwin ? 9 : -8,
+                'EAI_ADDRFAMILY' => $isDarwin ? 1 : -9,
+                'EAI_SYSTEM' => $isDarwin ? 11 : -11,
+                'EAI_OVERFLOW' => $isDarwin ? 14 : -12,
                 'AF_INET6' => $isDarwin ? 30 : 10,
                 'PF_INET6' => $isDarwin ? 30 : 10,
                 'STREAM_PF_INET6' => $isDarwin ? 30 : 10,
@@ -2240,6 +2252,17 @@ trait LowerPrelude
                 'SOCKET_EPROTO' => $isDarwin ? 100 : 71,
                 'SOCKET_EACCES' => $isDarwin ? 13 : 13,
             ];
+            // Linux-only names: php on Darwin does not define them.
+            if (!$isDarwin) {
+                $sock['TCP_USER_TIMEOUT'] = 18;
+                $sock['SO_DETACH_REUSEPORT_BPF'] = 68;
+                $sock['EAI_INPROGRESS'] = -100;
+                $sock['EAI_CANCELED'] = -101;
+                $sock['EAI_NOTCANCELED'] = -102;
+                $sock['EAI_ALLDONE'] = -103;
+                $sock['EAI_INTR'] = -104;
+                $sock['EAI_IDN_ENCODE'] = -105;
+            }
             if (isset($sock[$name])) { return new IntConst($sock[$name], Type::int_()); }
         }
 

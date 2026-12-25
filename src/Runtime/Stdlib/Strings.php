@@ -58,16 +58,6 @@ function str_contains(string $haystack, string $needle): bool
  * Like PHP's `trim`/`ltrim`/`rtrim`. Default mask is " \t\n\r\0\v"
  * — the historic PHP "whitespace + NUL" set.
  */
-/** Internal: true iff byte $b appears in $mask. Linear scan. */
-function __mask_has_byte(string $mask, int $b): bool
-{
-    $mLen = \strlen($mask);
-    for ($j = 0; $j < $mLen; $j = $j + 1) {
-        if (\ord($mask[$j]) === $b) { return true; }
-    }
-    return false;
-}
-
 /**
  * Internal (strspn / strcspn): the first offset in `[$from, $to)` of `$s` whose byte is (`$in` false) or is not
  * (`$in` true) in `$mask`, else `$to`. The mask is a 256-bit set in four words, built once per call; a one-byte
@@ -95,22 +85,18 @@ function __mc_span(string $s, string $mask, int $from, int $to, bool $in): int
             else { $b3 = $b3 | $bit; }
         }
     }
-    $i = $from;
-    while ($i < $to) {
-        $o = \Runtime\Unsafe\load_u8($p, $i);
-        $w = $o >> 6;
-        $set = $w === 0 ? $b0 : ($w === 1 ? $b1 : ($w === 2 ? $b2 : $b3));
-        if ((($set >> ($o & 63)) & 1) === 1 ? !$in : $in) { return $i; }
-        $i++;
-    }
-    return $to;
+    $r = \Runtime\Unsafe\find_set(\Runtime\Unsafe\offset($p, $from), $to - $from, $b0, $b1, $b2, $b3, !$in);
+    return $r < 0 ? $to : $from + $r;
 }
 /**
- * Internal: 256-byte membership table for a trim mask, php_charmask semantics
- * (`a..z` is a range when its end byte >= its start byte).
+ * Internal: 256-byte membership table for a trim mask (also `ucwords` separators), php_charmask semantics
+ * (`a..z` is a range when its end byte >= its start byte). The table of the last mask is kept; callers only read it.
  */
 function __trim_table(string $mask): string
 {
+    static $last = '';
+    static $tab = '';
+    if ($tab !== '' && $mask === $last) { return $tab; }
     $t = \Runtime\Unsafe\str_alloc(256);
     $tp = \Runtime\Unsafe\addr($t);
     for ($k = 0; $k < 256; $k = $k + 8) { \Runtime\Unsafe\store_i64($tp, $k, 0); }
@@ -125,6 +111,8 @@ function __trim_table(string $mask): string
             \Runtime\Unsafe\store_u8($tp, $c, 1);
         }
     }
+    $last = $mask;
+    $tab = $t;
     return $t;
 }
 
@@ -132,19 +120,20 @@ function __trim_table(string $mask): string
 function __trim_impl(string $s, string $mask, int $mode): string
 {
     $len = \strlen($s);
+    $p = \Runtime\Unsafe\addr($s);
     $i = 0;
     $j = $len;
     if ($mask === " \f\n\r\t\x0B\0") {
         if (($mode & 1) !== 0) {
             while ($i < $j) {
-                $c = \ord($s[$i]);
+                $c = \Runtime\Unsafe\load_u8($p, $i);
                 if ($c !== 32 && $c !== 10 && $c !== 13 && $c !== 9 && $c !== 11 && $c !== 12 && $c !== 0) { break; }
                 $i = $i + 1;
             }
         }
         if (($mode & 2) !== 0) {
             while ($j > $i) {
-                $c = \ord($s[$j - 1]);
+                $c = \Runtime\Unsafe\load_u8($p, $j - 1);
                 if ($c !== 32 && $c !== 10 && $c !== 13 && $c !== 9 && $c !== 11 && $c !== 12 && $c !== 0) { break; }
                 $j = $j - 1;
             }
@@ -153,18 +142,19 @@ function __trim_impl(string $s, string $mask, int $mode): string
         // one byte (`ltrim($name, '\\')`, `rtrim($path, '/')`): no table
         $c0 = \ord($mask);
         if (($mode & 1) !== 0) {
-            while ($i < $j && \ord($s[$i]) === $c0) { $i = $i + 1; }
+            while ($i < $j && \Runtime\Unsafe\load_u8($p, $i) === $c0) { $i = $i + 1; }
         }
         if (($mode & 2) !== 0) {
-            while ($j > $i && \ord($s[$j - 1]) === $c0) { $j = $j - 1; }
+            while ($j > $i && \Runtime\Unsafe\load_u8($p, $j - 1) === $c0) { $j = $j - 1; }
         }
     } else {
-        $t = __trim_table($mask);
+        $table = \__trim_table($mask);
+        $t = \Runtime\Unsafe\addr($table);
         if (($mode & 1) !== 0) {
-            while ($i < $j && \ord($t[\ord($s[$i])]) === 1) { $i = $i + 1; }
+            while ($i < $j && \Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $i)) === 1) { $i = $i + 1; }
         }
         if (($mode & 2) !== 0) {
-            while ($j > $i && \ord($t[\ord($s[$j - 1])]) === 1) { $j = $j - 1; }
+            while ($j > $i && \Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $j - 1)) === 1) { $j = $j - 1; }
         }
     }
     if ($i === 0 && $j === $len) { return $s; }
@@ -421,24 +411,36 @@ function lcfirst(string $string): string
     return \strtolower(\substr($string, 0, 1)) . \substr($string, 1);
 }
 
-/** Uppercase the first letter of each word (PHP `ucwords`, default delimiters
- *  whitespace " \t\r\n\f\v"). */
+/** Uppercase the first letter of each word (PHP `ucwords`; `$separators` takes `a..z` ranges). A byte is a word
+ *  start when the byte before it, as already uppercased, is a separator. */
 function ucwords(string $string, string $separators = " \t\r\n\x0C\x0B"): string
 {
     $n = \strlen($string);
-    $o = $string;
-    $cap = true;
-    $t = \str_repeat("\0", 256);
-    $m = \strlen($separators);
-    for ($k = 0; $k < $m; $k = $k + 1) { $t[\ord($separators[$k])] = "\1"; }
-    for ($i = 0; $i < $n; $i = $i + 1) {
-        $c = \ord($string[$i]);
-        if ($cap && $c >= 97 && $c <= 122) { $o[$i] = \chr($c - 32); }
-        $cap = \ord($t[$c]) === 1;
+    $table = \__trim_table($separators);
+    $t = \Runtime\Unsafe\addr($table);
+    $p = \Runtime\Unsafe\addr($string);
+    $cap = 1;
+    $i = 0;
+    while ($i < $n) {
+        $c = \Runtime\Unsafe\load_u8($p, $i);
+        if ($cap === 1 && $c >= 97 && $c <= 122) { break; }
+        $cap = \Runtime\Unsafe\load_u8($t, $c);
+        $i = $i + 1;
     }
-    return $o;
+    if ($i === $n) { return $string; }
+    $out = \Runtime\Unsafe\str_alloc($n);
+    $o = \Runtime\Unsafe\addr($out);
+    \Runtime\Unsafe\copy($o, $p, $n);
+    for (; $i < $n; $i = $i + 1) {
+        $c = \Runtime\Unsafe\load_u8($p, $i);
+        if ($cap === 1 && $c >= 97 && $c <= 122) {
+            $c = $c - 32;
+            \Runtime\Unsafe\store_u8($o, $i, $c);
+        }
+        $cap = \Runtime\Unsafe\load_u8($t, $c);
+    }
+    return $out;
 }
-
 /** Count non-overlapping occurrences of `$needle` in `$haystack` (PHP
  *  `substr_count`). The 2-argument call is a codegen builtin (memchr/memmem,
  *  see EmitLlvmBuiltins::biSubstrCount); this body serves the offset/length
@@ -596,11 +598,23 @@ function strrchr(string $haystack, string $needle, bool $before_needle = false):
 /** Reverse a string byte-wise (1:1 with PHP `strrev`). */
 function strrev(string $string): string
 {
-    $i = \strlen($string) - 1;
-    $out = "";
-    while ($i >= 0) {
-        $out = $out . \substr($string, $i, 1);
-        $i = $i - 1;
+    $n = \strlen($string);
+    if ($n < 2) { return $string; }
+    $p = \Runtime\Unsafe\addr($string);
+    $out = \Runtime\Unsafe\str_alloc($n);
+    $o = \Runtime\Unsafe\addr($out);
+    $i = 0;
+    if ($n >= 16) {
+        for ($w = $n - 16; $w >= 0; $w = $w - 16) {
+            \Runtime\Unsafe\reverse16($o, $p, $w, $i);
+            $i = $i + 16;
+        }
+        // the last 16 bytes once more, overlapping
+        \Runtime\Unsafe\reverse16($o, $p, 0, $n - 16);
+        return $out;
+    }
+    for (; $i < $n; $i = $i + 1) {
+        \Runtime\Unsafe\store_u8($o, $n - 1 - $i, \Runtime\Unsafe\load_u8($p, $i));
     }
     return $out;
 }
@@ -614,20 +628,37 @@ function str_pad(string $string, int $length, string $pad_string = " ", int $pad
 {
     $sl = \strlen($string);
     if ($sl >= $length) { return $string; }
-    if (\strlen($pad_string) === 0) {
+    $pl = \strlen($pad_string);
+    if ($pl === 0) {
         throw new \ValueError('str_pad(): Argument #3 ($pad_string) must not be empty');
     }
     if ($pad_type < 0 || $pad_type > 2) {
         throw new \ValueError('str_pad(): Argument #4 ($pad_type) must be STR_PAD_LEFT, STR_PAD_RIGHT, or STR_PAD_BOTH');
     }
     $need = $length - $sl;
-    $full = \str_repeat($pad_string, \intdiv($need, \strlen($pad_string)) + 1);
-    if ($pad_type === 0) { return \substr($full, 0, $need) . $string; }
-    if ($pad_type === 2) {
-        $left = \intval($need / 2);
-        return \substr($full, 0, $left) . $string . \substr($full, 0, $need - $left);
+    $left = $pad_type === 0 ? $need : ($pad_type === 2 ? $need >> 1 : 0);
+    $out = \Runtime\Unsafe\str_alloc($length);
+    $o = \Runtime\Unsafe\addr($out);
+    $q = \Runtime\Unsafe\addr($pad_string);
+    \Runtime\Unsafe\copy(\Runtime\Unsafe\offset($o, $left), \Runtime\Unsafe\addr($string), $sl);
+    // the left run, then the right one: the pad once, then the written prefix doubled
+    $at = 0;
+    $run = $left;
+    for ($side = 0; $side < 2; $side = $side + 1) {
+        if ($run > 0) {
+            $done = $pl < $run ? $pl : $run;
+            $to = \Runtime\Unsafe\offset($o, $at);
+            \Runtime\Unsafe\copy($to, $q, $done);
+            while ($done < $run) {
+                $k = $done < $run - $done ? $done : $run - $done;
+                \Runtime\Unsafe\copy(\Runtime\Unsafe\offset($to, $done), $to, $k);
+                $done = $done + $k;
+            }
+        }
+        $at = $left + $sl;
+        $run = $need - $left;
     }
-    return $string . \substr($full, 0, $need);
+    return $out;
 }
 
 /**
@@ -713,46 +744,75 @@ function nl2br(string $s, bool $is_xhtml = true): string
  *  starting offset. */
 function str_word_count(string $string, int $format = 0, ?string $characters = null): int|array
 {
-    $s = $string;
+    if ($format < 0 || $format > 2) {
+        throw new \ValueError('str_word_count(): Argument #2 ($format) must be a valid format value');
+    }
     $extra = $characters ?? '';
-    $n = \strlen($s);
-    /** @var string[] $words */
+    $user = \__trim_table($extra);
+    $p = 0;
+    $e = \strlen($string);
+    // php: a leading ' or - and a trailing - are not part of a word unless $characters has them
+    if ($e > 0 && (($string[0] === "'" && $user[39] === "\0") || ($string[0] === '-' && $user[45] === "\0"))) { $p = 1; }
+    if ($e > 0 && $string[$e - 1] === '-' && $user[45] === "\0") { $e = $e - 1; }
+    $table = \__mc_word_table($extra);
+    if ($format === 0) { return \__mc_word_count($string, $table, $p, $e); }
+    /** @var array<int,string> $words */
     $words = [];
-    /** @var int[] $starts */
-    $starts = [];
-    $st = 0;
-    $inWord = false;
-    $count = 0;
-    for ($i = 0; $i < $n; $i = $i + 1) {
-        $c = \ord($s[$i]);
-        $l = $c | 32;
-        // A byte of $characters counts as a letter.
-        $isAlpha = ($l >= 97 && $l <= 122) || ($extra !== '' && \strpos($extra, $s[$i]) !== false);
-        $isInner = $isAlpha || $c === 39 || $c === 45;
-        // A run STARTS on an alphabetic char; `'`/`-` only continue an open run.
-        if ($isAlpha && !$inWord) { $st = $i; $inWord = true; }
-        elseif (!$isInner && $inWord) {
-            $count = $count + 1;
-            if ($format !== 0) { $words[] = \substr($s, $st, $i - $st); $starts[] = $st; }
-            $inWord = false;
+    while ($p < $e) {
+        $q = \__mc_word_end($string, $table, $p, $e);
+        if ($q > $p) {
+            if ($format === 1) { $words[] = \substr($string, $p, $q - $p); }
+            else { $words[$p] = \substr($string, $p, $q - $p); }
         }
+        $p = $q + 1;
     }
-    if ($inWord) {
-        $count = $count + 1;
-        if ($format !== 0) { $words[] = \substr($s, $st, $n - $st); $starts[] = $st; }
-    }
-    if ($format === 0) { return $count; }
-    if ($format === 1) { return $words; }
-    if ($format === 2) {
-        /** @var array<int,string> $byPos */
-        $byPos = [];
-        $m = \count($words);
-        for ($k = 0; $k < $m; $k = $k + 1) { $byPos[$starts[$k]] = $words[$k]; }
-        return $byPos;
-    }
-    return \count($words);
+    return $words;
 }
 
+/** The 256-byte table (0 / 1) of the bytes a str_word_count word is made of; the last one is kept. */
+function __mc_word_table(string $characters): string
+{
+    static $last = '';
+    static $tab = '';
+    if ($tab !== '' && $characters === $last) { return $tab; }
+    $user = \__trim_table($characters);
+    $t = \Runtime\Unsafe\str_alloc(256);
+    $tp = \Runtime\Unsafe\addr($t);
+    \Runtime\Unsafe\copy($tp, \Runtime\Unsafe\addr($user), 256);
+    \Runtime\Unsafe\store_u8($tp, 39, 1);
+    \Runtime\Unsafe\store_u8($tp, 45, 1);
+    for ($c = 65; $c <= 90; $c = $c + 1) {
+        \Runtime\Unsafe\store_u8($tp, $c, 1);
+        \Runtime\Unsafe\store_u8($tp, $c + 32, 1);
+    }
+    $last = $characters;
+    $tab = $t;
+    return $t;
+}
+
+/** How many runs of `$table` bytes `$s` has in `[$from, $to)`. */
+function __mc_word_count(string $s, string $table, int $from, int $to): int
+{
+    $p = \Runtime\Unsafe\addr($s);
+    $t = \Runtime\Unsafe\addr($table);
+    $count = 0;
+    $prev = 0;
+    for ($i = $from; $i < $to; $i = $i + 1) {
+        $w = \Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $i));
+        $count = $count + ($w & ($prev ^ 1));
+        $prev = $w;
+    }
+    return $count;
+}
+
+/** The first offset in `[$i, $to)` of `$s` whose byte is not in `$table`, else `$to`. */
+function __mc_word_end(string $s, string $table, int $i, int $to): int
+{
+    $p = \Runtime\Unsafe\addr($s);
+    $t = \Runtime\Unsafe\addr($table);
+    while ($i < $to && \Runtime\Unsafe\load_u8($t, \Runtime\Unsafe\load_u8($p, $i)) !== 0) { $i = $i + 1; }
+    return $i;
+}
 /** Perl-style string increment backing the `++` operator on a string. A numeric
  *  string increments NUMERICALLY (int, or float when it has a `.`/`e`); an empty
  *  string becomes "1"; otherwise the rightmost alphanumeric advances with carry

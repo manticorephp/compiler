@@ -1,0 +1,112 @@
+== 0 flags=0
+"l1\n" k=0 k=1 "l2\n"
+k=1 "l2\n" k=3 "l4\n"
+"l1\n"k=1 "l2\n" "l2\n"k=2 "\n" k=3 "l4\n"
+0:"l1\n" 1:"l2\n" 2:"\n" 3:"l4\n" 4:false k=4 k=4 k=4 0
+"l1\n"k=1 "l2\n"k=2 "\n"k=3 "l4\n"k=4 ""k=4 false
+k=4 false k=4 
+k=1 "l2\n" "l2\n"k=2 "\n"
+== 0 flags=1
+"l1" k=0 k=1 "l2"
+k=1 "l2" k=3 "l4"
+"l1"k=1 "l2" "l2"k=2 "" k=3 "l4"
+0:"l1" 1:"l2" 2:"" 3:"l4" 4:false k=4 k=4 k=4 0
+"l1"k=1 "l2"k=2 ""k=3 "l4"
+k=4 false k=4 
+k=1 "l2" "l2"k=2 ""
+== 0 flags=4
+"l1\n" k=0 k=1 "l2\n"
+k=1 "l2\n" k=3 "l4\n"
+"l1\n"k=1 "l2\n" "l2\n"k=2 "\n" k=3 "l4\n"
+0:"l1\n" 1:"l2\n" 2:"\n" 3:"l4\n" 4:false k=4 k=4 k=4 0
+"l1\n"k=1 "l2\n"k=2 "\n"k=3 "l4\n"k=4 ""k=4 false
+k=4 false k=4 
+k=1 "l2\n" "l2\n"k=2 "\n"
+== 0 flags=6
+"l1\n" k=0 k=1 "l2\n"
+k=1 "l2\n" k=3 "l4\n"
+"l1\n"k=1 "l2\n" "l2\n"k=2 "\n" k=3 "l4\n"
+0:"l1\n" 1:"l2\n" 2:"\n" 3:"l4\n" k=4 k=4 k=4 0
+"l1\n"k=1 "l2\n"k=2 "\n"k=3 "l4\n"k=4 ""k=4 false
+k=3 false k=3 
+k=1 "l2\n" "l2\n"k=2 "\n"
+== 0 flags=6
+"l1\n" k=0 k=1 "l2\n"
+k=1 "l2\n" k=3 "l4\n"
+"l1\n"k=1 "l2\n" "l2\n"k=2 "\n" k=3 "l4\n"
+0:"l1\n" 1:"l2\n" 2:"\n" 3:"l4\n" k=4 k=4 k=4 0
+"l1\n"k=1 "l2\n"k=2 "\n"k=3 "l4\n"k=4 ""k=4 false
+k=3 false k=3 
+k=1 "l2\n" "l2\n"k=2 "\n"
+== 0 flags=8
+["l1"] k=0 k=1 ["l2"]
+k=1 ["l2"] k=3 ["l4"]
+"l1\n"k=1 ["l2"] "l2\n"k=2 [null] k=3 ["l4"]
+0:["l1"] 1:["l2"] 2:[null] 3:["l4"] 4:false k=4 k=4 k=4 0
+"l1\n"k=1 "l2\n"k=2 "\n"k=3 "l4\n"k=4 ""k=4 false
+k=4 false k=4 
+k=1 ["l2"] "l2\n"k=2 [null]
+== 0 flags=15
+["l1"] k=0 k=1 ["l2"]
+k=1 ["l2"] k=4 false
+"l1"k=1 ["l2"] "l2\n"k=2 ["l4"] k=4 false
+0:["l1"] 1:["l2"] 3:["l4"] k=4 k=4 k=4 0
+"l1"k=1 "l2"k=2 ""k=3 ["l4"]
+k=3 false k=3 
+k=1 ["l2"] "l2\n"k=2 ["l4"]
+== 1 flags=0
+"l1\n" k=0 k=1 "l2"
+k=1 "l2" k=2 false
+"l1\n"k=1 "l2" "l2"k=2 false k=2 false
+0:"l1\n" 1:"l2" k=2 k=2 k=2 0
+"l1\n"k=1 "l2"k=2 ""k=2 false
+k=2 false k=2 
+k=1 "l2" "l2"k=2 false
+== 1 flags=1
+"l1" k=0 k=1 "l2"
+k=1 "l2" k=2 false
+"l1"k=1 "l2" "l2"k=2 false k=2 false
+0:"l1" 1:"l2" k=2 k=2 k=2 0
+"l1"k=1 "l2"k=2 ""k=2 false
+k=2 false k=2 
+k=1 "l2" "l2"k=2 false
+== 1 flags=4
+"l1\n" k=0 k=1 "l2"
+k=1 "l2" k=2 false
+"l1\n"k=1 "l2" "l2"k=2 false k=2 false
+0:"l1\n" 1:"l2" k=2 k=2 k=2 0
+"l1\n"k=1 "l2"k=2 ""k=2 false
+k=2 false k=2 
+k=1 "l2" "l2"k=2 false
+== 1 flags=6
+"l1\n" k=0 k=1 "l2"
+k=1 "l2" k=2 false
+"l1\n"k=1 "l2" "l2"k=2 false k=2 false
+0:"l1\n" 1:"l2" k=2 k=2 k=2 0
+"l1\n"k=1 "l2"k=2 ""k=2 false
+k=1 false k=1 
+k=1 "l2" "l2"k=2 false
+== 1 flags=6
+"l1\n" k=0 k=1 "l2"
+k=1 "l2" k=2 false
+"l1\n"k=1 "l2" "l2"k=2 false k=2 false
+0:"l1\n" 1:"l2" k=2 k=2 k=2 0
+"l1\n"k=1 "l2"k=2 ""k=2 false
+k=1 false k=1 
+k=1 "l2" "l2"k=2 false
+== 1 flags=8
+["l1"] k=0 k=1 ["l2"]
+k=1 ["l2"] k=2 false
+"l1\n"k=1 ["l2"] "l2"k=2 false k=2 false
+0:["l1"] 1:["l2"] k=2 k=2 k=2 0
+"l1\n"k=1 "l2"k=2 ""k=2 false
+k=2 false k=2 
+k=1 ["l2"] "l2"k=2 false
+== 1 flags=15
+["l1"] k=0 k=1 ["l2"]
+k=1 ["l2"] k=2 false
+"l1"k=1 ["l2"] "l2"k=2 false k=2 false
+0:["l1"] 1:["l2"] k=2 k=2 k=2 0
+"l1"k=1 "l2"k=2 ""k=2 false
+k=1 false k=1 
+k=1 ["l2"] "l2"k=2 false

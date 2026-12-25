@@ -1,0 +1,21 @@
+Error: Cannot modify private(set) property DOMNode::$nodeType from global scope
+Error: Cannot modify private(set) property DOMNode::$nodeName from global scope
+Error: Cannot modify private(set) property DOMNode::$parentNode from global scope
+Error: Cannot modify private(set) property DOMNode::$ownerDocument from global scope
+Error: Cannot modify private(set) property DOMDocument::$documentElement from global scope
+Error: Cannot modify private(set) property DOMDocument::$xmlEncoding from global scope
+Error: Cannot modify private(set) property DOMDocument::$actualEncoding from global scope
+Error: Cannot modify private(set) property DOMDocument::$firstElementChild from global scope
+Error: Cannot modify private(set) property DOMNode::$nodeType from global scope
+Error: Cannot modify private(set) property DOMNode::$firstChild from global scope
+Error: Cannot modify private(set) property DOMElement::$tagName from global scope
+Error: Cannot modify private(set) property DOMElement::$childElementCount from global scope
+Error: Cannot modify private(set) property DOMElement::$nextElementSibling from global scope
+Error: Cannot modify private(set) property DOMAttr::$name from global scope
+Error: Cannot modify private(set) property DOMAttr::$ownerElement from global scope
+Error: Cannot modify private(set) property DOMNode::$localName from global scope
+Error: Cannot modify private(set) property DOMCharacterData::$length from global scope
+Error: Cannot modify private(set) property DOMText::$wholeText from global scope
+Error: Cannot modify private(set) property DOMProcessingInstruction::$target from global scope
+int(1)
+<a x="1">z<!--c--><?p i?></a>

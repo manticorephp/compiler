@@ -502,12 +502,12 @@ function __mc_resolve_cache_put(string $host, string $ip, int $ttl): void
 /** getaddrinfo, on the offload pool under a scheduler. Same contract as the binding. */
 function __mc_getaddrinfo(string $node, string $service, \Ffi\Ptr $hints, \Ffi\Ptr $res): int
 {
-    if (!\__mc_offload_active()) {
-        return \Runtime\Libc\sys_getaddrinfo($node, $service, $hints, $res);
-    }
     $n = \Runtime\Libc\strdup($node);
-    $s = \Runtime\Libc\strdup($service);
-    $rc = \__mc_offload(__MC_OFF_GETADDRINFO, \ptr_to_int($n), \ptr_to_int($s), \ptr_to_int($hints), \ptr_to_int($res));
+    // no service is NULL, not "": musl answers EAI_SERVICE to an empty one
+    $s = $service === '' ? \int_to_ptr(0) : \Runtime\Libc\strdup($service);
+    $rc = !\__mc_offload_active()
+        ? \Runtime\Libc\sys_getaddrinfo_ptr($n, $s, $hints, $res)
+        : \__mc_offload(__MC_OFF_GETADDRINFO, \ptr_to_int($n), \ptr_to_int($s), \ptr_to_int($hints), \ptr_to_int($res));
     \Runtime\Libc\free($n);
     \Runtime\Libc\free($s);
     return $rc;
