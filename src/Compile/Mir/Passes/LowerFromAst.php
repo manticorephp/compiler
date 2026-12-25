@@ -462,6 +462,9 @@ final class LowerFromAst implements Pass
     /** Io\Poll — DEMAND-GATED (empty unless the program mentions it). Namespaced
      *  class tree in braced `namespace {}` blocks. */
     public string $ioPollSrc = '';
+
+    /** Source of `prelude/stream_errors.php` (PHP 8.6 stream error API); DEMAND-GATED. */
+    public string $streamErrorsSrc = '';
     /** Error / exception handlers + the shutdown queue — DEMAND-GATED. Non-empty
      *  also means main() gets the atexit trampoline and the uncaught path
      *  consults a user handler; {@see needsErrorHandlers}. */

@@ -262,6 +262,9 @@ trait LowerPrelude
             // ArrayAccess, Countable and IteratorAggregate.
             $parts[] = $this->weakSrc;
         }
+        if ($this->streamErrorsSrc !== '') {
+            $parts[] = $this->streamErrorsSrc;
+        }
         // The array functions come last, because the prelude calls them too
         // (`SplQueue` slices its list, `SplDoublyLinkedList::add` splices):
         // the program's own demand decided the two flags, and a prelude file
@@ -1904,6 +1907,8 @@ trait LowerPrelude
             'STREAM_CLIENT_CONNECT' => 4, 'STREAM_CLIENT_ASYNC_CONNECT' => 2,
             'STREAM_CLIENT_PERSISTENT' => 1,
             // stream_socket_shutdown $how — php's values, equal to SHUT_RD/WR/RDWR on both hosts.
+            'STREAM_CRYPTO_STATUS_NONE' => 0, 'STREAM_CRYPTO_STATUS_WANT_READ' => 1,
+            'STREAM_CRYPTO_STATUS_WANT_WRITE' => 2,
             'STREAM_SHUT_RD' => 0, 'STREAM_SHUT_WR' => 1, 'STREAM_SHUT_RDWR' => 2,
             // stream_socket_enable_crypto methods — php's values; bit 0 selects
             // CLIENT (1) vs SERVER (0). TLS_* is the version-agnostic combination.

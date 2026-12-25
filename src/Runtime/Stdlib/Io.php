@@ -114,10 +114,28 @@ function file_get_contents(string $filename, bool $use_include_path = false, ?\R
         throw new \ValueError('file_get_contents(): Argument #5 ($length) must be greater than or equal to 0');
     }
     $s = \__mc_file_get_contents_whole($filename, $context);
+    if ($s === false) {
+        \__mc_stream_fail_open($context, $filename, 'file_get_contents', 'r');
+    }
     if ($s === false || ($offset === 0 && $length === null)) {
         return $s;
     }
     return $length === null ? \substr($s, $offset) : \substr($s, $offset, $length);
+}
+
+/** {@see __mc_stream_fail} for a local open by a function other than fopen. */
+function __mc_stream_fail_errno(mixed $context, int $code, string $function): void
+{
+    // ponytail: errno is the calling thread's — a call that ran on the offload pool reads a stale one.
+    $errno = \__mc_errno();
+    if ($context !== null) { \__mc_stream_fail($context, $code, \__mc_errno_msg($errno), $function); }
+}
+
+function __mc_stream_fail_open(mixed $context, string $path, string $function, string $kind): void
+{
+    if ($context === null || \__mc_scheme_of($path) !== 'file') { return; }
+    \__mc_stream_fail($context, 21, 'Failed to open stream: ' . \__mc_fopen_reason(\__mc_file_path($path), $kind),
+        $function);
 }
 
 /** The whole of `$path` (a file, http(s):// or php://input) — {@see file_get_contents}. */
@@ -197,6 +215,7 @@ function file_put_contents(string $filename, string $data, int $flags = 0, mixed
         \__mc_offload_cancel_point();
         $fpAddr = \__mc_offload_path2(__MC_OFF_FOPEN, $path, $mode);
         if ($fpAddr === 0) {
+            \__mc_stream_fail_open($context, $path, 'file_put_contents', 'w');
             return false;
         }
         $n = \__mc_offload_fwrite($data, \strlen($data), $fpAddr);
@@ -205,6 +224,7 @@ function file_put_contents(string $filename, string $data, int $flags = 0, mixed
     }
     $fp = \Runtime\Libc\fopen($path, $mode);
     if ($fp === null) {
+        \__mc_stream_fail_open($context, $path, 'file_put_contents', 'w');
         return false;
     }
     $len = \strlen($data);
@@ -661,9 +681,14 @@ function __mc_stream_recv_into(\Resource $s, \Ffi\Ptr $buf, int $want): int
         }
     }
     if (\__mc_wait_read($s) === 0) {
+        if ($s->kind === \Resource::KIND_TLS && !$s->blocking) { $s->cryptoStatus = 1; }   // WANT_READ
         return 0;   // timed out — do not block on recv
     }
     $got = __mc_transport_recv($s, $buf, $want);
+    if ($s->kind === \Resource::KIND_TLS) {
+        $err = $got > 0 ? 0 : \Runtime\Openssl\getError($s->ssl, $got);
+        $s->cryptoStatus = $err === 2 ? 1 : ($err === 3 ? 2 : 0);
+    }
     // TLS on a non-blocking fd: SSL_read returns <= 0 with SSL_ERROR_WANT_READ (2)
     // / WANT_WRITE (3) whenever a record is only partly on the wire. That is NOT
     // end-of-stream — reporting 0 here truncated the response at a record
@@ -918,7 +943,7 @@ function stream_wrapper_restore(string $protocol): bool
  * php also takes a path or a URL: no scheme is a plain file, and only the network
  * wrappers (http, https, ftp, ftps) are remote.
  */
-function stream_is_local(mixed $stream): bool
+function stream_is_local(mixed $stream, mixed $context = null): bool
 {
     if ($stream instanceof \Resource) {
         $k = $stream->kind;
@@ -1060,8 +1085,9 @@ function stream_get_line(\Resource $stream, int $length, string $ending = "")
  * Copy up to $maxlen bytes (all when -1) from $from to $to, optionally seeking
  * $from to $offset (> 0) first. Returns the number of bytes copied.
  */
-function stream_copy_to_stream(\Resource $from, \Resource $to, int $maxlen = -1, int $offset = -1): int
+function stream_copy_to_stream(\Resource $from, \Resource $to, ?int $length = null, int $offset = 0, mixed $context = null): int
 {
+    $maxlen = $length ?? -1;
     if ($offset > 0) {
         \fseek($from, $offset);
     }
@@ -1325,7 +1351,48 @@ function stream_context_create(?array $options = null, ?array $params = null): \
     $blob = \__mc_ctx_repack($method, $header, $content, $localCert, $localPk, $verifyPeer, $verifyName, $backlog);
     $r = new \Resource(\Resource::KIND_CONTEXT, 'stream-context', 0);
     $r->rbuf = $blob;
+    if ($options !== null) {
+        foreach (['stream', 'socket'] as $group) {
+            if (isset($options[$group]) && \is_array($options[$group])) { \__mc_ctx_group($r, $group, $options[$group]); }
+        }
+    }
     return $r;
+}
+
+/** Merge option $values into the context's $group (`stream` / `socket`). */
+function __mc_ctx_group(\Resource $context, string $group, mixed $values): void
+{
+    $all = $context->options ?? [];
+    $have = $all[$group] ?? [];
+    foreach ($values as $k => $v) { $have[$k] = $v; }
+    $all[$group] = $have;
+    $context->options = $all;
+}
+
+/**
+ * The stream error API's reporter (prelude/stream_errors.php installs it): the stdlib cannot name the
+ * prelude's classes, so it only reports the failure.
+ */
+function __mc_stream_error_hook(mixed $callback = null, int $op = 0): mixed
+{
+    static $hook = null;
+    if ($op === 1) { $hook = $callback; }
+    return $hook;
+}
+
+/**
+ * A failed wrapper operation. $code is php's internal StreamErrorCode number (21 open, 24 unlink,
+ * 25 rename, 26 mkdir, 27 rmdir); $function names the warning (`unlink(): ...`, as php 8.6). A context with `stream`
+ * options answers through the error API; without one only fopen warned before, and still does ($warn).
+ */
+function __mc_stream_fail(mixed $context, int $code, string $message, string $function, bool $warn = false, string $wrapper = 'plainfile'): void
+{
+    $hook = \__mc_stream_error_hook();
+    if ($hook !== null && $context instanceof \Resource && isset($context->options['stream'])) {
+        $hook($context->options['stream'], $code, $wrapper, $message, $function . '(): ' . $message);
+        return;
+    }
+    if ($warn) { \__mc_warn($function . '(): ' . $message); }
 }
 
 /**
@@ -1427,6 +1494,9 @@ function stream_context_get_options(\Resource $context): array
     if ($o[2] !== '') { $http['content'] = $o[2]; }
     if (\count($http) > 0) { $out['http'] = $http; }
     if ($o[7] !== '') { $out['socket'] = ['backlog' => (int)$o[7]]; }
+    if ($context->options !== null) {
+        foreach ($context->options as $group => $values) { $out[$group] = $values; }
+    }
     return $out;
 }
 
@@ -1495,6 +1565,13 @@ function stream_context_set_option(\Resource $context, $wrapper_or_options, ?str
         }
     }
     $context->rbuf = \__mc_ctx_repack($method, $header, $content, $cert, $pk, $vp, $vn, $backlog);
+    if (\is_array($wrapper_or_options)) {
+        foreach (['stream', 'socket'] as $group) {
+            if (isset($wrapper_or_options[$group]) && \is_array($wrapper_or_options[$group])) { \__mc_ctx_group($context, $group, $wrapper_or_options[$group]); }
+        }
+    } elseif ($wrapper_or_options === 'stream' || $wrapper_or_options === 'socket') {
+        \__mc_ctx_group($context, (string)$wrapper_or_options, [$option ?? '' => $value]);
+    }
     return true;
 }
 
@@ -1553,6 +1630,7 @@ function fopen(string $filename, string $mode, bool $use_include_path = false, m
         if ($lower === 'php://output') {
             return \__mc_output_res();
         }
+        \__mc_stream_fail($context, 21, 'Failed to open stream: operation failed', 'fopen', false, 'PHP');
         return false;
     }
     if ($scheme === 'http' || $scheme === 'https') {
@@ -1592,7 +1670,7 @@ function fopen(string $filename, string $mode, bool $use_include_path = false, m
         $fpAddr = \__mc_fopen_raw($path, $mode);
     }
     if ($fpAddr === 0) {
-        \__mc_warn('fopen(' . $filename . '): Failed to open stream: ' . \__mc_fopen_reason($path, $kind));
+        \__mc_stream_fail($context, 21, 'Failed to open stream: ' . \__mc_fopen_reason($path, $kind), 'fopen', true);
         return false;
     }
     return \__mc_pooled_res(\Resource::KIND_FILE, $fpAddr);
@@ -2046,9 +2124,12 @@ function unlink(string $filename, mixed $context = null): bool
     $path = $filename;
     if (\__mc_offload_active()) {
         \__mc_offload_cancel_point();
-        return \__mc_offload_path(__MC_OFF_UNLINK, $path) === 0;
+        $ok = \__mc_offload_path(__MC_OFF_UNLINK, $path) === 0;
+    } else {
+        $ok = \Runtime\Libc\sys_unlink($path) === 0;
     }
-    return \Runtime\Libc\sys_unlink($path) === 0;
+    if (!$ok) { \__mc_stream_fail_errno($context, 24, 'unlink'); }
+    return $ok;
 }
 
 /**
