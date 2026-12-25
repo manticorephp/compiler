@@ -19,6 +19,13 @@
  */
 function mkdir(string $directory, int $permissions = 0777, bool $recursive = false, mixed $context = null): bool
 {
+    $ok = \__mc_mkdir($directory, $permissions, $recursive);
+    if (!$ok) { \__mc_stream_fail_errno($context, 26, 'mkdir'); }
+    return $ok;
+}
+
+function __mc_mkdir(string $directory, int $permissions, bool $recursive): bool
+{
     if (!$recursive) {
         if (\__mc_offload_active()) {
             \__mc_offload_cancel_point();
@@ -63,9 +70,12 @@ function rmdir(string $directory, mixed $context = null): bool
     \__mc_realpath_cache(2);
     if (\__mc_offload_active()) {
         \__mc_offload_cancel_point();
-        return \__mc_offload_path(__MC_OFF_RMDIR, $directory) === 0;
+        $ok = \__mc_offload_path(__MC_OFF_RMDIR, $directory) === 0;
+    } else {
+        $ok = \Runtime\Libc\sys_rmdir($directory) === 0;
     }
-    return \Runtime\Libc\sys_rmdir($directory) === 0;
+    if (!$ok) { \__mc_stream_fail_errno($context, 27, 'rmdir'); }
+    return $ok;
 }
 
 /** Rename (move) a file or directory. */
@@ -74,9 +84,12 @@ function rename(string $from, string $to, mixed $context = null): bool
     \__mc_realpath_cache(2);
     if (\__mc_offload_active()) {
         \__mc_offload_cancel_point();
-        return \__mc_offload_path2(__MC_OFF_RENAME, $from, $to) === 0;
+        $ok = \__mc_offload_path2(__MC_OFF_RENAME, $from, $to) === 0;
+    } else {
+        $ok = \Runtime\Libc\sys_rename($from, $to) === 0;
     }
-    return \Runtime\Libc\sys_rename($from, $to) === 0;
+    if (!$ok) { \__mc_stream_fail_errno($context, 25, 'rename'); }
+    return $ok;
 }
 
 /** Copy a file, streaming in 64 KiB chunks rather than loading it whole. */
@@ -84,10 +97,12 @@ function copy(string $from, string $to, mixed $context = null): bool
 {
     $in = \Runtime\Libc\fopen($from, 'rb');
     if ($in === null) {
+        \__mc_stream_fail_open($context, $from, 'copy', 'r');
         return false;
     }
     $out = \Runtime\Libc\fopen($to, 'wb');
     if ($out === null) {
+        \__mc_stream_fail_open($context, $to, 'copy', 'w');
         \Runtime\Libc\fclose($in);
         return false;
     }
@@ -426,8 +441,9 @@ function umask(?int $mask = null): int
  */
 function file(string $filename, int $flags = 0, mixed $context = null): array|false
 {
-    $raw = \file_get_contents($filename);
+    $raw = \__mc_file_get_contents_whole($filename, $context);
     if ($raw === false) {
+        \__mc_stream_fail_open($context, $filename, 'file', 'r');
         return false;
     }
     // file_get_contents returns string|false, i.e. a cell. Unbox once here:
@@ -467,8 +483,9 @@ function file(string $filename, int $flags = 0, mixed $context = null): array|fa
 /** Write a file straight to stdout; returns the byte count or false. */
 function readfile(string $filename, bool $use_include_path = false, mixed $context = null): int|false
 {
-    $data = \file_get_contents($filename);
+    $data = \__mc_file_get_contents_whole($filename, $context);
     if ($data === false) {
+        \__mc_stream_fail_open($context, $filename, 'readfile', 'r');
         return false;
     }
     echo $data;

@@ -1765,6 +1765,8 @@ final class Ownership
             if ($ok === Type::KIND_INT || $ok === Type::KIND_FLOAT || $ok === Type::KIND_CELL) { return false; }
         }
         if ($k === Node::KIND_LOAD_LOCAL && $moved) { return false; }
+        // a read of a hooked name is already the reader's +1 on every arm: retained again, nothing was ever freed
+        if ($this->hookFreshRead($v)) { return false; }
         return true;
     }
 
@@ -1794,7 +1796,7 @@ final class Ownership
         if ($v instanceof Cast && self::castArrayMints($v)) { return false; }
         if ($k === Node::KIND_LOAD_LOCAL && $moved) { return false; }
         if ($this->returnCondNormalized($v, $erasedArray)) { return false; }
-        if ($this->isUserOffsetGetRead($v)) { return false; }
+        if ($this->isUserOffsetGetRead($v) || $this->hookFreshRead($v)) { return false; }
         // A numeric op's cell is minted by its helper ({@see tempCellOwned}).
         if (self::cellArithMints($v)) { return false; }
         return true;

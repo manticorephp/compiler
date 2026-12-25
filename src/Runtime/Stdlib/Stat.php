@@ -555,6 +555,12 @@ function __mc_dirent_name_off(): int
     return $off;
 }
 
+function __mc_stream_fail_dir(mixed $context, string $directory, string $function): void
+{
+    $reason = !\file_exists($directory) ? 'No such file or directory' : (\is_dir($directory) ? 'Permission denied' : 'Not a directory');
+    \__mc_stream_fail($context, 21, 'Failed to open directory: ' . $reason, $function);
+}
+
 /**
  * Open a directory handle, or false on failure.
  * @return \Resource|false
@@ -565,12 +571,14 @@ function opendir(string $directory, mixed $context = null)
         \__mc_offload_cancel_point();
         $dAddr = \__mc_offload_path(__MC_OFF_OPENDIR, $directory);
         if ($dAddr === 0) {
+            \__mc_stream_fail_dir($context, $directory, 'opendir');
             return false;
         }
         return \__mc_pooled_res(\Resource::KIND_DIR, $dAddr);
     }
     $d = \Runtime\Libc\sys_opendir($directory);
     if ($d === null) {
+        \__mc_stream_fail_dir($context, $directory, 'opendir');
         return false;
     }
     // php reports a DIR as type "stream", not "dir" — verified against php 8.5.
@@ -672,6 +680,7 @@ function scandir(string $directory, int $sorting_order = 0, mixed $context = nul
         $n = \__mc_offload_path(__MC_OFF_SCANDIR, $directory, \ptr_to_int($slot));
         if ($n < 0) {
             \Runtime\Libc\free($slot);
+            \__mc_stream_fail_dir($context, $directory, 'scandir');
             return false;
         }
         $names = \int_to_ptr(\peek_i64($slot, 0));

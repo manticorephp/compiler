@@ -4354,7 +4354,7 @@ namespace Async {
                 $usec = $timeout < 0 ? 0 : (int)(($timeout - (int)$timeout) * 1000000);
                 /** @var \Io\Poll\Watcher[] $ready */
                 $this->nReactorWaits = $this->nReactorWaits + 1;
-                $ready = $this->reactor->wait($sec, $usec, null);
+                $ready = $this->reactor->__mcWait($sec, $usec, null);
                 // kqueue reports a signal as an event with no fd behind it.
                 if ($this->sigKqueue && $this->reactor->takeSignal()) {
                     $this->wakeSignalPump();

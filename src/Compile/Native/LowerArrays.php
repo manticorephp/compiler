@@ -1021,7 +1021,7 @@ trait LowerArrays
         if (!($el === null || $el->kind === Type::KIND_UNKNOWN || $el->kind === Type::KIND_CELL) || $k === 'c' || $k === '' || self::enumOf($l->type) !== null) {
             return $w;
         }
-        $c = $this->call(StdRuntime::ELEM_CELL, [$w, $this->ldw($a, MemoryAbi::ARRAY_FLAGS_OFFSET)], 'c');
+        $c = $this->elemCellRead($w, $this->ldw($a, MemoryAbi::ARRAY_FLAGS_OFFSET));
         $ok = $this->f->newBlock();
         $this->emit(new LirOp('cbr', -1, [$c, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $no->id, $ok->id));
         $this->start($ok);
