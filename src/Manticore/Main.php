@@ -5446,6 +5446,8 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         $useIoPoll = true;
         $usePcntl = true;
     }
+    // Context::wait() takes a Time\Duration.
+    if ($useIoPoll) { $useTime = true; }
     if ($useSession) {
         // ext/session is built ON the request seam (setcookie, headers_sent,
         // Manticore\Sapi\Context::$empty) and on the shutdown queue (the implicit

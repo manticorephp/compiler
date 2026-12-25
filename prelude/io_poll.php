@@ -426,7 +426,7 @@ namespace Io\Poll {
      * ```php
      * $ctx = new Io\Poll\Context(Io\Poll\Backend::Poll);
      * $watcher = $ctx->add(new StreamPollHandle($stream), [Io\Poll\Event::Read]);
-     * foreach ($ctx->wait(1) as $ready) {
+     * foreach ($ctx->wait(Time\Duration::fromSeconds(1)) as $ready) {
      *     // $ready->getHandle() is readable
      * }
      * ```
@@ -579,13 +579,29 @@ namespace Io\Poll {
          *
          * Returns the watchers whose handles became ready, with their triggered events set. `null` timeout waits without limit, `0` polls and returns at once. A signal interrupting the wait yields an empty array. With nothing watched the call returns an empty array immediately. `$maxEvents` limits the batch the kernel returns (64 by default) on the epoll and kqueue backends. The poll backend returns at most `$maxEvents` watchers and reports the rest on the next call, rotating the scan start so no descriptor is starved.
          *
-         * @param int|null $timeoutSeconds  seconds to wait, or null to wait indefinitely
-         * @param int $timeoutMicroseconds  additional microseconds
+         * @param \Time\Duration|null $timeout  how long to wait, or null to wait indefinitely
          * @param int|null $maxEvents  maximum number of ready watchers per call
          * @return Watcher[] the watchers whose fds became ready
          * @throws FailedPollWaitException  if the system call fails
          */
-        public function wait(?int $timeoutSeconds = null, int $timeoutMicroseconds = 0, ?int $maxEvents = null): array
+        public function wait(?\Time\Duration $timeout = null, ?int $maxEvents = null): array
+        {
+            if ($timeout !== null && $timeout->negative) {
+                throw new \ValueError('Io\Poll\Context::wait(): Argument #1 ($timeout) must not be negative');
+            }
+            if ($maxEvents !== null && $maxEvents < 1) {
+                throw new \ValueError('Io\Poll\Context::wait(): Argument #2 ($maxEvents) must be greater than 0');
+            }
+            if ($timeout === null) { return $this->__mcWait(null, 0, $maxEvents); }
+            return $this->__mcWait($timeout->seconds, \intdiv($timeout->nanoseconds, 1000), $maxEvents);
+        }
+
+        /**
+         * wait() on raw seconds + microseconds: the async reactor's per-tick path, no Duration allocated.
+         *
+         * @return Watcher[]
+         */
+        public function __mcWait(?int $timeoutSeconds, int $timeoutMicroseconds, ?int $maxEvents): array
         {
             // A signal watch is work too: with no fds but a watched signal, an
             // early return here would spin the caller's loop.
