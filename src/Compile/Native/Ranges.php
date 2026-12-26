@@ -362,12 +362,10 @@ final class Ranges
                 $long[] = $v;
                 continue;
             }
-            self::hull($lv, $v, $lo, $hi, $gat, $ev, $evB, $first);
+            $lv->start[$v] = $lo;
+            $lv->end[$v] = $hi;
         }
         $nl = \count($long);
-        if ($nl === 0) {
-            return;
-        }
         /** @var list<int> $inM */
         $inM = [];
         /** @var list<int> $defM */
@@ -481,7 +479,8 @@ final class Ranges
                 }
             }
             for ($j = 0; $j < $n; $j++) {
-                self::hull($lv, $long[$c + $j], $lo[$j], $hi[$j], $gat, $ev, $evB, $first);
+                $lv->start[$long[$c + $j]] = $lo[$j];
+                $lv->end[$long[$c + $j]] = $hi[$j];
             }
             foreach ($touched as $i) {
                 $inM[$i] = 0;
@@ -490,30 +489,23 @@ final class Ranges
                 $pend[$i] = 0;
             }
         }
-    }
-
-    /**
-     * `$v`'s start and end from its events and its lowest / highest live-out block (`$lo` > `$hi`: none).
-     * @param list<int> $gat
-     * @param list<int> $ev
-     * @param list<int> $evB
-     * @param int[] $first
-     */
-    private static function hull(self $lv, int $v, int $lo, int $hi, array $gat, array $ev, array $evB, array $first): void
-    {
-        $g0 = $gat[$v];
-        $g1 = $gat[$v + 1];
-        $fb = $evB[$g0];
-        $lb = $evB[$g1 - 1];
-        if ($lo < $fb) {
-            $lv->start[$v] = 2 * $first[$lo];
-        } else {
-            $lv->start[$v] = ($ev[$g0] & 1) === 0 ? 2 * $first[$fb] : $ev[$g0];
-        }
-        if ($hi >= $lb) {
-            $lv->end[$v] = 2 * $first[$hi + 1] - 1;
-        } else {
-            $lv->end[$v] = $ev[$g1 - 1];
+        // start / end held the lowest / highest live-out block (none: PHP_INT_MAX / -1): turned into positions here,
+        // inline — a helper taking these arrays would walk them on entry (the docblock element check), once per vreg
+        for ($v = 0; $v < $nv; $v++) {
+            $g0 = $gat[$v];
+            $g1 = $gat[$v + 1];
+            if ($g0 === $g1) {
+                continue;
+            }
+            $lo = $lv->start[$v];
+            $hi = $lv->end[$v];
+            $fb = $evB[$g0];
+            if ($lo < $fb) {
+                $lv->start[$v] = 2 * $first[$lo];
+            } else {
+                $lv->start[$v] = ($ev[$g0] & 1) === 0 ? 2 * $first[$fb] : $ev[$g0];
+            }
+            $lv->end[$v] = $hi >= $evB[$g1 - 1] ? 2 * $first[$hi + 1] - 1 : $ev[$g1 - 1];
         }
     }
 
