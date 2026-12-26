@@ -1330,7 +1330,6 @@ final class Lower
                 $this->cellRetain($this->locals[$p->name]);
             }
         }
-        $this->claimChecks($fd, $first);
         if ($fd->name === '__main') {
             $this->globalRuntimeInits();
         }

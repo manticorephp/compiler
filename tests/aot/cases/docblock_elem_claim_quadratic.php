@@ -1,6 +1,5 @@
 <?php
 // A call into a `@param int[]` function walks the whole array when it is held as cells, so a loop of such calls is quadratic.
-// issue: #1115
 
 /** @param int[] $xs */
 function at(array $xs, int $i): int

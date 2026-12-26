@@ -1628,25 +1628,11 @@ trait LowerBuiltins
     }
 
     /**
-     * A by-value param whose docblock claims a concrete element and that a cell site floored to cell elements
-     * ({@see \Compile\Mir\Param::$docClaim}): the claim is checked at entry ({@see claimCheck}), where php raises a
-     * param's TypeError.
-     */
-    private function claimChecks(\Compile\Mir\FunctionDef $fd, int $first): void
-    {
-        foreach ($fd->params as $i => $p) {
-            if ($i >= $first && $p->docClaim !== null && isset($this->locals[$p->name])
-                && $p->type->kind === Type::KIND_ARRAY && ($p->type->element->kind ?? '') === Type::KIND_CELL) {
-                $this->claimCheck($fd, $i, $this->locals[$p->name]);
-            }
-        }
-    }
-
-    /**
      * Array `$arr` (borrowed) against the docblock element claim of `$fd`'s param `$i` ({@see ArrayRuntime::CLAIM}):
-     * php's TypeError for the first element that breaks it, with the LLVM path's words
-     * (`EmitLlvmModule::emitClaimChecks`). At entry of a floored param, and before a cell array is converted
-     * ({@see ArrayRuntime::TYPED}, which coerces scalars as a typed param does) for an unfloored one.
+     * php's TypeError for the first element that breaks it.
+     * Run before a cell array is converted for an
+     * unfloored param ({@see ArrayRuntime::TYPED}, which coerces scalars as a typed param does); a param a cell site
+     * floored is not checked: its body reads cells, as php does.
      */
     private function claimCheck(\Compile\Mir\FunctionDef $fd, int $i, int $arr): void
     {

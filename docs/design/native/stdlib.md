@@ -272,11 +272,11 @@ Test: `null_string_sinks` (hand-written expected).
   docblocks: a call whose known elements break it (the argument's element type, or an array literal's element at any
   depth the claim names) is a TypeError at the site (TypeCheck); a param a cell site floored to cell elements keeps that
   representation (the floor stays: removing it made ~100 doc-claimed params of `src/` receive cell buffers they read
-  raw) and checks the claim at entry, where php raises a param TypeError (`__mir_claim_check`; native
-  `ArrayRuntime::CLAIM` from `Lower::claimChecks`); an unfloored param fed a cell array gets the typed copy, which raises
+  raw). Such a param is NOT checked at entry (dropped 2026-12-26, #1115: the walk was O(n) on every call, so a loop of
+  calls was quadratic): its body reads cells, so a wrong element behaves as in php, failing only where php would;
+  an unfloored param fed a cell array gets the typed copy, which raises
   at the copy (LLVM `trampCellArrayArg` / decellify; native checks the claim before `ArrayRuntime::TYPED`, which would
-  otherwise coerce `'two'` to 0). A call that passes no cells pays nothing; a floored param pays one O(n) read-only walk
-  per call (O(1) when the buffer is already hinted the claimed kind). The message is php's: `C::m(): Argument #1 ($xs)
+  otherwise coerce `'two'` to 0). A call that passes no cells pays nothing. The message is php's: `C::m(): Argument #1 ($xs)
   must be of type int, string given`. Monomorphize no longer clones around a claim. Ceilings: an untagged word with clear
   top 16 bits is accepted as a raw word only in an UNHINTED buffer (a CELL-stamped one holds cells only since #776, so
   there a `0.0` or denormal is a float); an object element is judged by tag, not class
@@ -299,7 +299,7 @@ Test: `null_string_sinks` (hand-written expected).
   `nat_docblock_elem_claim`. With both, the trigger tree self-builds to a byte-identical second generation in
   normal time (174 s; the plain tree 169-222 s on the same machine). The workaround shapes (the ob drain in
   `__nat_shutdown`, writers returning offsets, EhVerify ints) stay: they are no worse code.
-- **Claim cost, and the abandoned no-floor attempt** (2026-11-20, `spike/native-sbug`). The entry check costs the
+- **Claim cost (historical: the entry check is gone, #1115), and the abandoned no-floor attempt** (2026-11-20, `spike/native-sbug`). The entry check costs the
   self-build nothing measurable: the `src/` application build (`build --apps-only`, cold object cache) takes 456-462 s
   user CPU with the 91987161e compiler and 458-461 s with the checking one (wall time was noise: load average 100-190
   from parallel agents). The first attempt dropped the floor for claimed params and gave every CELL argument the

@@ -2606,7 +2606,7 @@ final class ArrayRuntime
     }
 
     /**
-     * {@see CLAIM}: the LLVM path's `__mir_claim_check` ({@see \Compile\Runtime\UnifiedArrayRuntime::emitClaimCheck}).
+     * {@see CLAIM}: does every element of the buffer meet a docblock element claim.
      * A buffer hinted `kind` answers at once; an int meets a float claim; a REF is seen through;
      * an untagged word with clear top bits is a raw value (a CELL-stamped buffer may hold raw pointers) and answers for itself.
      */
