@@ -179,6 +179,7 @@ final class Program
             }
             if ($fd->name !== '__main') {
                 // (`__main` stays live: staticInits prepends to it)
+                self::countCalls($lf);
                 $tp = \hrtime(true);
                 self::park($lf);
                 self::$parkUs += \intdiv(\hrtime(true) - $tp, 1000);
@@ -186,6 +187,9 @@ final class Program
             $lower->releaseMir($fd);
             if (isset($posChunk[$i])) {
                 self::$chunkOf[$lf->symbol] = $posChunk[$i];
+            }
+            if ($fd->name === '__main') {
+                self::countCalls($lf);
             }
             $lirs[] = $lf;
         }
@@ -724,6 +728,7 @@ final class Program
                     if ($verify) {
                         CellVerify::check($lf);
                     }
+                    self::countCalls($lf);
                     $tp = \hrtime(true);
                     self::park($lf);
                     $park += \hrtime(true) - $tp;
@@ -749,6 +754,33 @@ final class Program
             if (!Wire::send($out, $res)) {
                 return;
             }
+        }
+    }
+
+    /**
+     * NBE_COUNT=1: before each runtime-helper call of `$f`, add one to the word `nbe_cnt$<function>$<helper>`, read from
+     * the running process (debugging.md). A measurement build only.
+     */
+    private static function countCalls(LirFunc $f): void
+    {
+        if (\getenv('NBE_COUNT') !== '1') {
+            return;
+        }
+        foreach ($f->blocks as $blk) {
+            $ops = [];
+            foreach ($blk->ops as $op) {
+                if ($op->op === 'call' && \str_starts_with($op->sym, '__nrt_')) {
+                    $a = $f->newVreg();
+                    $v = $f->newVreg();
+                    $w = $f->newVreg();
+                    $ops[] = (new LirOp('adr', $a, [], 0, false, 'nbe_cnt$' . $f->symbol . '$' . $op->sym))->at($op);
+                    $ops[] = (new LirOp('ld', $v, [$a], 0))->at($op);
+                    $ops[] = (new LirOp('addi', $w, [$v], 1, true))->at($op);
+                    $ops[] = (new LirOp('st', -1, [$w, $a], 0))->at($op);
+                }
+                $ops[] = $op;
+            }
+            $blk->ops = $ops;
         }
     }
 
@@ -826,6 +858,18 @@ final class Program
     public static function link(array $lirs, Runtime $rt, array $data, bool $assert = false, array $ptrData = [], array $relocs = [], array $rwData = []): self
     {
         $p = new self();
+        if (\getenv('NBE_COUNT') === '1') {
+            // the counters {@see countCalls} named, one word each (a skeleton keeps every `adr`)
+            foreach ($lirs as $lf) {
+                foreach (Skel::has($lf) ? Skel::view($lf) : $lf->blocks as $blk) {
+                    foreach ($blk->ops as $op) {
+                        if ($op->op === 'adr' && \str_starts_with($op->sym, 'nbe_cnt$')) {
+                            $rwData[$op->sym] = \pack('P', 0);
+                        }
+                    }
+                }
+            }
+        }
         /** @var array<string, bool> $have */
         $have = [];
         foreach ($rt->functions(\array_merge(Lower::runtimeRoots($lirs), [StdRuntime::START])) as $rf) {
