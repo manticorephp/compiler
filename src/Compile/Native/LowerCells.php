@@ -3707,6 +3707,36 @@ trait LowerCells
 
     private const CELL_CONDS = ['<' => 'lt', '<=' => 'le', '>' => 'gt', '>=' => 'ge', '==' => 'eq', '!=' => 'ne', '<>' => 'ne'];
 
+
+    /**
+     * 1 when the string `$p` equals `$q`, else 0. A literal `$q` of 1..8 bytes is compared in place: the length, then
+     * the word ending at the last byte with the header bytes it starts in shifted out ({@see ArrayRuntime::strEqInline}).
+     */
+    private function strEqLit(int $p, int $q, ?string $lit): int
+    {
+        $n = $lit === null ? 0 : \strlen($lit);
+        if ($n < 1 || $n > 8) {
+            return $this->call(ArrayRuntime::STR_EQ, [$p, $q], 'i');
+        }
+        $word = 0;
+        for ($i = 0; $i < $n; $i = $i + 1) {
+            $word = $word | (\ord($lit[$i]) << (8 * $i));
+        }
+        $e = $this->f->newVreg();
+        $this->emit(new LirOp('cset', $e, [$this->ldw($p, MemoryAbi::STRING_LEN_OFFSET)], $n, true, '', 'eq'));
+        $bytes = $this->f->newBlock();
+        $done = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$e], 0, true, '', 'eq', $done->id, $bytes->id));
+        $this->start($bytes);
+        $w = $this->ldw($p, $n - 8);
+        if ($n < 8) {
+            $w = $this->aluK('lsri', $w, 8 * (8 - $n));
+        }
+        $this->emit(new LirOp('cset', $e, [$w, $this->kInt($word)], 0, false, '', 'eq'));
+        $this->br($done);
+        $this->start($done);
+        return $e;
+    }
     /**
      * A comparison with a cell operand: `=== null` inline, two inline ints compared inline, the rest by
      * `EQ` / `SAME` / `CMP` (php 8's juggling). `$dst` as {@see Lower::cmp}.
@@ -3777,7 +3807,11 @@ trait LowerCells
                 $this->emit(new LirOp('cbr', -1, [$q, $this->nullStr()], 0, false, '', 'eq', $slow->id, $go->id));
                 $this->start($go);
             }
-            $e = $this->call(ArrayRuntime::STR_EQ, [$p, $q], 'i');
+            $lit = $la ? self::under($n->left) : ($lb ? self::under($n->right) : null);
+            $v = $lit instanceof \Compile\Mir\StringConst ? $lit->value : null;
+            // of two string operands `$p` is the literal one; against a cell it is `$q`
+            $e = $ka === CellRuntime::K_STR && $kb === CellRuntime::K_STR
+                ? $this->strEqLit($q, $p, $v) : $this->strEqLit($p, $q, $ql ? $v : null);
             $this->emit(new LirOp('cset', $res, [$e], 0, true, '', $op === '===' ? 'ne' : 'eq'));
             $saved = $this->enterCold($slow);
             // (a non-literal string goes to the helper boxed: a null one, either representation, as php's null)
