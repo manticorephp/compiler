@@ -6417,8 +6417,10 @@ fin:
             $out .= "  %endNeg = add i64 %n, %len\n";
             $out .= "  %enLo = icmp slt i64 %endNeg, %start2\n";
             $out .= "  %endNeg2 = select i1 %enLo, i64 %start2, i64 %endNeg\n";
+            // against the room left, not `start + len > n`: a PHP_INT_MAX length overflows the sum
+            $out .= "  %room = sub i64 %n, %start2\n";
             $out .= "  %endPos = add i64 %start2, %len\n";
-            $out .= "  %epHi = icmp sgt i64 %endPos, %n\n";
+            $out .= "  %epHi = icmp sgt i64 %len, %room\n";
             $out .= "  %endPos2 = select i1 %epHi, i64 %n, i64 %endPos\n";
             $out .= "  %endHave = select i1 %lneg, i64 %endNeg2, i64 %endPos2\n";
             $out .= "  %have = icmp ne i64 %haveLen, 0\n";
