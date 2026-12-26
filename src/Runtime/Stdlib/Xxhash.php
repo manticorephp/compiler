@@ -1,9 +1,9 @@
 <?php
 
 // XXH3-128 (hash('xxh128')), seed 0, default secret — a port of the scalar path
-// of php's bundled ext/hash/xxhash/xxhash.h. Every u64 op is spelled with 32-bit
-// halves so the same source runs under Zend (where an int overflow turns into a
-// float) and natively; the byte-for-byte oracle is php's hash('xxh128').
+// of php's bundled ext/hash/xxhash/xxhash.h. u64 + and * are the wrapping
+// primitives, reads are whole words (little-endian targets); the byte-for-byte
+// oracle is php's hash('xxh128').
 
 function __mc_xxh_secret(): string
 {
@@ -23,9 +23,7 @@ function __mc_xxh_secret(): string
 
 function __mc_xxh_add(int $a, int $b): int
 {
-    $lo = ($a & 0xFFFFFFFF) + ($b & 0xFFFFFFFF);
-    $hi = (($a >> 32) & 0xFFFFFFFF) + (($b >> 32) & 0xFFFFFFFF) + ($lo >> 32);
-    return (($hi & 0xFFFFFFFF) << 32) | ($lo & 0xFFFFFFFF);
+    return \Manticore\wrapping_add($a, $b);
 }
 
 function __mc_xxh_sub(int $a, int $b): int
@@ -42,18 +40,13 @@ function __mc_xxh_shr(int $a, int $n): int
 /** u32 × u32 → u64. */
 function __mc_xxh_m32(int $a, int $b): int
 {
-    return \__mc_xxh_add((($a >> 16) * $b) << 16, ($a & 0xFFFF) * $b);
+    return \Manticore\wrapping_mul($a, $b);
 }
 
 /** Low 64 bits of u64 × u64. */
 function __mc_xxh_mul(int $a, int $b): int
 {
-    $al = $a & 0xFFFFFFFF;
-    $ah = ($a >> 32) & 0xFFFFFFFF;
-    $bl = $b & 0xFFFFFFFF;
-    $bh = ($b >> 32) & 0xFFFFFFFF;
-    $cross = \__mc_xxh_add(\__mc_xxh_m32($al, $bh), \__mc_xxh_m32($ah, $bl));
-    return \__mc_xxh_add(\__mc_xxh_m32($al, $bl), $cross << 32);
+    return \Manticore\wrapping_mul($a, $b);
 }
 
 /**
@@ -83,12 +76,12 @@ function __mc_xxh_fold(int $a, int $b): int
 
 function __mc_xxh_rd32(string $s, int $o): int
 {
-    return \ord($s[$o]) | (\ord($s[$o + 1]) << 8) | (\ord($s[$o + 2]) << 16) | (\ord($s[$o + 3]) << 24);
+    return \peek_u32(\Runtime\Unsafe\addr($s), $o);
 }
 
 function __mc_xxh_rd64(string $s, int $o): int
 {
-    return \__mc_xxh_rd32($s, $o) | (\__mc_xxh_rd32($s, $o + 4) << 32);
+    return \Runtime\Unsafe\load_i64(\Runtime\Unsafe\addr($s), $o);
 }
 
 function __mc_xxh_swap32(int $x): int
