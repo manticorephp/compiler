@@ -51,7 +51,8 @@ foreach (['[a', '$x = ;', 'abc'] as $bad) {
     try { new IntlRuleBasedBreakIterator($bad); echo "ok\n"; } catch (IntlException $e) { echo $e->getMessage(), "\n"; }
 }
 try { new IntlRuleBasedBreakIterator("junk", true); } catch (IntlException $e) { echo $e->getMessage(), "\n"; }
-var_dump($w->getLocale(5), intl_get_error_message(), $w->getErrorCode(), $w->getErrorMessage());
+try { $w->getLocale(5); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+var_dump($w->getErrorCode(), $w->getErrorMessage());
 try { $w->following(1 << 40); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
 try { $w->getPartsIterator(7); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
 $e = IntlBreakIterator::createWordInstance("en"); var_dump($e->first(), $e->next(), $e->last(), $e->current());

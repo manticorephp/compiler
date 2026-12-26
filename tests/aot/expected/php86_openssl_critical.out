@@ -1,0 +1,51 @@
+array(3) {
+  [0]=>
+  string(16) "basicConstraints"
+  [1]=>
+  string(8) "keyUsage"
+  [2]=>
+  string(7) "1.2.3.4"
+}
+array(4) {
+  [0]=>
+  string(16) "basicConstraints"
+  [1]=>
+  string(8) "keyUsage"
+  [2]=>
+  string(14) "subjectAltName"
+  [3]=>
+  string(7) "1.2.3.4"
+}
+Array
+(
+    [0] => name
+    [1] => subject
+    [2] => hash
+    [3] => issuer
+    [4] => version
+    [5] => serialNumber
+    [6] => serialNumberHex
+    [7] => validFrom
+    [8] => validTo
+    [9] => validFrom_time_t
+    [10] => validTo_time_t
+    [11] => signatureTypeSN
+    [12] => signatureTypeLN
+    [13] => signatureTypeNID
+    [14] => purposes
+    [15] => extensions
+    [16] => criticalExtensions
+)
+array(3) {
+  [0]=>
+  string(16) "basicConstraints"
+  [1]=>
+  string(8) "keyUsage"
+  [2]=>
+  string(7) "1.2.3.4"
+}
+bool(true)
+array(1) {
+  [0]=>
+  string(16) "basicConstraints"
+}

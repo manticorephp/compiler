@@ -450,29 +450,33 @@ function openssl_pkey_export(mixed $key, #[\Manticore\Attr\RefOut] ?string &$out
     return true;
 }
 
-function openssl_sign(string $data, #[\Manticore\Attr\RefOut] ?string &$signature, mixed $private_key, mixed $algorithm = 1, int $padding = 0): bool
+function openssl_sign(string $data, #[\Manticore\Attr\RefOut] ?string &$signature, mixed $private_key, mixed $algorithm = 1, int $padding = 0, int $salt_length = -2): bool
 {
-    if ($padding !== 0) { throw new \ValueError('openssl_sign(): Argument #5 ($padding) is not supported'); }
+    if ($salt_length < -2147483648 || $salt_length > 2147483647) {
+        throw new \ValueError('openssl_sign(): Argument #6 ($salt_length) salt_length is too long');
+    }
     $priv = \__mc_ossl_priv_of($private_key, null);
     if ($priv === '') {
         throw new \ValueError('openssl_sign(): Argument #3 ($private_key) must be a valid private key');
     }
-    $sig = \__mc_ossl_sign($data, $priv, \__mc_ossl_algo_of('openssl_sign', $algorithm));
+    $sig = \__mc_ossl_sign($data, $priv, \__mc_ossl_algo_of('openssl_sign', $algorithm), $padding, $salt_length);
     if ($sig === false) { return false; }
     $signature = (string)$sig;
 
     return true;
 }
 
-function openssl_verify(string $data, string $signature, mixed $public_key, mixed $algorithm = 1, int $padding = 0): int|false
+function openssl_verify(string $data, string $signature, mixed $public_key, mixed $algorithm = 1, int $padding = 0, int $salt_length = -2): int|false
 {
-    if ($padding !== 0) { throw new \ValueError('openssl_verify(): Argument #5 ($padding) is not supported'); }
+    if ($salt_length < -2147483648 || $salt_length > 2147483647) {
+        throw new \ValueError('openssl_verify(): Argument #6 ($salt_length) salt_length is too long');
+    }
     $pub = \__mc_ossl_pub_of($public_key);
     if ($pub === '') {
         throw new \ValueError('openssl_verify(): Argument #3 ($public_key) must be a valid public key');
     }
 
-    return \__mc_ossl_verify($data, $signature, $pub, \__mc_ossl_algo_of('openssl_verify', $algorithm));
+    return \__mc_ossl_verify($data, $signature, $pub, \__mc_ossl_algo_of('openssl_verify', $algorithm), $padding, $salt_length);
 }
 
 /** RSA op $op (0 pub-enc, 1 priv-dec, 2 priv-enc, 3 pub-dec) behind the four php entry points. */

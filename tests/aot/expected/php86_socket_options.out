@@ -1,0 +1,31 @@
+server reuse=false keepalive=true linger=on idle=33 intvl=7 cnt=3
+client reuse=false keepalive=true linger=on idle=33 intvl=7 cnt=3
+bool(true)
+bool(true)
+array(1) {
+  ["socket"]=>
+  array(8) {
+    ["so_keepalive"]=>
+    bool(true)
+    ["tcp_keepidle"]=>
+    int(33)
+    ["tcp_keepintvl"]=>
+    int(7)
+    ["tcp_keepcnt"]=>
+    int(3)
+    ["so_linger"]=>
+    int(5)
+    ["so_reuseaddr"]=>
+    bool(false)
+    ["so_rcvbuf"]=>
+    int(30000)
+    ["so_sndbuf"]=>
+    int(40000)
+  }
+}
+bool(true)
+int(0)
+int(0)
+int(0)
+int(1)
+int(2)

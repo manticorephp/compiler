@@ -1,0 +1,38 @@
+--nr
+00 $3.00 – $5.00 | $3.00 | $3.00
+01 $3.00 – $5.00 | $3.00 | ~$3.00
+02 $3.00 – $5.00 | ~$3.00 | ~$3.00
+03 $3.00 – $5.00 | $3.00 – $3.00 | $3.00 – $3.00
+10 $3.00 – $5.00 | $3.00 | $3.00
+11 $3.00 – $5.00 | $3.00 | ~$3.00
+12 $3.00 – $5.00 | ~$3.00 | ~$3.00
+13 $3.00 – $5.00 | $3.00 – $3.00 | $3.00 – $3.00
+20 $3.00–5.00 | $3.00 | $3.00
+21 $3.00–5.00 | $3.00 | ~$3.00
+22 $3.00–5.00 | ~$3.00 | ~$3.00
+23 $3.00–5.00 | $3.00–3.00 | $3.00–3.00
+30 $3.00–5.00 | $3.00 | $3.00
+31 $3.00–5.00 | $3.00 | ~$3.00
+32 $3.00–5.00 | ~$3.00 | ~$3.00
+33 $3.00–5.00 | $3.00–3.00 | $3.00–3.00
+1,5–9.223.372.036.854.775.807 m
+-∞ – ∞ m NaN–1 m
+int(0)
+string(12) "U_ZERO_ERROR"
+IntlNumberRangeFormatter Object
+(
+)
+IntlException: IntlNumberRangeFormatter::createFromSkeleton(): Failed to create the number skeleton
+  [IntlNumberRangeFormatter::createFromSkeleton(): Failed to create the number skeleton: U_NUMBER_SKELETON_SYNTAX_ERROR]
+ValueError: IntlNumberRangeFormatter::createFromSkeleton(): Argument #3 ($collapse) must be one of IntlNumberRangeFormatter::COLLAPSE_AUTO, IntlNumberRangeFormatter::COLLAPSE_NONE, IntlNumberRangeFormatter::COLLAPSE_UNIT, or IntlNumberRangeFormatter::COLLAPSE_ALL
+ValueError: IntlNumberRangeFormatter::createFromSkeleton(): Argument #4 ($identityFallback) must be one of IntlNumberRangeFormatter::IDENTITY_FALLBACK_SINGLE_VALUE, IntlNumberRangeFormatter::IDENTITY_FALLBACK_APPROXIMATELY_OR_SINGLE_VALUE, IntlNumberRangeFormatter::IDENTITY_FALLBACK_APPROXIMATELY, or IntlNumberRangeFormatter::IDENTITY_FALLBACK_RANGE
+string(9) "1% – 2%"
+ValueError: IntlNumberRangeFormatter::createFromSkeleton(): Argument #2 ($locale) must be no longer than 156 characters
+IntlException: IntlNumberRangeFormatter::createFromSkeleton(): Failed to create the number skeleton
+  [IntlNumberRangeFormatter::createFromSkeleton(): Failed to create the number skeleton: U_NUMBER_SKELETON_SYNTAX_ERROR]
+Error: Trying to clone an uncloneable object of class IntlNumberRangeFormatter
+  [IntlNumberRangeFormatter::createFromSkeleton(): Failed to create the number skeleton: U_NUMBER_SKELETON_SYNTAX_ERROR]
+Exception: Serialization of 'IntlNumberRangeFormatter' is not allowed
+  [IntlNumberRangeFormatter::createFromSkeleton(): Failed to create the number skeleton: U_NUMBER_SKELETON_SYNTAX_ERROR]
+3–5 -9,223,372,036,854,775,808 – 10,000,000,000,000,000,000,000,000
+Call to private IntlNumberRangeFormatter::__construct() from global scope

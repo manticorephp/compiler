@@ -262,6 +262,9 @@ trait LowerPrelude
             // ArrayAccess, Countable and IteratorAggregate.
             $parts[] = $this->weakSrc;
         }
+        if ($this->streamErrorsSrc !== '') {
+            $parts[] = $this->streamErrorsSrc;
+        }
         // The array functions come last, because the prelude calls them too
         // (`SplQueue` slices its list, `SplDoublyLinkedList::add` splices):
         // the program's own demand decided the two flags, and a prelude file
@@ -274,7 +277,7 @@ trait LowerPrelude
                 "<?php\n" . $this->asyncSrc, "<?php\n" . $this->bufferSrc, "<?php\n" . $this->httpSrc,
                 "<?php\n" . $this->wsSrc, "<?php\n" . $this->dsSrc, "<?php\n" . $this->randomSrc,
                 "<?php\n" . $this->bcmathSrc, "<?php\n" . $this->overloadSrc,
-                "<?php\n" . $this->wsSrc, "<?php\n" . $this->dsSrc, "<?php\n" . $this->filterSrc, "<?php\n" . $this->timeSrc,
+                "<?php\n" . $this->wsSrc, "<?php\n" . $this->dsSrc, "<?php\n" . $this->filterSrc, "<?php\n" . $this->timeSrc, "<?php\n" . $this->opensslClassesSrc,
             ]);
             if (!$this->includeArrayFnsExt
                 && $own->callsAny(\Compile\Mir\PreludeDemand::definedFunctions($this->arrayFnsExtSrc))) {
@@ -362,6 +365,11 @@ trait LowerPrelude
         if ($this->timeSrc !== '') {
             $tm = \Parser\Parser::parseSource("<?php\n" . $this->timeSrc);
             foreach ($tm->statements as $s) { $stmts[] = $s; }
+        }
+        // Openssl\ (PHP 8.6 Session / Psk / OpensslException) — braced namespace, extends \Exception only.
+        if ($this->opensslClassesSrc !== '') {
+            $os = \Parser\Parser::parseSource("<?php\n" . $this->opensslClassesSrc);
+            foreach ($os->statements as $s) { $stmts[] = $s; }
         }
         // BcMath\ — braced namespace, calls the stdlib bc* functions only.
         if ($this->bcmathSrc !== '') {
@@ -1757,6 +1765,9 @@ trait LowerPrelude
             'OPENSSL_NO_PADDING' => 3,
             'OPENSSL_PKCS1_OAEP_PADDING' => 4,
             'OPENSSL_PKCS1_PSS_PADDING' => 6,
+            'OPENSSL_RSA_PSS_SALTLEN_DIGEST' => -1,
+            'OPENSSL_RSA_PSS_SALTLEN_AUTO' => -2,
+            'OPENSSL_RSA_PSS_SALTLEN_MAX' => -3,
             'OPENSSL_KEYTYPE_RSA' => 0,
             'OPENSSL_KEYTYPE_DSA' => 1,
             'OPENSSL_KEYTYPE_DH' => 2,
@@ -1828,8 +1839,8 @@ trait LowerPrelude
             'UPLOAD_ERR_PARTIAL' => 3, 'UPLOAD_ERR_NO_FILE' => 4, 'UPLOAD_ERR_NO_TMP_DIR' => 6,
             'UPLOAD_ERR_CANT_WRITE' => 7, 'UPLOAD_ERR_EXTENSION' => 8,
             // php core ints
-            'PHP_INT_SIZE' => 8, 'PHP_VERSION_ID' => 80512, 'PHP_MAJOR_VERSION' => 8,
-            'PHP_MINOR_VERSION' => 5, 'PHP_RELEASE_VERSION' => 12, 'PHP_FLOAT_DIG' => 15,
+            'PHP_INT_SIZE' => 8, 'PHP_VERSION_ID' => 80601, 'PHP_MAJOR_VERSION' => 8,
+            'PHP_MINOR_VERSION' => 6, 'PHP_RELEASE_VERSION' => 1, 'PHP_FLOAT_DIG' => 15,
             'PHP_ZTS' => 0, 'PHP_DEBUG' => 0, 'PHP_MAXPATHLEN' => 1024,
             // json flags
             'JSON_HEX_TAG' => 1, 'JSON_HEX_AMP' => 2, 'JSON_HEX_APOS' => 4,
@@ -1896,6 +1907,8 @@ trait LowerPrelude
             'STREAM_CLIENT_CONNECT' => 4, 'STREAM_CLIENT_ASYNC_CONNECT' => 2,
             'STREAM_CLIENT_PERSISTENT' => 1,
             // stream_socket_shutdown $how — php's values, equal to SHUT_RD/WR/RDWR on both hosts.
+            'STREAM_CRYPTO_STATUS_NONE' => 0, 'STREAM_CRYPTO_STATUS_WANT_READ' => 1,
+            'STREAM_CRYPTO_STATUS_WANT_WRITE' => 2,
             'STREAM_SHUT_RD' => 0, 'STREAM_SHUT_WR' => 1, 'STREAM_SHUT_RDWR' => 2,
             // stream_socket_enable_crypto methods — php's values; bit 0 selects
             // CLIENT (1) vs SERVER (0). TLS_* is the version-agnostic combination.
@@ -2017,7 +2030,7 @@ trait LowerPrelude
             'PASSWORD_DEFAULT' => '2y', 'PASSWORD_BCRYPT' => '2y', 'PASSWORD_ARGON2I' => 'argon2i',
             'PASSWORD_ARGON2ID' => 'argon2id', 'PASSWORD_ARGON2_PROVIDER' => 'standard',
             'PHP_EOL' => "\n", 'DIRECTORY_SEPARATOR' => '/', 'PATH_SEPARATOR' => ':',
-            'PHP_VERSION' => '8.5.12', 'PHP_EXTRA_VERSION' => '',
+            'PHP_VERSION' => '8.6.1', 'PHP_EXTRA_VERSION' => '',
             'PCRE_VERSION' => '10.47 2025-10-21',
             'DATE_ATOM' => 'Y-m-d\\TH:i:sP', 'DATE_COOKIE' => 'l, d-M-Y H:i:s T',
             'DATE_ISO8601' => 'Y-m-d\\TH:i:sO', 'DATE_ISO8601_EXPANDED' => 'X-m-d\\TH:i:sP',

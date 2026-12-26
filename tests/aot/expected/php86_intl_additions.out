@@ -1,0 +1,47 @@
+--kw
+string(8) "Calendar"
+string(12) "ordre de tri"
+string(3) "zzz"
+string(0) ""
+ValueError: Locale::getDisplayKeyword(): Argument #1 ($keyword) must not contain any null bytes
+string(200) "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+string(8) "calendar"
+string(8) "Calendar"
+string(20) "Phonebook Sort Order"
+string(0) ""
+string(0) ""
+string(0) ""
+string(0) ""
+bool(false)
+  [Locale::getDisplayKeywordValue(): name too long: U_ILLEGAL_ARGUMENT_ERROR]
+string(0) ""
+string(23) "Buddhistischer Kalender"
+ValueError: locale_get_display_keyword_value(): Argument #1 ($locale) must not contain any null bytes
+--skel
+string(8) "yyyyMMdd"
+string(3) "yMd"
+string(17) "yMMMEEEdHHmmsszzz"
+string(10) "yMMMEdHmsz"
+string(0) ""
+string(0) ""
+string(2) "ah"
+string(2) "ah"
+bool(false)
+  [IntlDatePatternGenerator::getSkeleton(): Pattern is not a valid UTF-8 string: U_INVALID_CHAR_FOUND]
+bool(false)
+  [IntlDatePatternGenerator::getBaseSkeleton(): Pattern is not a valid UTF-8 string: U_INVALID_CHAR_FOUND]
+string(4) "MMdd"
+string(2) "Md"
+string(3) "LLL"
+string(3) "LLL"
+string(4) "QQQQ"
+string(4) "QQQQ"
+--spoof
+string(6) "paypal"
+string(6) "paypal"
+string(0) ""
+bool(false)
+  [Spoofchecker::getSkeleton(): Failed to convert input string to UTF-16: U_INVALID_CHAR_FOUND]
+Spoofchecker::getBidiSkeleton(): Argument #1 ($direction) must be either Spoofchecker::LTR or Spoofchecker::RTL
+Spoofchecker::areBidiConfusable(): Argument #1 ($direction) must be either Spoofchecker::LTR or Spoofchecker::RTL
+bool(true)

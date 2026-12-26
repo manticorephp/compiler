@@ -462,6 +462,9 @@ final class LowerFromAst implements Pass
     /** Io\Poll — DEMAND-GATED (empty unless the program mentions it). Namespaced
      *  class tree in braced `namespace {}` blocks. */
     public string $ioPollSrc = '';
+
+    /** Source of `prelude/stream_errors.php` (PHP 8.6 stream error API); DEMAND-GATED. */
+    public string $streamErrorsSrc = '';
     /** Error / exception handlers + the shutdown queue — DEMAND-GATED. Non-empty
      *  also means main() gets the atexit trampoline and the uncaught path
      *  consults a user handler; {@see needsErrorHandlers}. */
@@ -550,6 +553,8 @@ final class LowerFromAst implements Pass
     /** ext/openssl, the certificate-reading half — DEMAND-GATED. Pure DER, no
      *  libcrypto; carries OpenSSLAsymmetricKey, so closed-world analysis wants it. */
     public string $opensslSrc = '';
+    /** `Openssl\` classes (prelude/openssl_classes.php) — DEMAND-GATED on the `Openssl` namespace segment. */
+    public string $opensslClassesSrc = '';
     /** ext/intl over the host ICU (prelude/intl.php) — DEMAND-GATED; links libicu. */
     public string $intlSrc = '';
     /** WeakMap + WeakReference (prelude/weak.php) — DEMAND-GATED on either

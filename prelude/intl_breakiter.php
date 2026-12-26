@@ -68,9 +68,6 @@ function __mc_icu_utext_moveIndex32(\Ffi\Ptr $ut, #[\Ffi\CType('int')] int $delt
 function __mc_icu_utext_clone(\Ffi\Ptr $dest, \Ffi\Ptr $src, #[\Ffi\CType('int')] int $deep,
     #[\Ffi\CType('int')] int $readOnly, \Ffi\Ptr $err): \Ffi\Ptr {}
 
-#[\Ffi\Library('icuuc'), \Ffi\Symbol('u_getVersion')]
-function __mc_icu_u_getVersion(\Ffi\Ptr $v): void {}
-
 /**
  * A malloc'd copy of a string ICU keeps pointing into (a break iterator's text, compiled
  * rules), freed with the last object holding it — a clone shares it, as Zend's zval does.
@@ -101,10 +98,7 @@ final class __McIcuBytes
 function __mc_brk_type_name(bool $codePoint): string
 {
     if ($codePoint) { return "N3PHP22CodePointBreakIteratorE"; }
-    $v = \__mc_icu_malloc(4);
-    \__mc_icu_u_getVersion($v);
-    $ns = "icu_" . (string)\peek_u8($v, 0);
-    \__mc_icu_free($v);
+    $ns = "icu_" . (string)\__mc_icu_major();
     return "N" . (string)\strlen($ns) . $ns . "22RuleBasedBreakIteratorE";
 }
 
@@ -365,8 +359,7 @@ class IntlBreakIterator implements IteratorAggregate
     {
         $fn = "IntlBreakIterator::getLocale";
         if ($type !== 0 && $type !== 1) {
-            \__mc_intl_fail($fn, "invalid locale type", 1);
-            return false;
+            throw new \ValueError($fn . "(): Argument #1 (\$type) must be either Locale::ACTUAL_LOCALE or Locale::VALID_LOCALE");
         }
         $this->__mcReset();
         if ($this->__mcCodePoint) { return ""; }

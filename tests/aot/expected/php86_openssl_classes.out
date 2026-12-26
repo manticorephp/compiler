@@ -1,0 +1,41 @@
+int(32)
+string(64) "0bf7dc185d9e7c936fc9c0eec58154e5d7cf17480f4edeb70c1d9867000ece13"
+bool(true)
+int(7200)
+int(1798185380)
+string(7) "TLSv1.3"
+string(22) "TLS_AES_256_GCM_SHA384"
+bool(true)
+int(7200)
+bool(true)
+bool(true)
+int(1169)
+string(32) "64de11ebd82c382d5d668e0b11eb2c34"
+bool(true)
+bool(true)
+string(32) "cdceaab70e7c2509f181f139f524475b"
+bool(true)
+bool(true)
+string(22) "TLS_AES_256_GCM_SHA384"
+array(1) {
+  [0]=>
+  string(3) "pem"
+}
+Openssl\OpensslException: Failed to import session data
+Openssl\OpensslException: Failed to import session data
+ValueError: Openssl\Session::import(): Argument #2 ($format) must be OPENSSL_ENCODING_DER or OPENSSL_ENCODING_PEM
+ValueError: Openssl\Session::export(): Argument #1 ($format) must be OPENSSL_ENCODING_DER or OPENSSL_ENCODING_PEM
+Error: Cannot directly construct Openssl\Session, use Openssl\Session::import() or TLS session callbacks
+Error: Cannot call Openssl\Session::__unserialize() on an already-initialized session
+Openssl\OpensslException: Invalid serialization data
+Openssl\OpensslException: Failed to unserialize session
+string(6) "secret"
+string(7) "client1"
+int(256)
+int(128)
+NULL
+ValueError: Openssl\Psk::__construct(): Argument #1 ($psk) must not be empty
+ValueError: Openssl\Psk::__construct(): Argument #1 ($psk) must not exceed 256 bytes
+ValueError: Openssl\Psk::__construct(): Argument #2 ($identity) must not exceed 128 bytes
+Openssl\OpensslException: boom
+bool(true)

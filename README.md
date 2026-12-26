@@ -1,6 +1,6 @@
 # Manticore
 
-Self-hosted PHP-to-native AOT compiler. Compiles a large subset of PHP 8.5+ to
+Self-hosted PHP-to-native AOT compiler. Compiles a large subset of PHP 8.6+ to
 standalone native binaries (arm64 / x86_64) through LLVM IR — no PHP runtime, no
 interpreter, no extension loader. **The compiler is written in PHP and compiles itself
 to a byte-identical fixpoint.**

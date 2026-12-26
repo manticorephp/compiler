@@ -1,0 +1,173 @@
+array(0) {
+}
+Error Auto
+  warning: fopen(): Failed to open stream: No such file or directory
+bool(false)
+  last n=0
+Error None
+  warning: fopen(): Failed to open stream: No such file or directory
+bool(false)
+  last n=0
+Error NonTerminating
+  warning: fopen(): Failed to open stream: No such file or directory
+bool(false)
+  last n=0
+Error Terminating
+  warning: fopen(): Failed to open stream: No such file or directory
+bool(false)
+  last n=1
+    OpenFailed | plainfile | 2 | true | Failed to open stream: No such file or directory
+Error All
+  warning: fopen(): Failed to open stream: No such file or directory
+bool(false)
+  last n=1
+    OpenFailed | plainfile | 2 | true | Failed to open stream: No such file or directory
+Exception Auto
+  StreamException: Failed to open stream: No such file or directory (21) 1
+  last n=0
+Exception None
+  StreamException: Failed to open stream: No such file or directory (21) 1
+  last n=0
+Exception NonTerminating
+  StreamException: Failed to open stream: No such file or directory (21) 1
+  last n=0
+Exception Terminating
+  StreamException: Failed to open stream: No such file or directory (21) 1
+  last n=1
+    OpenFailed | plainfile | 2 | true | Failed to open stream: No such file or directory
+Exception All
+  StreamException: Failed to open stream: No such file or directory (21) 1
+  last n=1
+    OpenFailed | plainfile | 2 | true | Failed to open stream: No such file or directory
+Silent Auto
+bool(false)
+  last n=1
+    OpenFailed | plainfile | 2 | true | Failed to open stream: No such file or directory
+Silent None
+bool(false)
+  last n=0
+Silent NonTerminating
+bool(false)
+  last n=0
+Silent Terminating
+bool(false)
+  last n=1
+    OpenFailed | plainfile | 2 | true | Failed to open stream: No such file or directory
+Silent All
+bool(false)
+  last n=1
+    OpenFailed | plainfile | 2 | true | Failed to open stream: No such file or directory
+handler
+  warning: fopen(): Failed to open stream: No such file or directory
+  cb n=1
+    OpenFailed | plainfile | 2 | true | Failed to open stream: No such file or directory
+bool(false)
+  cb n=1
+    OpenFailed | plainfile | 2 | true | Failed to open stream: No such file or directory
+bool(false)
+  caught
+kept until the next failure
+  last n=1
+    OpenFailed | plainfile | 2 | true | Failed to open stream: No such file or directory
+  last n=1
+    OpenFailed | plainfile | 2 | true | Failed to open stream: File exists
+fopen php
+  warning: fopen(): Failed to open stream: operation failed
+bool(false)
+  last n=1
+    OpenFailed | PHP | 2 | true | Failed to open stream: operation failed
+  Failed to open stream: operation failed (21)
+file_get_contents
+  warning: file_get_contents(): Failed to open stream: No such file or directory
+bool(false)
+  last n=1
+    OpenFailed | plainfile | 2 | true | Failed to open stream: No such file or directory
+  Failed to open stream: No such file or directory (21)
+file_put_contents
+  warning: file_put_contents(): Failed to open stream: No such file or directory
+bool(false)
+  last n=1
+    OpenFailed | plainfile | 2 | true | Failed to open stream: No such file or directory
+  Failed to open stream: No such file or directory (21)
+file
+  warning: file(): Failed to open stream: No such file or directory
+bool(false)
+  last n=1
+    OpenFailed | plainfile | 2 | true | Failed to open stream: No such file or directory
+  Failed to open stream: No such file or directory (21)
+readfile
+  warning: readfile(): Failed to open stream: No such file or directory
+bool(false)
+  last n=1
+    OpenFailed | plainfile | 2 | true | Failed to open stream: No such file or directory
+  Failed to open stream: No such file or directory (21)
+copy
+  warning: copy(): Failed to open stream: No such file or directory
+bool(false)
+  last n=1
+    OpenFailed | plainfile | 2 | true | Failed to open stream: No such file or directory
+  Failed to open stream: No such file or directory (21)
+opendir
+  warning: opendir(): Failed to open directory: No such file or directory
+bool(false)
+  last n=1
+    OpenFailed | plainfile | 2 | true | Failed to open directory: No such file or directory
+  Failed to open directory: No such file or directory (21)
+unlink
+  warning: unlink(): No such file or directory
+bool(false)
+  last n=1
+    UnlinkFailed | plainfile | 2 | true | No such file or directory
+  No such file or directory (24)
+mkdir
+  warning: mkdir(): No such file or directory
+bool(false)
+  last n=1
+    MkdirFailed | plainfile | 2 | true | No such file or directory
+  No such file or directory (26)
+mkdir exists
+  warning: mkdir(): File exists
+bool(false)
+  last n=1
+    MkdirFailed | plainfile | 2 | true | File exists
+  File exists (26)
+rmdir
+  warning: rmdir(): No such file or directory
+bool(false)
+  last n=1
+    RmdirFailed | plainfile | 2 | true | No such file or directory
+  No such file or directory (27)
+rename
+  warning: rename(): No such file or directory
+bool(false)
+  last n=1
+    RenameFailed | plainfile | 2 | true | No such file or directory
+  No such file or directory (25)
+bad options
+  stream context option 'error_mode' must be of type StreamErrorMode
+  stream context option 'error_store' must be of type StreamErrorStore
+  warning: fopen(): Failed to open stream: No such file or directory
+  stream error handler must be a valid callback, function "nope" not found or invalid function name
+array(1) {
+  ["stream"]=>
+  array(1) {
+    ["error_mode"]=>
+    enum(StreamErrorMode::Silent)
+  }
+}
+  last n=0
+array(0) {
+}
+string(1) "a"
+int(3)
+bool(true)
+int(78)
+enum(StreamErrorCode::None)
+enum(StreamErrorCode::UserspaceCallFailed)
+context parameters
+int(1)
+bool(true)
+bool(false)
+int(3)
+int(5)
+string(8) "23456789"

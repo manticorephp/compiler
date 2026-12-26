@@ -5099,6 +5099,8 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
     // Io\Poll (PHP 8.6 fd-readiness multiplexer) — DEMAND-GATED, namespaced class
     // tree (braced namespaces isolate it in the prelude blob).
     $ioPollSrc = prelude_src_or_empty("io_poll.php");
+    // PHP 8.6 stream error API — DEMAND-GATED.
+    $streamErrorsSrc = prelude_src_or_empty("stream_errors.php");
     // Error / exception handlers + the shutdown queue. Gated on a CALL, like
     // array_fns: the handlers hold CALLABLES, so the file cannot live in the
     // stdlib .o, and a program that never touches them must not carry the
@@ -5208,6 +5210,7 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
     $tokenizerSrc = prelude_src_or_empty("tokenizer.php");
     $tokenizerApiSrc = prelude_src_or_empty("tokenizer_api.php");
     $opensslSrc = prelude_src_or_empty("openssl_x509.php");
+    $opensslClassesSrc = prelude_src_or_empty("openssl_classes.php");
     $intlSrc = prelude_src_or_empty("intl.php");
     $weakSrc = prelude_src_or_empty("weak.php");
     \Compile\Stats::step('prelude read (all files)', $statT, -1, -1);
@@ -5304,6 +5307,11 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
     // `new \Io\Poll\Context`, a `use Io\Poll\...`, or `new StreamPollHandle` all
     // mention one of these identifiers.
     $useIoPoll = $demand->mentionsAny(['StreamPollHandle', 'Poll', 'IoException']);
+    // The `error_handler` context option alone names no class of the API.
+    $useStreamErrors = $demand->mentionsAny(['StreamError', 'StreamException', 'StreamErrorMode', 'StreamErrorStore',
+            'StreamErrorCode', 'stream_last_errors', 'stream_clear_errors'])
+        || ($demand->mentions('error_handler:literal')
+            && $demand->callsAny(['stream_context_create', 'stream_context_set_option', 'stream_context_set_options']));
     // The error/shutdown family. `trigger_error` is included even though the
     // lowering rewrites it to `__mc_trigger_error` — the gate reads the SOURCE,
     // which still spells the php name.
@@ -5401,6 +5409,7 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
     $useBcmath = $demand->mentions('BcMath');
     $useTime = ($demand->dynClassLookup() && !CompileArgs::$emitLibrary)
         || $demand->mentionsAny(['Duration', 'TimeException']);
+    $useOpensslClasses = ($demand->dynClassLookup() && !CompileArgs::$emitLibrary) || $demand->mentions('Openssl');
     $useSortDirection = $demand->mentions('SortDirection');
     $useOverload = $useBcmath || $demand->mentions('Overloadable');
     // Filter\ exceptions are UNCONDITIONAL: the stdlib's filter_var() throws one by name
@@ -5439,6 +5448,8 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         $useIoPoll = true;
         $usePcntl = true;
     }
+    // Context::wait() takes a Time\Duration.
+    if ($useIoPoll) { $useTime = true; }
     if ($useSession) {
         // ext/session is built ON the request seam (setcookie, headers_sent,
         // Manticore\Sapi\Context::$empty) and on the shutdown queue (the implicit
@@ -5718,6 +5729,7 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
     $intlFamilies = [
         "intl_collator.php" => ['Collator', 'ULOC_ACTUAL_LOCALE', 'ULOC_VALID_LOCALE'],
         "intl_numfmt.php" => ['NumberFormatter'],
+        "intl_numrange.php" => ['IntlNumberRangeFormatter'],
         "intl_translit.php" => ['Transliterator'],
         "intl_locale.php" => ['Locale'],
         "intl_char.php" => ['IntlChar'],
@@ -6002,6 +6014,7 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         // the native backend has its own \Fiber (prelude/native/fiber.php, from the stdlib unit by demand)
         $lower->fiberSrc = $useFiber && CompileArgs::$backend !== "native" ? $fiberSrc : "";
         $lower->ioPollSrc = $useIoPoll ? $ioPollSrc : "";
+        $lower->streamErrorsSrc = $useStreamErrors ? $streamErrorsSrc : "";
         $lower->errorsSrc = $useErrors ? $errorsSrc : "";
         $lower->obSrc = $useOb ? $obSrc : "";
         $lower->autoloadSrc = $useAutoload ? $autoloadSrc : "";
@@ -6035,6 +6048,7 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         $lower->tokenizerSrc = $useTokenizer ? $tokenizerSrc : "";
         $lower->tokenizerApiSrc = $useTokenizer ? $tokenizerApiSrc : "";
         $lower->opensslSrc = $useOpenssl ? $opensslSrc : "";
+        $lower->opensslClassesSrc = $useOpensslClasses ? $opensslClassesSrc : "";
         $lower->intlSrc = ($useIntl ? $intlSrc : "") . $intlPicked;
         $lower->weakSrc = $useWeak ? $weakSrc : "";
         $lower->backtraceSrc = $backtraceSrc;

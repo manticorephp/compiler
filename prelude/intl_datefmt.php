@@ -56,6 +56,10 @@ function __mc_icu_udatpg_close(\Ffi\Ptr $dtpg): void {}
 function __mc_icu_udatpg_getSkeleton(\Ffi\Ptr $dtpg, \Ffi\Ptr $pattern, #[\Ffi\CType('int')] int $len,
     \Ffi\Ptr $out, #[\Ffi\CType('int')] int $cap, \Ffi\Ptr $err): int { return 0; }
 
+#[\Ffi\Library('icui18n'), \Ffi\Symbol('udatpg_getBaseSkeleton'), \Ffi\CType('int')]
+function __mc_icu_udatpg_getBaseSkeleton(\Ffi\Ptr $dtpg, \Ffi\Ptr $pattern, #[\Ffi\CType('int')] int $len,
+    \Ffi\Ptr $out, #[\Ffi\CType('int')] int $cap, \Ffi\Ptr $err): int { return 0; }
+
 #[\Ffi\Library('icui18n'), \Ffi\Symbol('udatpg_getBestPattern'), \Ffi\CType('int')]
 function __mc_icu_udatpg_getBestPattern(\Ffi\Ptr $dtpg, \Ffi\Ptr $skeleton, #[\Ffi\CType('int')] int $len,
     \Ffi\Ptr $out, #[\Ffi\CType('int')] int $cap, \Ffi\Ptr $err): int { return 0; }
@@ -578,6 +582,11 @@ class IntlDateFormatter
     {
         // php counts any passed variable as given — an undefined one reads as 0.
         if (!$given) { return 0; }
+        if ($offset !== null && !\is_scalar($offset) || \is_string($offset) && !\is_numeric($offset)) {
+            // `$offset` is argument #2 of a method, #3 of its datefmt_* function.
+            throw new \TypeError($fn . "(): Argument #" . (\str_contains($fn, "::") ? 2 : 3)
+                . " (\$offset) must be of type int, " . \get_debug_type($offset) . " given");
+        }
         $p = (int)$offset;
         if ($p > 2147483647 || $p < -2147483648) {
             \__mc_intl_fail($fn, "String index is out of valid range.", 1);
@@ -950,6 +959,35 @@ class IntlDatePatternGenerator
     public function __debugInfo(): array
     {
         return [];
+    }
+
+    public static function getSkeleton(string $pattern): string|false
+    {
+        return self::__mcSkeleton("IntlDatePatternGenerator::getSkeleton", $pattern, false);
+    }
+
+    public static function getBaseSkeleton(string $pattern): string|false
+    {
+        return self::__mcSkeleton("IntlDatePatternGenerator::getBaseSkeleton", $pattern, true);
+    }
+
+    private static function __mcSkeleton(string $fn, string $pattern, bool $base): string|false
+    {
+        \__mc_intl_reset();
+        $u = \__mc_icu_to16($pattern);
+        if ($u === null) {
+            \__mc_intl_fail($fn, "Pattern is not a valid UTF-8 string", 10);
+            return false;
+        }
+        $out = \__mc_icu_uchars(fn(\Ffi\Ptr $b, int $c, \Ffi\Ptr $e): int => $base
+            ? \__mc_icu_udatpg_getBaseSkeleton(\int_to_ptr(0), $u->buf, $u->len, $b, $c, $e)
+            : \__mc_icu_udatpg_getSkeleton(\int_to_ptr(0), $u->buf, $u->len, $b, $c, $e));
+        \__mc_icu_free($u->buf);
+        if ($out === null) {
+            \__mc_intl_fail($fn, "Error getting skeleton", __McIcuStatus::$code);
+            return false;
+        }
+        return $out;
     }
 
     public function getBestPattern(string $skeleton): string|false
