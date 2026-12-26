@@ -1827,10 +1827,6 @@ trait LowerObjects
             return $args;
         }
         $vp = $fd->params[\count($fd->params) - 1];
-        if (\count($args) === $np && $args[$np - 1] instanceof \Compile\Mir\ArrayLit) {
-            // (already packed by the front end)
-            return $args;
-        }
         $el = $vp->type->element ?? Type::cell();
         /** @var \Compile\Mir\ArrayElement_[] $els */
         $els = [];
