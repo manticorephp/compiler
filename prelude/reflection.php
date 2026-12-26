@@ -328,10 +328,16 @@ function get_defined_constants(bool $categorize = false): array
 function class_implements(object|string $objectOrClass, bool $autoload = true): array|false
 {
     $name = \is_object($objectOrClass) ? \get_class($objectOrClass) : $objectOrClass;
+    // the class set is fixed, so a found name keeps its answer
+    /** @var array<string, array<string, string>> $memo */
+    static $memo = [];
+    if (isset($memo[$name])) { return $memo[$name]; }
     if (!\class_exists($name) && !\interface_exists($name) && !\trait_exists($name)) { return false; }
     $names = (new \ReflectionClass($name))->getInterfaceNames();
     $out = [];
     foreach ($names as $iface) { $out[$iface] = $iface; }
+
+    $memo[$name] = $out;
 
     return $out;
 }
@@ -378,6 +384,10 @@ function get_mangled_object_vars(object $object): array
 function class_parents(object|string $objectOrClass, bool $autoload = true): array|false
 {
     $name = \is_object($objectOrClass) ? \get_class($objectOrClass) : $objectOrClass;
+    // the class set is fixed, so a found name keeps its answer
+    /** @var array<string, array<string, string>> $memo */
+    static $memo = [];
+    if (isset($memo[$name])) { return $memo[$name]; }
     if (!\class_exists($name) && !\interface_exists($name) && !\trait_exists($name)) { return false; }
     $out = [];
     $rc = new \ReflectionClass($name);
@@ -387,6 +397,8 @@ function class_parents(object|string $objectOrClass, bool $autoload = true): arr
         $out[$pn] = $pn;
         $p = $p->getParentClass();
     }
+
+    $memo[$name] = $out;
 
     return $out;
 }

@@ -55,6 +55,13 @@ final class __NatAlias
 {
     /** @var array<string, int> */
     public static array $m = [];
+
+    /**
+     * __nat_is_a_str answers, 1 yes / 2 no, by strictness, subject and target as spelled. The class set is fixed,
+     * so only a new alias can change one.
+     * @var array<int, array<string, array<string, int>>>
+     */
+    public static array $isa = [];
 }
 
 /** class_alias(): a second name every registry lookup answers for an existing class (a closed world mints none). */
@@ -65,6 +72,7 @@ function __nat_class_alias(string $class, string $alias, bool $autoload = true):
         return false;
     }
     __NatAlias::$m[strtolower(ltrim($alias, '\\'))] = $h;
+    __NatAlias::$isa = [];
     return true;
 }
 
@@ -157,8 +165,31 @@ function __nat_class_exists(string $name, int $kind): bool
 /** is_a / is_subclass_of of a class-name subject ($strict: not the class itself), over the registry. */
 function __nat_is_a_str(string $c, string $t, bool $strict): bool
 {
+    $k = $strict ? 1 : 0;
+    $hit = __NatAlias::$isa[$k][$c][$t] ?? 0;
+    if ($hit !== 0) {
+        return $hit === 1;
+    }
     $h = __nat_refl_find(ltrim($c, '\\'));
+    if ($h === 0) {
+        return false;
+    }
+    $yes = __nat_is_a_walk($h, $t, $strict);
+    // ponytail: targets past 256 per subject are walked each time, not cached
+    if (count(__NatAlias::$isa[$k][$c] ?? []) < 256) {
+        __NatAlias::$isa[$k][$c][$t] = $yes ? 1 : 2;
+    }
+    return $yes;
+}
+
+/** The walk behind __nat_is_a_str, from record `$h` up the parent chain; `$t` may be an alias. */
+function __nat_is_a_walk(int $h, string $t, bool $strict): bool
+{
     $lt = strtolower(ltrim($t, '\\'));
+    $alias = __NatAlias::$m[$lt] ?? 0;
+    if ($alias !== 0) {
+        $lt = strtolower(__mc_refl_name($alias));
+    }
     $first = true;
     while ($h !== 0) {
         if (!($strict && $first) && strtolower(__mc_refl_name($h)) === $lt) {
@@ -385,14 +416,15 @@ function __nat_is_a_any(mixed $x, mixed $t, bool $allowStr, bool $strict): bool
         throw new Error('Class name must be a valid object or a string');
     }
     if (is_object($x)) {
+        if (__nat_is_a_str(get_class($x), $t, $strict)) {
+            return true;
+        }
         if ($x instanceof \UnitEnum) {
             // an enum's implicit interfaces are not in its record
             $lt = strtolower(ltrim($t, '\\'));
-            if ($lt === 'unitenum' || ($lt === 'backedenum' && $x instanceof \BackedEnum)) {
-                return true;
-            }
+            return $lt === 'unitenum' || ($lt === 'backedenum' && $x instanceof \BackedEnum);
         }
-        return __nat_is_a_str(get_class($x), $t, $strict);
+        return false;
     }
     if ($allowStr && is_string($x)) {
         return __nat_is_a_str($x, $t, $strict);

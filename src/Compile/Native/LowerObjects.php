@@ -1689,7 +1689,7 @@ trait LowerObjects
             return true;
         }
         if ($arm instanceof \Compile\Mir\Call) {
-            return $flavor === 'str' || isset($this->callees[$arm->function]);
+            return $flavor === 'str' || isset($this->callees[$arm->function]) || $this->own->classifyTemp($arm) > 0;
         }
         if ($k === Node::KIND_CAST && $arm->type->kind === Type::KIND_STRING) {
             return $this->freshStr($arm);
@@ -1827,10 +1827,6 @@ trait LowerObjects
             return $args;
         }
         $vp = $fd->params[\count($fd->params) - 1];
-        if (\count($args) === $np && $args[$np - 1] instanceof \Compile\Mir\ArrayLit) {
-            // (already packed by the front end)
-            return $args;
-        }
         $el = $vp->type->element ?? Type::cell();
         /** @var \Compile\Mir\ArrayElement_[] $els */
         $els = [];
