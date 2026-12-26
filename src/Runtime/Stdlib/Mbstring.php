@@ -838,10 +838,10 @@ function mb_strrchr(string $haystack, string $needle, bool $before_needle = fals
 
 function mb_substr_count(string $haystack, string $needle, ?string $encoding = null): int
 {
-    $enc = \__mc_mb_enc($encoding, "mb_substr_count", 3);
     if ($needle === "") {
         throw new \ValueError("mb_substr_count(): Argument #2 (\$needle) must not be empty");
     }
+    $enc = \__mc_mb_enc($encoding, "mb_substr_count", 3);
     $n = \__mc_mb_fast($needle, $enc, "UTF-8", true);
     if ($n === "") {
         throw new \ValueError("mb_substr_count(): Argument #2 (\$needle) must not be empty");
