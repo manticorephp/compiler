@@ -390,7 +390,7 @@ final class Monomorphize implements Pass
             // nothing left to choose.
             if ($p->cellArg) { continue; }
             // A docblock element claim is the contract: a site whose array breaks it meets the TypeError (TypeCheck at the
-            // site, or the claim check at entry of a param a cell site floored), not a clone typed by that site. A site
+            // site; a param a cell site floored reads cells, as php does), not a clone typed by that site. A site
             // whose elements php would coerce (`int[]` into `string[]`) still gets its clone.
             if ($p->docElemClaim && !$p->byRef && !$this->claimCoercedAt($p, $idx, $calls)) { continue; }
             // A dimension is either an erased-array param receiving a concrete

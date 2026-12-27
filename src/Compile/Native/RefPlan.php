@@ -84,11 +84,17 @@ final class RefPlan
     /** @var array<string, bool> `$r = &f()` targets bound to a slot's box (Program::$cellRet): a cell whatever the call's type */
     public array $cellRetBound = [];
 
+    private function callee(string $name): ?FunctionDef
+    {
+        return ($this->calleeOf)($name);
+    }
+
     /**
-     * @param array<string, FunctionDef> $callees
+     * @param \Closure $calleeOf (string): ?FunctionDef -- a lookup, not the map: passed as an array, the whole
+     *     program's callee map was converted into a copy for every function lowered
      * @param \Closure $targets (Node): FunctionDef[] -- the bodies a method / static / constructor call can reach
      */
-    public function __construct(private FunctionDef $fd, private array $callees, private \Closure $targets, int $capN = 0)
+    public function __construct(private FunctionDef $fd, private \Closure $calleeOf, private \Closure $targets, int $capN = 0)
     {
         foreach ($fd->params as $i => $p) {
             if ($p->byRef) {
@@ -256,7 +262,8 @@ final class RefPlan
         } elseif ($n instanceof RefBind_) {
             // (the call node in a local: a dynamic call's argument a target might take by reference is then a variable)
             $bound = $n->call;
-            $fds = $bound instanceof Call ? (isset($this->callees[$bound->function]) ? [$this->callees[$bound->function]] : [])
+            $one = $bound instanceof Call ? $this->callee($bound->function) : null;
+            $fds = $bound instanceof Call ? ($one !== null ? [$one] : [])
                 : ($this->targets)($bound);
             $ok = $fds !== [];
             foreach ($fds as $tfd) {
@@ -381,8 +388,8 @@ final class RefPlan
             if ($n->type->kind !== Type::KIND_NULL) {
                 $this->binding[$n->name] ??= $n->type;
             }
-        } elseif ($n instanceof Call && isset($this->callees[$n->function])) {
-            $this->byRefArgs($this->callees[$n->function], 0, $n->args, $byRefArgs);
+        } elseif ($n instanceof Call && ($fn = $this->callee($n->function)) !== null) {
+            $this->byRefArgs($fn, 0, $n->args, $byRefArgs);
         } elseif ($n instanceof MethodCall_ || $n instanceof StaticCall_ || $n instanceof NewObj) {
             // (the site in a local of its own: a dynamic call's argument a target might take by reference is then that local, not `$n`)
             $site = $n;

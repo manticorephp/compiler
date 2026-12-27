@@ -1,7 +1,7 @@
 <?php
 // A docblock array element claim is checked on every path: values that break it raise the TypeError (at the site, or
-// at entry of a param a cell site floored) on a direct call as on a dynamic one; values that keep it pass unchanged.
-// Hand-written expected: php does not check docblocks.
+// where the array is converted to the claimed type) - a param a cell site floored reads cells, as php does.
+// The expected output is php's: the class only, the two backends word a conversion error differently.
 final class Rows
 {
     /** @param array<int, int[]> $rows */
@@ -30,7 +30,7 @@ function attempt(callable $f): void
     try {
         echo $f(), "\n";
     } catch (\TypeError $e) {
-        echo 'TypeError: ', $e->getMessage(), "\n";
+        echo \get_class($e), "\n";
     }
 }
 

@@ -139,6 +139,11 @@ function __mc_date_fmt(string $fmt, int $ts, int $us, int $zid, string $zname, i
     $n = \strlen($fmt);
     for ($i = 0; $i < $n; $i++) {
         $c = \ord($fmt[$i]);
+        // every specifier is a letter: a separator does not walk the chain
+        if ($c !== 92 && ($c < 65 || $c > 122 || ($c > 90 && $c < 97))) {
+            $out = $out . $fmt[$i];
+            continue;
+        }
         if ($c === 92) {
             // Escape: emit the next byte verbatim. Must happen here, in the
             // scanner, or an escaped specifier is indistinguishable from a real

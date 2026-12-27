@@ -68,7 +68,7 @@ trait LowerRefs
     {
         RefPlan::$dynRef = self::dynRefPos($fd);
         RefPlan::$dynRefClosure = self::dynRefPos($fd, true);
-        $this->rp = new RefPlan($fd, $this->callees, $this->refTargets(...), \count(self::closureCaps($fd) ?? []));
+        $this->rp = new RefPlan($fd, $this->calleeOf(...), $this->refTargets(...), \count(self::closureCaps($fd) ?? []));
         $this->refAddr = [];
         $this->refOwn = [];
         $this->thunkOwn = [];
@@ -81,6 +81,11 @@ trait LowerRefs
         $this->postPt = [];
         $this->postNull = [];
         $this->paramBoxes = [];
+    }
+
+    private function calleeOf(string $name): ?FunctionDef
+    {
+        return $this->callees[$name] ?? null;
     }
 
     /** One owed copy-back: an S local (`$name`) or a conversion (`$name` = '', {@see refConvert}). */

@@ -1330,7 +1330,6 @@ final class Lower
                 $this->cellRetain($this->locals[$p->name]);
             }
         }
-        $this->claimChecks($fd, $first);
         if ($fd->name === '__main') {
             $this->globalRuntimeInits();
         }
@@ -4294,7 +4293,7 @@ final class Lower
             }
             $next = $this->f->newBlock();
             if ($str) {
-                $eq = $this->call(ArrayRuntime::STR_EQ, [$s, $this->expr($arm->value)], 'i');
+                $eq = $this->strEqLit($s, $this->expr($arm->value), $arm->value instanceof StringConst ? $arm->value->value : null);
                 $this->emit(new LirOp('cbr', -1, [$eq], 0, true, '', 'ne', $entry[$i]->id, $next->id));
             } else {
                 $this->emit(new LirOp('cbr', -1, [$s, $this->expr($arm->value)], 0, false, '', 'eq', $bodies[$i]->id, $next->id));
@@ -4534,7 +4533,7 @@ final class Lower
         }
         if ($sk === 's') {
             $v = $this->expr($c);
-            $r = $this->call(ArrayRuntime::STR_EQ, [$s, $v], 'i');
+            $r = $this->strEqLit($s, $v, $c instanceof StringConst ? $c->value : null);
             if ($this->freshStr($c)) {
                 $this->release($v);
             }
