@@ -153,14 +153,6 @@ final class Lower
         return $c === 'Iterator' || $c === 'Generator' || $ct->isA($c, 'Iterator') || ($ct->isInterface($c) && $ct->ifaceExtends($c, 'Iterator'));
     }
 
-    /** A callee no emitter builtin, routed helper or native intrinsic answers: under `--allow-undefined-traps`, a trap when nothing defines it. */
-    private static function trapCallee(string $fn): bool
-    {
-        return !isset(self::BUILTIN_SET[$fn]) && NbufRuntime::op($fn) === '' && HmapRuntime::op($fn) === '' && !self::reflNat($fn) && !isset(self::NAT[$fn])
-            && !isset(self::GEN_NAT[$fn]) && !isset(self::FIB_NAT[$fn]) && self::routeOf($fn) === ''
-            && (self::$trapBuiltins || !\in_array(\strtolower(\ltrim($fn, '\\')), \Compile\Mir\UndefinedFunctionScan::BUILTIN_NAMES, true));
-    }
-
     private static function routeOf(string $fn): string
     {
         $at = \strpos($fn, '$mono$');
@@ -732,10 +724,14 @@ final class Lower
                     }
                     if ($n instanceof Call && (!isset(self::BUILTIN_SET[$n->function]) || self::checkedKernel($n->function)) && NbufRuntime::op($n->function) === '' && HmapRuntime::op($n->function) === '' && !self::reflNat($n->function) && !isset(self::NAT[$n->function]) && !isset(self::GEN_NAT[$n->function]) && !isset(self::FIB_NAT[$n->function]) && !$routed) {
                         $callee = $n->function;
-                        if (!isset($byName[$callee]) && !$collect && \Manticore\CompileArgs::$allowUndefinedTraps
-                            && (self::$trapBuiltins || !\in_array(\strtolower(\ltrim($callee, '\\')), \Compile\Mir\UndefinedFunctionScan::BUILTIN_NAMES, true))) {
-                            // `--allow-undefined-traps`: a function nothing defines (no unit, no stdlib body, no emitter
-                            // builtin) is php's run-time "Call to undefined function" ({@see userCall})
+                        $builtin = !$collect && !isset($byName[$callee])
+                            && \in_array(\strtolower(\ltrim($callee, '\\')), \Compile\Mir\UndefinedFunctionScan::BUILTIN_NAMES, true);
+                        if (!isset($byName[$callee]) && !$collect && ((!$builtin && !\str_starts_with($callee, '__'))
+                            || (\Manticore\CompileArgs::$allowUndefinedTraps && (self::$trapBuiltins || !$builtin)))) {
+                            // a function nothing defines is php's run-time "Call to undefined function" ({@see userCall}):
+                            // the front end already refused the reachable user sites, so what is left is a guarded one (LLVM
+                            // traps it too). A builtin or `__` helper this backend lacks stays a refusal without
+                            // `--allow-undefined-traps`
                             self::$undefinedFns[$callee] = true;
                             if ($n->type->kind === Type::KIND_UNKNOWN) {
                                 // (its value, never produced, typed so the consumer lowers)
