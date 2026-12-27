@@ -31,8 +31,17 @@
 function __mc_mb_internal(?string $set = null): string
 {
     static $name = "UTF-8";
-    if ($set !== null) { $name = $set; }
+    if ($set !== null) {
+        $name = $set;
+        __McMbState::$utf8 = $set === "UTF-8";
+    }
     return $name;
+}
+
+/** Whether the internal encoding is UTF-8: asked by every ASCII shortcut, which needs no owned copy of the name. */
+class __McMbState
+{
+    public static bool $utf8 = true;
 }
 
 /**
@@ -615,7 +624,7 @@ function mb_preferred_mime_name(string $encoding): string|false
 /** ASCII text in a UTF-8 call: characters are bytes, so the string functions answer without resolving the encoding. */
 function __mc_mb_bytes(string $s, ?string $encoding): bool
 {
-    return $encoding === null && \__mc_mb_u8_valid($s) && \Runtime\Unsafe\utf8_flags($s) === 3 && \__mc_mb_internal() === "UTF-8";
+    return $encoding === null && \__mc_mb_u8_valid($s) && \Runtime\Unsafe\utf8_flags($s) === 3 && __McMbState::$utf8;
 }
 
 function mb_strlen(string $string, ?string $encoding = null): int
