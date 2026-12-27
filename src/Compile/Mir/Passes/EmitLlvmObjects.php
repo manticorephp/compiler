@@ -9731,7 +9731,9 @@ trait EmitLlvmObjects
             $btName = $n->class . '::' . $n->method;
             $btPushIr = $this->btPush($btName, $n->line);
         }
-        $faIr = $this->faPush($target, $n->srcArgc, $n->args, 0, $spreadPack);
+        // `parent::m(...$a)` carries `$this` in the args: not one the source passed, so a spread must not count it.
+        $recv = ($this->sigs->paramNames[$target][0] ?? '') === 'this' ? 1 : 0;
+        $faIr = $this->faPush($target, $n->srcArgc, \array_slice($n->args, $recv), $recv, $spreadPack);
         // The call's own temps are listed for an unwind, which skips the releases below.
         [$tmpIr, $tmpHeld] = $this->ehTmpPushAll($rcArgRegs, $rcArgFlavs);
         $out .= $tmpIr;
