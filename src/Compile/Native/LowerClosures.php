@@ -3067,6 +3067,7 @@ trait LowerClosures
         $mc->line = $n->line;
         $mc->ownLive = $n->ownLive;
         $mc->srcArgc = $n->srcArgc;
+        $mc->argsUnbound = $n->argsUnbound;
         $this->anyVis = true;
         $r = $this->cellMethodCall($mc);
         $this->anyVis = false;

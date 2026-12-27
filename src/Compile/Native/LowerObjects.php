@@ -2637,6 +2637,7 @@ trait LowerObjects
             $mc->line = $n->line;
             $mc->ownLive = $n->ownLive;
             $mc->srcArgc = $n->srcArgc;
+            $mc->argsUnbound = $n->argsUnbound;
             $this->emit(new LirOp('mov', $d, [$this->cellMethodCall($mc)]));
             $this->br($join);
             $this->start($join);
@@ -2730,6 +2731,7 @@ trait LowerObjects
                     $bx->line = $n->line;
                     $bx->ownLive = $n->ownLive;
                     $bx->srcArgc = $n->srcArgc;
+                    $bx->argsUnbound = $n->argsUnbound;
                     return $this->cellMethodCall($bx);
                 }
                 if (self::enumNamed($k) !== null) {
