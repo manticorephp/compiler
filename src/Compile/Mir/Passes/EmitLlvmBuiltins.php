@@ -10138,6 +10138,8 @@ trait EmitLlvmBuiltins
         $strP = $this->ssa->allocReg();
         $out .= '  ' . $strP . ' = inttoptr i64 ' . $this->lastValue . " to ptr\n";
         $out .= $this->emitNode($args[1]);
+        $out .= $this->realClassName($strP);
+        $strP = $this->lastValue;
         $acc = '';
         foreach ($this->classes as $name => $cd) {
             if ($strict && $name === $target) { continue; }
@@ -10159,6 +10161,16 @@ trait EmitLlvmBuiltins
         $this->lastValue = $r;
         $this->lastValueType = 'i64';
         return $out;
+    }
+
+    /** The declared name behind the runtime class name in `$ptr` ({@see \Compile\Mir\RuntimeLibrary}): php skips a
+     *  leading `\` and resolves a `class_alias()`. Leaves the pointer in `lastValue`. */
+    private function realClassName(string $ptr): string
+    {
+        $r = $this->ssa->allocReg();
+        $this->lastValue = $r;
+        $this->lastValueType = 'ptr';
+        return '  ' . $r . ' = call ptr @__mc_class_real_name(ptr ' . $ptr . ")\n";
     }
 
     /** True when the SUBJECT's class can only be known at runtime: an erased
@@ -10220,6 +10232,10 @@ trait EmitLlvmBuiltins
             $out = $this->emitPtrArg($args[0], true);
             $subP = $this->lastValue;
             $out .= $this->emitPtrArg($args[1], true);
+            $tgtP = $this->lastValue;
+            $out .= $this->realClassName($subP);
+            $subP = $this->lastValue;
+            $out .= $this->realClassName($tgtP);
             $tgtP = $this->lastValue;
             $r = $this->ssa->allocReg();
             $out .= '  ' . $r . ' = call i64 @__mir_class_isa(ptr ' . $subP
