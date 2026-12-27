@@ -775,6 +775,7 @@ trait LowerFns
             $id = 281474976710656 + (int)\hexdec(\substr(\sha1($scope . '#' . (string)$ord), 0, 12));
             while (isset($this->userClosureIds[$id])) { $id = $id + 1; }
             $this->closureDisplay['__closure_' . (string)$id] = '__closure_' . (string)\count($this->userClosureIds);
+            $this->module->closureDisplay['__closure_' . (string)$id] = $this->closureDisplay['__closure_' . (string)$id];
             $this->userClosureIds[$id] = true;
             return $id;
         }

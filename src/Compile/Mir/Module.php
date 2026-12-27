@@ -507,6 +507,9 @@ final class Module
     /** @var array<string, string[]> closure fn name → captured variable names, in env order (`this` included) */
     public array $closureCapNames = [];
 
+    /** @var array<string, string> user closure fn (hashed id) → `__closure_<n>`, n its order in the program */
+    public array $closureDisplay = [];
+
     /** Whether the program reflects a computed name, so a closure built after lowering
      *  ({@see Passes\ResolveMethodFcc}) must record its shape too. Declared LAST. */
     public bool $reflClosureWanted = false;
