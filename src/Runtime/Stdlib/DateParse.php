@@ -288,6 +288,21 @@ function __mc_dt_build(int $y, int $mo, int $d, int $h, int $mi, int $sec, int $
     return \__mc_tz_localtoutc($zid, $local);
 }
 
+/** 10 or 19 when the lowercased `$s` is exactly "YYYY-MM-DD" or "YYYY-MM-DD HH:MM:SS" (or with a `t`), else 0. */
+function __mc_dt_iso_width(string $s): int
+{
+    $n = \strlen($s);
+    if (($n !== 10 && $n !== 19) || $s[4] !== '-' || $s[7] !== '-'
+        || \__mc_dt_digits($s, 0, 4) !== 4 || \__mc_dt_digits($s, 5, 2) !== 2 || \__mc_dt_digits($s, 8, 2) !== 2) {
+        return 0;
+    }
+    if ($n === 19 && (($s[10] !== ' ' && $s[10] !== 't') || $s[13] !== ':' || $s[16] !== ':'
+        || \__mc_dt_digits($s, 11, 2) !== 2 || \__mc_dt_digits($s, 14, 2) !== 2 || \__mc_dt_digits($s, 17, 2) !== 2)) {
+        return 0;
+    }
+    return $n;
+}
+
 /**
  * Parse $str relative to the UTC instant $base, in zone $zid.
  * Returns the UTC timestamp, or __mc_dt_fail() when nothing parsed.
@@ -316,6 +331,16 @@ function __mc_strtotime_core(string $str, int $base, int $zid, int $publish): in
         $guard = $guard + 1;
         if ($guard > 400) {
             return \__mc_dt_fail();
+        }
+        // "YYYY-MM-DD[ HH:MM:SS]" in full width, what a database hands out: read in place, no regex
+        if ($pos === 0 && \__mc_dt_iso_width($s) !== 0) {
+            $y = \__mc_dt_int($s, 0, 4); $mo = \__mc_dt_int($s, 5, 2); $d = \__mc_dt_int($s, 8, 2);
+            $haveDate = 1; $matched = 1;
+            if ($n === 19) {
+                $h = \__mc_dt_int($s, 11, 2); $mi = \__mc_dt_int($s, 14, 2); $sec = \__mc_dt_int($s, 17, 2);
+                $haveTime = 1;
+            }
+            break;
         }
         $m = [];
         // Whole-string "YYYY-MM-DD[ HH:MM[:SS]]": the by far most common input,
