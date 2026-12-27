@@ -1,45 +1,45 @@
-0 d=1 f=0: NULL e=1 Maximum stack depth exceeded
+0 d=1 f=0: NULL e=1 Maximum stack depth exceeded near location 1:1
 0 d=2 f=0: array (   0 => 1, ) e=0 No error
 0 d=512 f=0: array (   0 => 1, ) e=0 No error
 0 d=512 f=2: array (   0 => 1, ) e=0 No error
 0 d=512 f=1048576: array (   0 => 1, ) e=0 No error
 0 d=512 f=2097152: array (   0 => 1, ) e=0 No error
 0 d=512 f=1: array (   0 => 1, ) e=0 No error
-1 d=1 f=0: NULL e=1 Maximum stack depth exceeded
-1 d=2 f=0: NULL e=1 Maximum stack depth exceeded
+1 d=1 f=0: NULL e=1 Maximum stack depth exceeded near location 1:1
+1 d=2 f=0: NULL e=1 Maximum stack depth exceeded near location 1:2
 1 d=512 f=0: array (   0 =>    array (     0 => 1,   ), ) e=0 No error
 1 d=512 f=2: array (   0 =>    array (     0 => 1,   ), ) e=0 No error
 1 d=512 f=1048576: array (   0 =>    array (     0 => 1,   ), ) e=0 No error
 1 d=512 f=2097152: array (   0 =>    array (     0 => 1,   ), ) e=0 No error
 1 d=512 f=1: array (   0 =>    array (     0 => 1,   ), ) e=0 No error
-2 d=1 f=0: NULL e=4 Syntax error
-2 d=2 f=0: NULL e=4 Syntax error
-2 d=512 f=0: NULL e=4 Syntax error
-2 d=512 f=2: NULL e=4 Syntax error
-2 d=512 f=1048576: NULL e=4 Syntax error
-2 d=512 f=2097152: NULL e=4 Syntax error
-2 d=512 f=1: NULL e=4 Syntax error
-3 d=1 f=0: NULL e=4 Syntax error
-3 d=2 f=0: NULL e=4 Syntax error
-3 d=512 f=0: NULL e=4 Syntax error
-3 d=512 f=2: NULL e=4 Syntax error
-3 d=512 f=1048576: NULL e=4 Syntax error
-3 d=512 f=2097152: NULL e=4 Syntax error
-3 d=512 f=1: NULL e=4 Syntax error
-4 d=1 f=0: NULL e=4 Syntax error
-4 d=2 f=0: NULL e=4 Syntax error
-4 d=512 f=0: NULL e=4 Syntax error
-4 d=512 f=2: NULL e=4 Syntax error
-4 d=512 f=1048576: NULL e=4 Syntax error
-4 d=512 f=2097152: NULL e=4 Syntax error
-4 d=512 f=1: NULL e=4 Syntax error
-5 d=1 f=0: NULL e=3 Control character error, possibly incorrectly encoded
-5 d=2 f=0: NULL e=3 Control character error, possibly incorrectly encoded
-5 d=512 f=0: NULL e=3 Control character error, possibly incorrectly encoded
-5 d=512 f=2: NULL e=3 Control character error, possibly incorrectly encoded
-5 d=512 f=1048576: NULL e=3 Control character error, possibly incorrectly encoded
-5 d=512 f=2097152: NULL e=3 Control character error, possibly incorrectly encoded
-5 d=512 f=1: NULL e=3 Control character error, possibly incorrectly encoded
+2 d=1 f=0: NULL e=4 Syntax error near location 1:1
+2 d=2 f=0: NULL e=4 Syntax error near location 1:1
+2 d=512 f=0: NULL e=4 Syntax error near location 1:1
+2 d=512 f=2: NULL e=4 Syntax error near location 1:1
+2 d=512 f=1048576: NULL e=4 Syntax error near location 1:1
+2 d=512 f=2097152: NULL e=4 Syntax error near location 1:1
+2 d=512 f=1: NULL e=4 Syntax error near location 1:1
+3 d=1 f=0: NULL e=4 Syntax error near location 1:1
+3 d=2 f=0: NULL e=4 Syntax error near location 1:1
+3 d=512 f=0: NULL e=4 Syntax error near location 1:1
+3 d=512 f=2: NULL e=4 Syntax error near location 1:1
+3 d=512 f=1048576: NULL e=4 Syntax error near location 1:1
+3 d=512 f=2097152: NULL e=4 Syntax error near location 1:1
+3 d=512 f=1: NULL e=4 Syntax error near location 1:1
+4 d=1 f=0: NULL e=4 Syntax error near location 1:1
+4 d=2 f=0: NULL e=4 Syntax error near location 1:1
+4 d=512 f=0: NULL e=4 Syntax error near location 1:1
+4 d=512 f=2: NULL e=4 Syntax error near location 1:1
+4 d=512 f=1048576: NULL e=4 Syntax error near location 1:1
+4 d=512 f=2097152: NULL e=4 Syntax error near location 1:1
+4 d=512 f=1: NULL e=4 Syntax error near location 1:1
+5 d=1 f=0: NULL e=3 Control character error, possibly incorrectly encoded near location 1:2
+5 d=2 f=0: NULL e=3 Control character error, possibly incorrectly encoded near location 1:2
+5 d=512 f=0: NULL e=3 Control character error, possibly incorrectly encoded near location 1:2
+5 d=512 f=2: NULL e=3 Control character error, possibly incorrectly encoded near location 1:2
+5 d=512 f=1048576: NULL e=3 Control character error, possibly incorrectly encoded near location 1:2
+5 d=512 f=2097152: NULL e=3 Control character error, possibly incorrectly encoded near location 1:2
+5 d=512 f=1: NULL e=3 Control character error, possibly incorrectly encoded near location 1:2
 6 d=1 f=0: 0 e=0 No error
 6 d=2 f=0: 0 e=0 No error
 6 d=512 f=0: 0 e=0 No error
@@ -54,111 +54,111 @@
 7 d=512 f=1048576: -0.0 e=0 No error
 7 d=512 f=2097152: -0.0 e=0 No error
 7 d=512 f=1: -0.0 e=0 No error
-8 d=1 f=0: NULL e=4 Syntax error
-8 d=2 f=0: NULL e=4 Syntax error
-8 d=512 f=0: NULL e=4 Syntax error
-8 d=512 f=2: NULL e=4 Syntax error
-8 d=512 f=1048576: NULL e=4 Syntax error
-8 d=512 f=2097152: NULL e=4 Syntax error
-8 d=512 f=1: NULL e=4 Syntax error
-9 d=1 f=0: NULL e=4 Syntax error
-9 d=2 f=0: NULL e=4 Syntax error
-9 d=512 f=0: NULL e=4 Syntax error
-9 d=512 f=2: NULL e=4 Syntax error
-9 d=512 f=1048576: NULL e=4 Syntax error
-9 d=512 f=2097152: NULL e=4 Syntax error
-9 d=512 f=1: NULL e=4 Syntax error
-10 d=1 f=0: NULL e=4 Syntax error
-10 d=2 f=0: NULL e=4 Syntax error
-10 d=512 f=0: NULL e=4 Syntax error
-10 d=512 f=2: NULL e=4 Syntax error
-10 d=512 f=1048576: NULL e=4 Syntax error
-10 d=512 f=2097152: NULL e=4 Syntax error
-10 d=512 f=1: NULL e=4 Syntax error
-11 d=1 f=0: NULL e=1 Maximum stack depth exceeded
-11 d=2 f=0: NULL e=4 Syntax error
-11 d=512 f=0: NULL e=4 Syntax error
-11 d=512 f=2: NULL e=4 Syntax error
-11 d=512 f=1048576: NULL e=4 Syntax error
-11 d=512 f=2097152: NULL e=4 Syntax error
-11 d=512 f=1: NULL e=4 Syntax error
-12 d=1 f=0: NULL e=1 Maximum stack depth exceeded
-12 d=2 f=0: NULL e=4 Syntax error
-12 d=512 f=0: NULL e=4 Syntax error
-12 d=512 f=2: NULL e=4 Syntax error
-12 d=512 f=1048576: NULL e=4 Syntax error
-12 d=512 f=2097152: NULL e=4 Syntax error
-12 d=512 f=1: NULL e=4 Syntax error
-13 d=1 f=0: NULL e=4 Syntax error
-13 d=2 f=0: NULL e=4 Syntax error
-13 d=512 f=0: NULL e=4 Syntax error
-13 d=512 f=2: NULL e=4 Syntax error
-13 d=512 f=1048576: NULL e=4 Syntax error
-13 d=512 f=2097152: NULL e=4 Syntax error
-13 d=512 f=1: NULL e=4 Syntax error
-14 d=1 f=0: NULL e=4 Syntax error
-14 d=2 f=0: NULL e=4 Syntax error
-14 d=512 f=0: NULL e=4 Syntax error
-14 d=512 f=2: NULL e=4 Syntax error
-14 d=512 f=1048576: NULL e=4 Syntax error
-14 d=512 f=2097152: NULL e=4 Syntax error
-14 d=512 f=1: NULL e=4 Syntax error
-15 d=1 f=0: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape
-15 d=2 f=0: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape
-15 d=512 f=0: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape
-15 d=512 f=2: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape
-15 d=512 f=1048576: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape
-15 d=512 f=2097152: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape
-15 d=512 f=1: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape
-16 d=1 f=0: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape
-16 d=2 f=0: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape
-16 d=512 f=0: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape
-16 d=512 f=2: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape
-16 d=512 f=1048576: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape
-16 d=512 f=2097152: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape
-16 d=512 f=1: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape
-17 d=1 f=0: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape
-17 d=2 f=0: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape
-17 d=512 f=0: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape
-17 d=512 f=2: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape
-17 d=512 f=1048576: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape
-17 d=512 f=2097152: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape
-17 d=512 f=1: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape
-18 d=1 f=0: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded
-18 d=2 f=0: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded
-18 d=512 f=0: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded
-18 d=512 f=2: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded
+8 d=1 f=0: NULL e=4 Syntax error near location 1:2
+8 d=2 f=0: NULL e=4 Syntax error near location 1:2
+8 d=512 f=0: NULL e=4 Syntax error near location 1:2
+8 d=512 f=2: NULL e=4 Syntax error near location 1:2
+8 d=512 f=1048576: NULL e=4 Syntax error near location 1:2
+8 d=512 f=2097152: NULL e=4 Syntax error near location 1:2
+8 d=512 f=1: NULL e=4 Syntax error near location 1:2
+9 d=1 f=0: NULL e=4 Syntax error near location 1:2
+9 d=2 f=0: NULL e=4 Syntax error near location 1:2
+9 d=512 f=0: NULL e=4 Syntax error near location 1:2
+9 d=512 f=2: NULL e=4 Syntax error near location 1:2
+9 d=512 f=1048576: NULL e=4 Syntax error near location 1:2
+9 d=512 f=2097152: NULL e=4 Syntax error near location 1:2
+9 d=512 f=1: NULL e=4 Syntax error near location 1:2
+10 d=1 f=0: NULL e=4 Syntax error near location 1:2
+10 d=2 f=0: NULL e=4 Syntax error near location 1:2
+10 d=512 f=0: NULL e=4 Syntax error near location 1:2
+10 d=512 f=2: NULL e=4 Syntax error near location 1:2
+10 d=512 f=1048576: NULL e=4 Syntax error near location 1:2
+10 d=512 f=2097152: NULL e=4 Syntax error near location 1:2
+10 d=512 f=1: NULL e=4 Syntax error near location 1:2
+11 d=1 f=0: NULL e=1 Maximum stack depth exceeded near location 1:1
+11 d=2 f=0: NULL e=4 Syntax error near location 1:4
+11 d=512 f=0: NULL e=4 Syntax error near location 1:4
+11 d=512 f=2: NULL e=4 Syntax error near location 1:4
+11 d=512 f=1048576: NULL e=4 Syntax error near location 1:4
+11 d=512 f=2097152: NULL e=4 Syntax error near location 1:4
+11 d=512 f=1: NULL e=4 Syntax error near location 1:4
+12 d=1 f=0: NULL e=1 Maximum stack depth exceeded near location 1:1
+12 d=2 f=0: NULL e=4 Syntax error near location 1:8
+12 d=512 f=0: NULL e=4 Syntax error near location 1:8
+12 d=512 f=2: NULL e=4 Syntax error near location 1:8
+12 d=512 f=1048576: NULL e=4 Syntax error near location 1:8
+12 d=512 f=2097152: NULL e=4 Syntax error near location 1:8
+12 d=512 f=1: NULL e=4 Syntax error near location 1:8
+13 d=1 f=0: NULL e=4 Syntax error near location 1:1
+13 d=2 f=0: NULL e=4 Syntax error near location 1:1
+13 d=512 f=0: NULL e=4 Syntax error near location 1:1
+13 d=512 f=2: NULL e=4 Syntax error near location 1:1
+13 d=512 f=1048576: NULL e=4 Syntax error near location 1:1
+13 d=512 f=2097152: NULL e=4 Syntax error near location 1:1
+13 d=512 f=1: NULL e=4 Syntax error near location 1:1
+14 d=1 f=0: NULL e=4 Syntax error near location 1:1
+14 d=2 f=0: NULL e=4 Syntax error near location 1:1
+14 d=512 f=0: NULL e=4 Syntax error near location 1:1
+14 d=512 f=2: NULL e=4 Syntax error near location 1:1
+14 d=512 f=1048576: NULL e=4 Syntax error near location 1:1
+14 d=512 f=2097152: NULL e=4 Syntax error near location 1:1
+14 d=512 f=1: NULL e=4 Syntax error near location 1:1
+15 d=1 f=0: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape near location 1:1
+15 d=2 f=0: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape near location 1:1
+15 d=512 f=0: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape near location 1:1
+15 d=512 f=2: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape near location 1:1
+15 d=512 f=1048576: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape near location 1:1
+15 d=512 f=2097152: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape near location 1:1
+15 d=512 f=1: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape near location 1:1
+16 d=1 f=0: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape near location 1:1
+16 d=2 f=0: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape near location 1:1
+16 d=512 f=0: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape near location 1:1
+16 d=512 f=2: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape near location 1:1
+16 d=512 f=1048576: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape near location 1:1
+16 d=512 f=2097152: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape near location 1:1
+16 d=512 f=1: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape near location 1:1
+17 d=1 f=0: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape near location 1:1
+17 d=2 f=0: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape near location 1:1
+17 d=512 f=0: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape near location 1:1
+17 d=512 f=2: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape near location 1:1
+17 d=512 f=1048576: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape near location 1:1
+17 d=512 f=2097152: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape near location 1:1
+17 d=512 f=1: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape near location 1:1
+18 d=1 f=0: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded near location 1:1
+18 d=2 f=0: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded near location 1:1
+18 d=512 f=0: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded near location 1:1
+18 d=512 f=2: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded near location 1:1
 18 d=512 f=1048576: 'a' e=0 No error
 18 d=512 f=2097152: 'a��' e=0 No error
-18 d=512 f=1: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded
-19 d=1 f=0: NULL e=1 Maximum stack depth exceeded
+18 d=512 f=1: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded near location 1:1
+19 d=1 f=0: NULL e=1 Maximum stack depth exceeded near location 1:1
 19 d=2 f=0: array (   '' . "\0" . 'a' => 1, ) e=0 No error
-19 d=512 f=0: NULL e=9 The decoded property name is invalid
+19 d=512 f=0: NULL e=9 The decoded property name is invalid near location 1:12
 19 d=512 f=2: array (   '' . "\0" . 'a' => 1, ) e=0 No error
 19 d=512 f=1048576: array (   '' . "\0" . 'a' => 1, ) e=0 No error
-19 d=512 f=2097152: NULL e=9 The decoded property name is invalid
+19 d=512 f=2097152: NULL e=9 The decoded property name is invalid near location 1:12
 19 d=512 f=1: array (   '' . "\0" . 'a' => 1, ) e=0 No error
-20 d=1 f=0: NULL e=1 Maximum stack depth exceeded
-20 d=2 f=0: NULL e=4 Syntax error
-20 d=512 f=0: NULL e=4 Syntax error
-20 d=512 f=2: NULL e=4 Syntax error
-20 d=512 f=1048576: NULL e=4 Syntax error
-20 d=512 f=2097152: NULL e=4 Syntax error
-20 d=512 f=1: NULL e=4 Syntax error
-21 d=1 f=0: NULL e=3 Control character error, possibly incorrectly encoded
-21 d=2 f=0: NULL e=3 Control character error, possibly incorrectly encoded
-21 d=512 f=0: NULL e=3 Control character error, possibly incorrectly encoded
-21 d=512 f=2: NULL e=3 Control character error, possibly incorrectly encoded
-21 d=512 f=1048576: NULL e=3 Control character error, possibly incorrectly encoded
-21 d=512 f=2097152: NULL e=3 Control character error, possibly incorrectly encoded
-21 d=512 f=1: NULL e=3 Control character error, possibly incorrectly encoded
-22 d=1 f=0: NULL e=4 Syntax error
-22 d=2 f=0: NULL e=4 Syntax error
-22 d=512 f=0: NULL e=4 Syntax error
-22 d=512 f=2: NULL e=4 Syntax error
-22 d=512 f=1048576: NULL e=4 Syntax error
-22 d=512 f=2097152: NULL e=4 Syntax error
-22 d=512 f=1: NULL e=4 Syntax error
+20 d=1 f=0: NULL e=1 Maximum stack depth exceeded near location 1:1
+20 d=2 f=0: NULL e=4 Syntax error near location 1:4
+20 d=512 f=0: NULL e=4 Syntax error near location 1:4
+20 d=512 f=2: NULL e=4 Syntax error near location 1:4
+20 d=512 f=1048576: NULL e=4 Syntax error near location 1:4
+20 d=512 f=2097152: NULL e=4 Syntax error near location 1:4
+20 d=512 f=1: NULL e=4 Syntax error near location 1:4
+21 d=1 f=0: NULL e=3 Control character error, possibly incorrectly encoded near location 1:1
+21 d=2 f=0: NULL e=3 Control character error, possibly incorrectly encoded near location 1:1
+21 d=512 f=0: NULL e=3 Control character error, possibly incorrectly encoded near location 1:1
+21 d=512 f=2: NULL e=3 Control character error, possibly incorrectly encoded near location 1:1
+21 d=512 f=1048576: NULL e=3 Control character error, possibly incorrectly encoded near location 1:1
+21 d=512 f=2097152: NULL e=3 Control character error, possibly incorrectly encoded near location 1:1
+21 d=512 f=1: NULL e=3 Control character error, possibly incorrectly encoded near location 1:1
+22 d=1 f=0: NULL e=4 Syntax error near location 1:3
+22 d=2 f=0: NULL e=4 Syntax error near location 1:3
+22 d=512 f=0: NULL e=4 Syntax error near location 1:3
+22 d=512 f=2: NULL e=4 Syntax error near location 1:3
+22 d=512 f=1048576: NULL e=4 Syntax error near location 1:3
+22 d=512 f=2097152: NULL e=4 Syntax error near location 1:3
+22 d=512 f=1: NULL e=4 Syntax error near location 1:3
 23 d=1 f=0: NULL e=4 Syntax error
 23 d=2 f=0: NULL e=4 Syntax error
 23 d=512 f=0: NULL e=4 Syntax error
@@ -187,27 +187,27 @@
 26 d=512 f=1048576: INF e=0 No error
 26 d=512 f=2097152: INF e=0 No error
 26 d=512 f=1: INF e=0 No error
-27 d=1 f=0: NULL e=1 Maximum stack depth exceeded
-27 d=2 f=0: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded
-27 d=512 f=0: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded
-27 d=512 f=2: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded
-27 d=512 f=1048576: NULL e=4 Syntax error
-27 d=512 f=2097152: NULL e=4 Syntax error
-27 d=512 f=1: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded
-28 d=1 f=0: NULL e=1 Maximum stack depth exceeded
-28 d=2 f=0: NULL e=3 Control character error, possibly incorrectly encoded
-28 d=512 f=0: NULL e=3 Control character error, possibly incorrectly encoded
-28 d=512 f=2: NULL e=3 Control character error, possibly incorrectly encoded
-28 d=512 f=1048576: NULL e=3 Control character error, possibly incorrectly encoded
-28 d=512 f=2097152: NULL e=3 Control character error, possibly incorrectly encoded
-28 d=512 f=1: NULL e=3 Control character error, possibly incorrectly encoded
-29 d=1 f=0: NULL e=1 Maximum stack depth exceeded
-29 d=2 f=0: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded
-29 d=512 f=0: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded
-29 d=512 f=2: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded
-29 d=512 f=1048576: NULL e=3 Control character error, possibly incorrectly encoded
-29 d=512 f=2097152: NULL e=3 Control character error, possibly incorrectly encoded
-29 d=512 f=1: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded
+27 d=1 f=0: NULL e=1 Maximum stack depth exceeded near location 1:1
+27 d=2 f=0: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded near location 1:2
+27 d=512 f=0: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded near location 1:2
+27 d=512 f=2: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded near location 1:2
+27 d=512 f=1048576: NULL e=4 Syntax error near location 1:5
+27 d=512 f=2097152: NULL e=4 Syntax error near location 1:5
+27 d=512 f=1: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded near location 1:2
+28 d=1 f=0: NULL e=1 Maximum stack depth exceeded near location 1:1
+28 d=2 f=0: NULL e=3 Control character error, possibly incorrectly encoded near location 1:6
+28 d=512 f=0: NULL e=3 Control character error, possibly incorrectly encoded near location 1:6
+28 d=512 f=2: NULL e=3 Control character error, possibly incorrectly encoded near location 1:6
+28 d=512 f=1048576: NULL e=3 Control character error, possibly incorrectly encoded near location 1:6
+28 d=512 f=2097152: NULL e=3 Control character error, possibly incorrectly encoded near location 1:6
+28 d=512 f=1: NULL e=3 Control character error, possibly incorrectly encoded near location 1:6
+29 d=1 f=0: NULL e=1 Maximum stack depth exceeded near location 1:1
+29 d=2 f=0: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded near location 1:2
+29 d=512 f=0: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded near location 1:2
+29 d=512 f=2: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded near location 1:2
+29 d=512 f=1048576: NULL e=3 Control character error, possibly incorrectly encoded near location 1:6
+29 d=512 f=2097152: NULL e=3 Control character error, possibly incorrectly encoded near location 1:6
+29 d=512 f=1: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded near location 1:2
 30 d=1 f=0: '😀' e=0 No error
 30 d=2 f=0: '😀' e=0 No error
 30 d=512 f=0: '😀' e=0 No error
@@ -222,91 +222,91 @@
 31 d=512 f=1048576: '😀' e=0 No error
 31 d=512 f=2097152: '😀' e=0 No error
 31 d=512 f=1: '😀' e=0 No error
-32 d=1 f=0: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded
-32 d=2 f=0: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded
-32 d=512 f=0: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded
-32 d=512 f=2: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded
+32 d=1 f=0: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded near location 1:1
+32 d=2 f=0: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded near location 1:1
+32 d=512 f=0: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded near location 1:1
+32 d=512 f=2: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded near location 1:1
 32 d=512 f=1048576: '' e=0 No error
 32 d=512 f=2097152: '���' e=0 No error
-32 d=512 f=1: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded
-33 d=1 f=0: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded
-33 d=2 f=0: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded
-33 d=512 f=0: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded
-33 d=512 f=2: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded
+32 d=512 f=1: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded near location 1:1
+33 d=1 f=0: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded near location 1:1
+33 d=2 f=0: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded near location 1:1
+33 d=512 f=0: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded near location 1:1
+33 d=512 f=2: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded near location 1:1
 33 d=512 f=1048576: '' e=0 No error
 33 d=512 f=2097152: '��' e=0 No error
-33 d=512 f=1: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded
-34 d=1 f=0: NULL e=1 Maximum stack depth exceeded
+33 d=512 f=1: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded near location 1:1
+34 d=1 f=0: NULL e=1 Maximum stack depth exceeded near location 1:1
 34 d=2 f=0: array (   '' => 1, ) e=0 No error
 34 d=512 f=0: (object) array(    '' => 1, ) e=0 No error
 34 d=512 f=2: array (   '' => 1, ) e=0 No error
 34 d=512 f=1048576: array (   '' => 1, ) e=0 No error
 34 d=512 f=2097152: (object) array(    '' => 1, ) e=0 No error
 34 d=512 f=1: array (   '' => 1, ) e=0 No error
-35 d=1 f=0: NULL e=1 Maximum stack depth exceeded
-35 d=2 f=0: NULL e=1 Maximum stack depth exceeded
+35 d=1 f=0: NULL e=1 Maximum stack depth exceeded near location 1:1
+35 d=2 f=0: NULL e=1 Maximum stack depth exceeded near location 1:6
 35 d=512 f=0: (object) array(    'a' =>    (object) array(      'b' =>      array (       0 => 1,       1 =>        (object) array(          'c' => NULL,       ),     ),   ), ) e=0 No error
 35 d=512 f=2: array (   'a' =>    array (     'b' =>      array (       0 => 1,       1 =>        array (         'c' => NULL,       ),     ),   ), ) e=0 No error
 35 d=512 f=1048576: array (   'a' =>    array (     'b' =>      array (       0 => 1,       1 =>        array (         'c' => NULL,       ),     ),   ), ) e=0 No error
 35 d=512 f=2097152: (object) array(    'a' =>    (object) array(      'b' =>      array (       0 => 1,       1 =>        (object) array(          'c' => NULL,       ),     ),   ), ) e=0 No error
 35 d=512 f=1: array (   'a' =>    array (     'b' =>      array (       0 => 1,       1 =>        array (         'c' => NULL,       ),     ),   ), ) e=0 No error
-36 d=1 f=0: NULL e=1 Maximum stack depth exceeded
-36 d=2 f=0: NULL e=3 Control character error, possibly incorrectly encoded
-36 d=512 f=0: NULL e=3 Control character error, possibly incorrectly encoded
-36 d=512 f=2: NULL e=3 Control character error, possibly incorrectly encoded
-36 d=512 f=1048576: NULL e=3 Control character error, possibly incorrectly encoded
-36 d=512 f=2097152: NULL e=3 Control character error, possibly incorrectly encoded
-36 d=512 f=1: NULL e=3 Control character error, possibly incorrectly encoded
-37 d=1 f=0: NULL e=1 Maximum stack depth exceeded
-37 d=2 f=0: NULL e=4 Syntax error
-37 d=512 f=0: NULL e=4 Syntax error
-37 d=512 f=2: NULL e=4 Syntax error
-37 d=512 f=1048576: NULL e=4 Syntax error
-37 d=512 f=2097152: NULL e=4 Syntax error
-37 d=512 f=1: NULL e=4 Syntax error
-38 d=1 f=0: NULL e=1 Maximum stack depth exceeded
-38 d=2 f=0: NULL e=4 Syntax error
-38 d=512 f=0: NULL e=4 Syntax error
-38 d=512 f=2: NULL e=4 Syntax error
-38 d=512 f=1048576: NULL e=4 Syntax error
-38 d=512 f=2097152: NULL e=4 Syntax error
-38 d=512 f=1: NULL e=4 Syntax error
-39 d=1 f=0: NULL e=1 Maximum stack depth exceeded
-39 d=2 f=0: NULL e=4 Syntax error
-39 d=512 f=0: NULL e=4 Syntax error
-39 d=512 f=2: NULL e=4 Syntax error
-39 d=512 f=1048576: NULL e=4 Syntax error
-39 d=512 f=2097152: NULL e=4 Syntax error
-39 d=512 f=1: NULL e=4 Syntax error
-40 d=1 f=0: NULL e=1 Maximum stack depth exceeded
-40 d=2 f=0: NULL e=4 Syntax error
-40 d=512 f=0: NULL e=4 Syntax error
-40 d=512 f=2: NULL e=4 Syntax error
-40 d=512 f=1048576: NULL e=4 Syntax error
-40 d=512 f=2097152: NULL e=4 Syntax error
-40 d=512 f=1: NULL e=4 Syntax error
-41 d=1 f=0: NULL e=1 Maximum stack depth exceeded
-41 d=2 f=0: NULL e=4 Syntax error
-41 d=512 f=0: NULL e=4 Syntax error
-41 d=512 f=2: NULL e=4 Syntax error
-41 d=512 f=1048576: NULL e=4 Syntax error
-41 d=512 f=2097152: NULL e=4 Syntax error
-41 d=512 f=1: NULL e=4 Syntax error
-42 d=1 f=0: NULL e=4 Syntax error
-42 d=2 f=0: NULL e=4 Syntax error
-42 d=512 f=0: NULL e=4 Syntax error
-42 d=512 f=2: NULL e=4 Syntax error
-42 d=512 f=1048576: NULL e=4 Syntax error
-42 d=512 f=2097152: NULL e=4 Syntax error
-42 d=512 f=1: NULL e=4 Syntax error
-43 d=1 f=0: NULL e=4 Syntax error
-43 d=2 f=0: NULL e=4 Syntax error
-43 d=512 f=0: NULL e=4 Syntax error
-43 d=512 f=2: NULL e=4 Syntax error
-43 d=512 f=1048576: NULL e=4 Syntax error
-43 d=512 f=2097152: NULL e=4 Syntax error
-43 d=512 f=1: NULL e=4 Syntax error
-44 d=1 f=0: NULL e=1 Maximum stack depth exceeded
+36 d=1 f=0: NULL e=1 Maximum stack depth exceeded near location 1:1
+36 d=2 f=0: NULL e=3 Control character error, possibly incorrectly encoded near location 1:2
+36 d=512 f=0: NULL e=3 Control character error, possibly incorrectly encoded near location 1:2
+36 d=512 f=2: NULL e=3 Control character error, possibly incorrectly encoded near location 1:2
+36 d=512 f=1048576: NULL e=3 Control character error, possibly incorrectly encoded near location 1:2
+36 d=512 f=2097152: NULL e=3 Control character error, possibly incorrectly encoded near location 1:2
+36 d=512 f=1: NULL e=3 Control character error, possibly incorrectly encoded near location 1:2
+37 d=1 f=0: NULL e=1 Maximum stack depth exceeded near location 1:1
+37 d=2 f=0: NULL e=4 Syntax error near location 1:3
+37 d=512 f=0: NULL e=4 Syntax error near location 1:3
+37 d=512 f=2: NULL e=4 Syntax error near location 1:3
+37 d=512 f=1048576: NULL e=4 Syntax error near location 1:3
+37 d=512 f=2097152: NULL e=4 Syntax error near location 1:3
+37 d=512 f=1: NULL e=4 Syntax error near location 1:3
+38 d=1 f=0: NULL e=1 Maximum stack depth exceeded near location 1:1
+38 d=2 f=0: NULL e=4 Syntax error near location 1:2
+38 d=512 f=0: NULL e=4 Syntax error near location 1:2
+38 d=512 f=2: NULL e=4 Syntax error near location 1:2
+38 d=512 f=1048576: NULL e=4 Syntax error near location 1:2
+38 d=512 f=2097152: NULL e=4 Syntax error near location 1:2
+38 d=512 f=1: NULL e=4 Syntax error near location 1:2
+39 d=1 f=0: NULL e=1 Maximum stack depth exceeded near location 1:1
+39 d=2 f=0: NULL e=4 Syntax error near location 1:5
+39 d=512 f=0: NULL e=4 Syntax error near location 1:5
+39 d=512 f=2: NULL e=4 Syntax error near location 1:5
+39 d=512 f=1048576: NULL e=4 Syntax error near location 1:5
+39 d=512 f=2097152: NULL e=4 Syntax error near location 1:5
+39 d=512 f=1: NULL e=4 Syntax error near location 1:5
+40 d=1 f=0: NULL e=1 Maximum stack depth exceeded near location 1:1
+40 d=2 f=0: NULL e=4 Syntax error near location 1:6
+40 d=512 f=0: NULL e=4 Syntax error near location 1:6
+40 d=512 f=2: NULL e=4 Syntax error near location 1:6
+40 d=512 f=1048576: NULL e=4 Syntax error near location 1:6
+40 d=512 f=2097152: NULL e=4 Syntax error near location 1:6
+40 d=512 f=1: NULL e=4 Syntax error near location 1:6
+41 d=1 f=0: NULL e=1 Maximum stack depth exceeded near location 1:1
+41 d=2 f=0: NULL e=4 Syntax error near location 1:2
+41 d=512 f=0: NULL e=4 Syntax error near location 1:2
+41 d=512 f=2: NULL e=4 Syntax error near location 1:2
+41 d=512 f=1048576: NULL e=4 Syntax error near location 1:2
+41 d=512 f=2097152: NULL e=4 Syntax error near location 1:2
+41 d=512 f=1: NULL e=4 Syntax error near location 1:2
+42 d=1 f=0: NULL e=4 Syntax error near location 1:1
+42 d=2 f=0: NULL e=4 Syntax error near location 1:1
+42 d=512 f=0: NULL e=4 Syntax error near location 1:1
+42 d=512 f=2: NULL e=4 Syntax error near location 1:1
+42 d=512 f=1048576: NULL e=4 Syntax error near location 1:1
+42 d=512 f=2097152: NULL e=4 Syntax error near location 1:1
+42 d=512 f=1: NULL e=4 Syntax error near location 1:1
+43 d=1 f=0: NULL e=4 Syntax error near location 1:5
+43 d=2 f=0: NULL e=4 Syntax error near location 1:5
+43 d=512 f=0: NULL e=4 Syntax error near location 1:5
+43 d=512 f=2: NULL e=4 Syntax error near location 1:5
+43 d=512 f=1048576: NULL e=4 Syntax error near location 1:5
+43 d=512 f=2097152: NULL e=4 Syntax error near location 1:5
+43 d=512 f=1: NULL e=4 Syntax error near location 1:5
+44 d=1 f=0: NULL e=1 Maximum stack depth exceeded near location 1:1
 44 d=2 f=0: array (   0 => true,   1 => false,   2 => NULL, ) e=0 No error
 44 d=512 f=0: array (   0 => true,   1 => false,   2 => NULL, ) e=0 No error
 44 d=512 f=2: array (   0 => true,   1 => false,   2 => NULL, ) e=0 No error
@@ -320,20 +320,20 @@
 45 d=512 f=1048576: '/ 	"\\' e=0 No error
 45 d=512 f=2097152: '/ 	"\\' e=0 No error
 45 d=512 f=1: '/ 	"\\' e=0 No error
-46 d=1 f=0: NULL e=4 Syntax error
-46 d=2 f=0: NULL e=4 Syntax error
-46 d=512 f=0: NULL e=4 Syntax error
-46 d=512 f=2: NULL e=4 Syntax error
-46 d=512 f=1048576: NULL e=4 Syntax error
-46 d=512 f=2097152: NULL e=4 Syntax error
-46 d=512 f=1: NULL e=4 Syntax error
-47 d=1 f=0: NULL e=4 Syntax error
-47 d=2 f=0: NULL e=4 Syntax error
-47 d=512 f=0: NULL e=4 Syntax error
-47 d=512 f=2: NULL e=4 Syntax error
-47 d=512 f=1048576: NULL e=4 Syntax error
-47 d=512 f=2097152: NULL e=4 Syntax error
-47 d=512 f=1: NULL e=4 Syntax error
+46 d=1 f=0: NULL e=4 Syntax error near location 1:1
+46 d=2 f=0: NULL e=4 Syntax error near location 1:1
+46 d=512 f=0: NULL e=4 Syntax error near location 1:1
+46 d=512 f=2: NULL e=4 Syntax error near location 1:1
+46 d=512 f=1048576: NULL e=4 Syntax error near location 1:1
+46 d=512 f=2097152: NULL e=4 Syntax error near location 1:1
+46 d=512 f=1: NULL e=4 Syntax error near location 1:1
+47 d=1 f=0: NULL e=4 Syntax error near location 1:1
+47 d=2 f=0: NULL e=4 Syntax error near location 1:1
+47 d=512 f=0: NULL e=4 Syntax error near location 1:1
+47 d=512 f=2: NULL e=4 Syntax error near location 1:1
+47 d=512 f=1048576: NULL e=4 Syntax error near location 1:1
+47 d=512 f=2097152: NULL e=4 Syntax error near location 1:1
+47 d=512 f=1: NULL e=4 Syntax error near location 1:1
 48 d=1 f=0: 1500.0 e=0 No error
 48 d=2 f=0: 1500.0 e=0 No error
 48 d=512 f=0: 1500.0 e=0 No error
@@ -369,20 +369,20 @@
 52 d=512 f=1048576: '𝄞' e=0 No error
 52 d=512 f=2097152: '𝄞' e=0 No error
 52 d=512 f=1: '𝄞' e=0 No error
-53 d=1 f=0: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape
-53 d=2 f=0: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape
-53 d=512 f=0: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape
-53 d=512 f=2: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape
-53 d=512 f=1048576: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape
-53 d=512 f=2097152: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape
-53 d=512 f=1: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape
-54 d=1 f=0: NULL e=1 Maximum stack depth exceeded
-54 d=2 f=0: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded
-54 d=512 f=0: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded
-54 d=512 f=2: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded
-54 d=512 f=1048576: NULL e=3 Control character error, possibly incorrectly encoded
-54 d=512 f=2097152: NULL e=3 Control character error, possibly incorrectly encoded
-54 d=512 f=1: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded
+53 d=1 f=0: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape near location 1:1
+53 d=2 f=0: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape near location 1:1
+53 d=512 f=0: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape near location 1:1
+53 d=512 f=2: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape near location 1:1
+53 d=512 f=1048576: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape near location 1:1
+53 d=512 f=2097152: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape near location 1:1
+53 d=512 f=1: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape near location 1:1
+54 d=1 f=0: NULL e=1 Maximum stack depth exceeded near location 1:1
+54 d=2 f=0: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded near location 1:2
+54 d=512 f=0: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded near location 1:2
+54 d=512 f=2: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded near location 1:2
+54 d=512 f=1048576: NULL e=3 Control character error, possibly incorrectly encoded near location 1:7
+54 d=512 f=2097152: NULL e=3 Control character error, possibly incorrectly encoded near location 1:7
+54 d=512 f=1: NULL e=5 Malformed UTF-8 characters, possibly incorrectly encoded near location 1:2
 55 d=1 f=0: 1.2345678901234567E+19 e=0 No error
 55 d=2 f=0: 1.2345678901234567E+19 e=0 No error
 55 d=512 f=0: 1.2345678901234567E+19 e=0 No error
@@ -404,35 +404,35 @@
 57 d=512 f=1048576: 0.1 e=0 No error
 57 d=512 f=2097152: 0.1 e=0 No error
 57 d=512 f=1: 0.1 e=0 No error
-58 d=1 f=0: NULL e=1 Maximum stack depth exceeded
+58 d=1 f=0: NULL e=1 Maximum stack depth exceeded near location 1:1
 58 d=2 f=0: array ( ) e=0 No error
 58 d=512 f=0: array ( ) e=0 No error
 58 d=512 f=2: array ( ) e=0 No error
 58 d=512 f=1048576: array ( ) e=0 No error
 58 d=512 f=2097152: array ( ) e=0 No error
 58 d=512 f=1: array ( ) e=0 No error
-59 d=1 f=0: NULL e=1 Maximum stack depth exceeded
+59 d=1 f=0: NULL e=1 Maximum stack depth exceeded near location 1:1
 59 d=2 f=0: array ( ) e=0 No error
 59 d=512 f=0: (object) array( ) e=0 No error
 59 d=512 f=2: array ( ) e=0 No error
 59 d=512 f=1048576: array ( ) e=0 No error
 59 d=512 f=2097152: (object) array( ) e=0 No error
 59 d=512 f=1: array ( ) e=0 No error
-60 d=1 f=0: NULL e=1 Maximum stack depth exceeded
-60 d=2 f=0: NULL e=1 Maximum stack depth exceeded
+60 d=1 f=0: NULL e=1 Maximum stack depth exceeded near location 1:1
+60 d=2 f=0: NULL e=1 Maximum stack depth exceeded near location 1:2
 60 d=512 f=0: array (   0 =>    array (   ), ) e=0 No error
 60 d=512 f=2: array (   0 =>    array (   ), ) e=0 No error
 60 d=512 f=1048576: array (   0 =>    array (   ), ) e=0 No error
 60 d=512 f=2097152: array (   0 =>    array (   ), ) e=0 No error
 60 d=512 f=1: array (   0 =>    array (   ), ) e=0 No error
-61 d=1 f=0: NULL e=1 Maximum stack depth exceeded
-61 d=2 f=0: NULL e=1 Maximum stack depth exceeded
+61 d=1 f=0: NULL e=1 Maximum stack depth exceeded near location 1:1
+61 d=2 f=0: NULL e=1 Maximum stack depth exceeded near location 1:6
 61 d=512 f=0: (object) array(    'a' =>    array (   ), ) e=0 No error
 61 d=512 f=2: array (   'a' =>    array (   ), ) e=0 No error
 61 d=512 f=1048576: array (   'a' =>    array (   ), ) e=0 No error
 61 d=512 f=2097152: (object) array(    'a' =>    array (   ), ) e=0 No error
 61 d=512 f=1: array (   'a' =>    array (   ), ) e=0 No error
-62 d=1 f=0: NULL e=1 Maximum stack depth exceeded
+62 d=1 f=0: NULL e=1 Maximum stack depth exceeded near location 1:2
 62 d=2 f=0: array (   0 => 1, ) e=0 No error
 62 d=512 f=0: array (   0 => 1, ) e=0 No error
 62 d=512 f=2: array (   0 => 1, ) e=0 No error
@@ -453,21 +453,21 @@
 64 d=512 f=1048576: '' e=0 No error
 64 d=512 f=2097152: '' e=0 No error
 64 d=512 f=1: '' e=0 No error
-65 d=1 f=0: NULL e=3 Control character error, possibly incorrectly encoded
-65 d=2 f=0: NULL e=3 Control character error, possibly incorrectly encoded
-65 d=512 f=0: NULL e=3 Control character error, possibly incorrectly encoded
-65 d=512 f=2: NULL e=3 Control character error, possibly incorrectly encoded
-65 d=512 f=1048576: NULL e=3 Control character error, possibly incorrectly encoded
-65 d=512 f=2097152: NULL e=3 Control character error, possibly incorrectly encoded
-65 d=512 f=1: NULL e=3 Control character error, possibly incorrectly encoded
-66 d=1 f=0: NULL e=1 Maximum stack depth exceeded
-66 d=2 f=0: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape
-66 d=512 f=0: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape
-66 d=512 f=2: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape
-66 d=512 f=1048576: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape
-66 d=512 f=2097152: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape
-66 d=512 f=1: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape
-67 d=1 f=0: NULL e=1 Maximum stack depth exceeded
+65 d=1 f=0: NULL e=3 Control character error, possibly incorrectly encoded near location 1:1
+65 d=2 f=0: NULL e=3 Control character error, possibly incorrectly encoded near location 1:1
+65 d=512 f=0: NULL e=3 Control character error, possibly incorrectly encoded near location 1:1
+65 d=512 f=2: NULL e=3 Control character error, possibly incorrectly encoded near location 1:1
+65 d=512 f=1048576: NULL e=3 Control character error, possibly incorrectly encoded near location 1:1
+65 d=512 f=2097152: NULL e=3 Control character error, possibly incorrectly encoded near location 1:1
+65 d=512 f=1: NULL e=3 Control character error, possibly incorrectly encoded near location 1:1
+66 d=1 f=0: NULL e=1 Maximum stack depth exceeded near location 1:1
+66 d=2 f=0: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape near location 1:2
+66 d=512 f=0: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape near location 1:2
+66 d=512 f=2: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape near location 1:2
+66 d=512 f=1048576: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape near location 1:2
+66 d=512 f=2097152: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape near location 1:2
+66 d=512 f=1: NULL e=10 Single unpaired UTF-16 surrogate in unicode escape near location 1:2
+67 d=1 f=0: NULL e=1 Maximum stack depth exceeded near location 1:1
 67 d=2 f=0: array (   'a' => 2, ) e=0 No error
 67 d=512 f=0: (object) array(    'a' => 2, ) e=0 No error
 67 d=512 f=2: array (   'a' => 2, ) e=0 No error
@@ -481,90 +481,90 @@
 68 d=512 f=1048576: '' . "\0" . '' e=0 No error
 68 d=512 f=2097152: '' . "\0" . '' e=0 No error
 68 d=512 f=1: '' . "\0" . '' e=0 No error
-69 d=1 f=0: NULL e=1 Maximum stack depth exceeded
+69 d=1 f=0: NULL e=1 Maximum stack depth exceeded near location 1:1
 69 d=2 f=0: array (   '' . "\0" . '' => 1, ) e=0 No error
-69 d=512 f=0: NULL e=9 The decoded property name is invalid
+69 d=512 f=0: NULL e=9 The decoded property name is invalid near location 1:11
 69 d=512 f=2: array (   '' . "\0" . '' => 1, ) e=0 No error
 69 d=512 f=1048576: array (   '' . "\0" . '' => 1, ) e=0 No error
-69 d=512 f=2097152: NULL e=9 The decoded property name is invalid
+69 d=512 f=2097152: NULL e=9 The decoded property name is invalid near location 1:11
 69 d=512 f=1: array (   '' . "\0" . '' => 1, ) e=0 No error
-70 d=1 f=0: NULL e=4 Syntax error
-70 d=2 f=0: NULL e=4 Syntax error
-70 d=512 f=0: NULL e=4 Syntax error
-70 d=512 f=2: NULL e=4 Syntax error
-70 d=512 f=1048576: NULL e=4 Syntax error
-70 d=512 f=2097152: NULL e=4 Syntax error
-70 d=512 f=1: NULL e=4 Syntax error
-71 d=1 f=0: NULL e=1 Maximum stack depth exceeded
-71 d=2 f=0: NULL e=4 Syntax error
-71 d=512 f=0: NULL e=4 Syntax error
-71 d=512 f=2: NULL e=4 Syntax error
-71 d=512 f=1048576: NULL e=4 Syntax error
-71 d=512 f=2097152: NULL e=4 Syntax error
-71 d=512 f=1: NULL e=4 Syntax error
-72 d=1 f=0: NULL e=4 Syntax error
-72 d=2 f=0: NULL e=4 Syntax error
-72 d=512 f=0: NULL e=4 Syntax error
-72 d=512 f=2: NULL e=4 Syntax error
-72 d=512 f=1048576: NULL e=4 Syntax error
-72 d=512 f=2097152: NULL e=4 Syntax error
-72 d=512 f=1: NULL e=4 Syntax error
-73 d=1 f=0: NULL e=4 Syntax error
-73 d=2 f=0: NULL e=4 Syntax error
-73 d=512 f=0: NULL e=4 Syntax error
-73 d=512 f=2: NULL e=4 Syntax error
-73 d=512 f=1048576: NULL e=4 Syntax error
-73 d=512 f=2097152: NULL e=4 Syntax error
-73 d=512 f=1: NULL e=4 Syntax error
-74 d=1 f=0: NULL e=4 Syntax error
-74 d=2 f=0: NULL e=4 Syntax error
-74 d=512 f=0: NULL e=4 Syntax error
-74 d=512 f=2: NULL e=4 Syntax error
-74 d=512 f=1048576: NULL e=4 Syntax error
-74 d=512 f=2097152: NULL e=4 Syntax error
-74 d=512 f=1: NULL e=4 Syntax error
-75 d=1 f=0: NULL e=4 Syntax error
-75 d=2 f=0: NULL e=4 Syntax error
-75 d=512 f=0: NULL e=4 Syntax error
-75 d=512 f=2: NULL e=4 Syntax error
-75 d=512 f=1048576: NULL e=4 Syntax error
-75 d=512 f=2097152: NULL e=4 Syntax error
-75 d=512 f=1: NULL e=4 Syntax error
-76 d=1 f=0: NULL e=4 Syntax error
-76 d=2 f=0: NULL e=4 Syntax error
-76 d=512 f=0: NULL e=4 Syntax error
-76 d=512 f=2: NULL e=4 Syntax error
-76 d=512 f=1048576: NULL e=4 Syntax error
-76 d=512 f=2097152: NULL e=4 Syntax error
-76 d=512 f=1: NULL e=4 Syntax error
-77 d=1 f=0: NULL e=4 Syntax error
-77 d=2 f=0: NULL e=4 Syntax error
-77 d=512 f=0: NULL e=4 Syntax error
-77 d=512 f=2: NULL e=4 Syntax error
-77 d=512 f=1048576: NULL e=4 Syntax error
-77 d=512 f=2097152: NULL e=4 Syntax error
-77 d=512 f=1: NULL e=4 Syntax error
-78 d=1 f=0: NULL e=1 Maximum stack depth exceeded
-78 d=2 f=0: NULL e=4 Syntax error
-78 d=512 f=0: NULL e=4 Syntax error
-78 d=512 f=2: NULL e=4 Syntax error
-78 d=512 f=1048576: NULL e=4 Syntax error
-78 d=512 f=2097152: NULL e=4 Syntax error
-78 d=512 f=1: NULL e=4 Syntax error
-79 d=1 f=0: NULL e=4 Syntax error
-79 d=2 f=0: NULL e=4 Syntax error
-79 d=512 f=0: NULL e=4 Syntax error
-79 d=512 f=2: NULL e=4 Syntax error
-79 d=512 f=1048576: NULL e=4 Syntax error
-79 d=512 f=2097152: NULL e=4 Syntax error
-79 d=512 f=1: NULL e=4 Syntax error
-80 d=1 f=0: NULL e=4 Syntax error
-80 d=2 f=0: NULL e=4 Syntax error
-80 d=512 f=0: NULL e=4 Syntax error
-80 d=512 f=2: NULL e=4 Syntax error
-80 d=512 f=1048576: NULL e=4 Syntax error
-80 d=512 f=2097152: NULL e=4 Syntax error
-80 d=512 f=1: NULL e=4 Syntax error
+70 d=1 f=0: NULL e=4 Syntax error near location 1:3
+70 d=2 f=0: NULL e=4 Syntax error near location 1:3
+70 d=512 f=0: NULL e=4 Syntax error near location 1:3
+70 d=512 f=2: NULL e=4 Syntax error near location 1:3
+70 d=512 f=1048576: NULL e=4 Syntax error near location 1:3
+70 d=512 f=2097152: NULL e=4 Syntax error near location 1:3
+70 d=512 f=1: NULL e=4 Syntax error near location 1:3
+71 d=1 f=0: NULL e=1 Maximum stack depth exceeded near location 1:1
+71 d=2 f=0: NULL e=4 Syntax error near location 1:4
+71 d=512 f=0: NULL e=4 Syntax error near location 1:4
+71 d=512 f=2: NULL e=4 Syntax error near location 1:4
+71 d=512 f=1048576: NULL e=4 Syntax error near location 1:4
+71 d=512 f=2097152: NULL e=4 Syntax error near location 1:4
+71 d=512 f=1: NULL e=4 Syntax error near location 1:4
+72 d=1 f=0: NULL e=4 Syntax error near location 1:1
+72 d=2 f=0: NULL e=4 Syntax error near location 1:1
+72 d=512 f=0: NULL e=4 Syntax error near location 1:1
+72 d=512 f=2: NULL e=4 Syntax error near location 1:1
+72 d=512 f=1048576: NULL e=4 Syntax error near location 1:1
+72 d=512 f=2097152: NULL e=4 Syntax error near location 1:1
+72 d=512 f=1: NULL e=4 Syntax error near location 1:1
+73 d=1 f=0: NULL e=4 Syntax error near location 1:1
+73 d=2 f=0: NULL e=4 Syntax error near location 1:1
+73 d=512 f=0: NULL e=4 Syntax error near location 1:1
+73 d=512 f=2: NULL e=4 Syntax error near location 1:1
+73 d=512 f=1048576: NULL e=4 Syntax error near location 1:1
+73 d=512 f=2097152: NULL e=4 Syntax error near location 1:1
+73 d=512 f=1: NULL e=4 Syntax error near location 1:1
+74 d=1 f=0: NULL e=4 Syntax error near location 1:1
+74 d=2 f=0: NULL e=4 Syntax error near location 1:1
+74 d=512 f=0: NULL e=4 Syntax error near location 1:1
+74 d=512 f=2: NULL e=4 Syntax error near location 1:1
+74 d=512 f=1048576: NULL e=4 Syntax error near location 1:1
+74 d=512 f=2097152: NULL e=4 Syntax error near location 1:1
+74 d=512 f=1: NULL e=4 Syntax error near location 1:1
+75 d=1 f=0: NULL e=4 Syntax error near location 1:2
+75 d=2 f=0: NULL e=4 Syntax error near location 1:2
+75 d=512 f=0: NULL e=4 Syntax error near location 1:2
+75 d=512 f=2: NULL e=4 Syntax error near location 1:2
+75 d=512 f=1048576: NULL e=4 Syntax error near location 1:2
+75 d=512 f=2097152: NULL e=4 Syntax error near location 1:2
+75 d=512 f=1: NULL e=4 Syntax error near location 1:2
+76 d=1 f=0: NULL e=4 Syntax error near location 1:1
+76 d=2 f=0: NULL e=4 Syntax error near location 1:1
+76 d=512 f=0: NULL e=4 Syntax error near location 1:1
+76 d=512 f=2: NULL e=4 Syntax error near location 1:1
+76 d=512 f=1048576: NULL e=4 Syntax error near location 1:1
+76 d=512 f=2097152: NULL e=4 Syntax error near location 1:1
+76 d=512 f=1: NULL e=4 Syntax error near location 1:1
+77 d=1 f=0: NULL e=4 Syntax error near location 1:1
+77 d=2 f=0: NULL e=4 Syntax error near location 1:1
+77 d=512 f=0: NULL e=4 Syntax error near location 1:1
+77 d=512 f=2: NULL e=4 Syntax error near location 1:1
+77 d=512 f=1048576: NULL e=4 Syntax error near location 1:1
+77 d=512 f=2097152: NULL e=4 Syntax error near location 1:1
+77 d=512 f=1: NULL e=4 Syntax error near location 1:1
+78 d=1 f=0: NULL e=1 Maximum stack depth exceeded near location 1:1
+78 d=2 f=0: NULL e=4 Syntax error near location 1:2
+78 d=512 f=0: NULL e=4 Syntax error near location 1:2
+78 d=512 f=2: NULL e=4 Syntax error near location 1:2
+78 d=512 f=1048576: NULL e=4 Syntax error near location 1:2
+78 d=512 f=2097152: NULL e=4 Syntax error near location 1:2
+78 d=512 f=1: NULL e=4 Syntax error near location 1:2
+79 d=1 f=0: NULL e=4 Syntax error near location 1:1
+79 d=2 f=0: NULL e=4 Syntax error near location 1:1
+79 d=512 f=0: NULL e=4 Syntax error near location 1:1
+79 d=512 f=2: NULL e=4 Syntax error near location 1:1
+79 d=512 f=1048576: NULL e=4 Syntax error near location 1:1
+79 d=512 f=2097152: NULL e=4 Syntax error near location 1:1
+79 d=512 f=1: NULL e=4 Syntax error near location 1:1
+80 d=1 f=0: NULL e=4 Syntax error near location 1:1
+80 d=2 f=0: NULL e=4 Syntax error near location 1:1
+80 d=512 f=0: NULL e=4 Syntax error near location 1:1
+80 d=512 f=2: NULL e=4 Syntax error near location 1:1
+80 d=512 f=1048576: NULL e=4 Syntax error near location 1:1
+80 d=512 f=2097152: NULL e=4 Syntax error near location 1:1
+80 d=512 f=1: NULL e=4 Syntax error near location 1:1
 bool(true)
 bool(false)
 int(4)
