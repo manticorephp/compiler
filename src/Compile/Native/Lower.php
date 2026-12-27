@@ -890,7 +890,7 @@ final class Lower
                     if ($n instanceof NewObj && $ct->has($n->class) && $ct->resolve($n->class, '__mcCompareView') !== '') {
                         $extra[] = $ct->methodFn($n->class, '__mcCompareView');
                     }
-                    if (($n instanceof \Compile\Mir\RefAddr_ && self::typedProp($n->lvalue, $ct)) || ($n instanceof \Compile\Mir\RefCell_ && self::typedProp($n->refSource, $ct))
+                    if (($n instanceof \Compile\Mir\RefAddr_ && ($n->lvalue instanceof \Compile\Mir\DynProp_ || self::typedProp($n->lvalue, $ct))) || ($n instanceof \Compile\Mir\RefCell_ && self::typedProp($n->refSource, $ct))
                         || ($n instanceof \Compile\Mir\StoreProperty && $n->value instanceof \Compile\Mir\RefCell_ && self::typedProp(new \Compile\Mir\PropertyAccess_($n->object, $n->property, $n->type), $ct))
                         || ($n instanceof Call && isset($byName[$n->function]) && self::propByRef($n, $byName[$n->function], $ct))
                         || ($n instanceof \Compile\Mir\Return_ && $n->value !== null && isset($byName[$name]) && $byName[$name]->returnsByRef && self::typedProp(self::under($n->value), $ct))

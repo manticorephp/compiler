@@ -819,6 +819,8 @@ final class LowerFromAst implements Pass
     /** Name prefix of a hoisted foreach subject — the one owner of the
      *  convention. {@see LowerStmts::hoistForeachSubject} makes them. */
     public const FE_SUBJ_PREFIX = '__fe_subj_';
+    /** A local bound to the slot a by-ref foreach's computed property name picks ({@see lowerForeachDynRef}). */
+    public const FE_DYN_REF_PREFIX = '__fe_dref_';
 
     private ?Module $module = null;
 
@@ -2166,7 +2168,14 @@ final class LowerFromAst implements Pass
                     // a property / element / static property subject is never scoped (its elements may stay
                     // references): bound per element too
                     || $fe->array->kind === Node::KIND_PROPERTY_ACCESS || $fe->array->kind === Node::KIND_ARRAY_ACCESS
-                    || $fe->array->kind === Node::KIND_STATIC_PROP)) {
+                    || $fe->array->kind === Node::KIND_STATIC_PROP
+                    // a reference to a computed property: its elements are seen through the property
+                    || ($fe->array->kind === Node::KIND_LOAD_LOCAL
+                        && \str_starts_with(self::asLoadLocalNode($fe->array)->name, self::FE_DYN_REF_PREFIX))
+                    // any other subject is a temporary (`[1, 2]`, `$b = $a`): natively bound per element over a local
+                    // holding it (a new object goes through its iterator); LLVM's write-back form reaches nothing but the
+                    // temporary
+                    || ($fe->array->kind !== Node::KIND_LOAD_LOCAL && $fe->array->kind !== Node::KIND_NEW_OBJ && \Manticore\CompileArgs::$backend === 'native'))) {
                     $stmts[$i] = $this->foreachBindRef($fe->array, $fe->keyVar, $fe->valueVar, $fe->body);
                 }
             }
@@ -6776,6 +6785,32 @@ final class LowerFromAst implements Pass
         }
         $stmts[] = $chain;
         return new Block($stmts, Type::void());
+    }
+
+    private static function holdsNoArray(Type $t): bool
+    {
+        return \in_array($t->kind, [Type::KIND_INT, Type::KIND_FLOAT, Type::KIND_BOOL, Type::KIND_STRING], true);
+    }
+
+    /** `$tmp = &C::${name}`: `$tmp` bound to the static slot the name picks; php's Error for any other. */
+    private function lowerDynStaticRef(\Parser\Ast\DynamicStaticProp $dyn, string $tmp): Node
+    {
+        $cls = $this->resolveStaticClass($this->dynStaticPropClass($dyn));
+        $names = $this->dynStaticCandidates($cls);
+        $nameTmp = '__dynsp_f' . (string)$this->destrCounter;
+        $this->destrCounter = $this->destrCounter + 1;
+        $chain = new Block([$this->dynStaticThrow($cls, $nameTmp)], Type::void());
+        for ($i = \count($names) - 1; $i >= 0; $i = $i - 1) {
+            $lv = $this->lowerExpr(\Parser\Ast\Expr::staticAccess($cls, '$' . $names[$i], $dyn->span));
+            $chain = new Block([new If_(
+                new Cmp(new LoadLocal($nameTmp, Type::string_()), new StringConst($names[$i], Type::string_()), '==='),
+                // (a slot that holds no array: looping over it raises)
+                new Block([self::holdsNoArray($lv->type) ? new Foreach_($lv, null, $tmp . '_v', false, new Block([], Type::void()))
+                    : new RefAddr_($tmp, $lv, $lv->type)], Type::void()),
+                $chain,
+            )], Type::void());
+        }
+        return new Block([new StoreLocal($nameTmp, $this->lowerExpr($this->dynStaticPropNameExpr($dyn)), Type::string_()), $chain], Type::void());
     }
 
     private function varName(\Parser\Ast\Variable $v): string { return $v->name; }

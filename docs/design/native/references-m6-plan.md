@@ -965,3 +965,23 @@ occurred" before its Error; both backends raise only the Error. Native: a nested
 in a cell raises the overloaded-element Error. Cycle collection (#669).
 
 **LLVM.** `dump-llvm-mir` md5 over all AOT cases against the base compiler (d644dc81c): the unset changes alter `unset_nested_erased_aa`, `unset_nested_levels_aa`, `unset_nested_levels_scalar` (and the new `unset_nested_string_runtime_key`, which fails on the base: every run-time key answered "Cannot use string offset as an array", the computed key skipped the guards); all pass. A string level the front end typed (`['a' => 'hello']`) is now guarded too (it was neither tested nor walked as a string).
+
+## 18. As built: by-ref foreach over a computed name (2026-12-27, branch `fix/ndef-cells`)
+
+php makes the property itself a reference while `foreach ($o->$n as &$v)` runs. Native lowers it that way:
+
+- **Front end** (`LowerStmts::lowerForeachDynRef`, native only): `$t = &$o->$n; foreach ($t as &$v) …; unset($t)`, `$t` =
+  `__fe_dref_N`, unset before a `break N` / `continue N` that leaves the loop. The base of an index chain (`$o->$n['k']`)
+  is replaced the same way; `self::${$n}` binds through a name chain of `RefAddr_`s (`lowerDynStaticRef`). Always bound
+  per element, so a leftover `$v` stays a reference. A temporary subject (literal, `$b = $a`, a cast) is copied to a local.
+- **Element channel**: a property the name may reach and whose hint admits an array holds cells
+  (`VivifyRefArgs::bindDynProp` → `Module::$dynRefProps`); the runtime's own classes and properties the function may not
+  see are left alone.
+- **Slot box** (`LowerRefs::dynPropBox`): a class switch, one arm per name: promote the slot to a REF box, php's Error for
+  readonly / hooked, else the bag element.
+- **Copies**: `clone`, `(array)$o` and `get_object_vars` copy a property reference nobody else holds as its value
+  (`ArrayRuntime::ELEM_DUP`). `var_dump` of an object prints php's `&` for shared references, properties included (not the
+  property itself of a class with a maybe-uninitialized typed property: its generated arm reads the slot by name).
+
+**Still open.** `$c::$s` (class in a variable) and `foreach ($p->r() as &$v)` over a by-ref method result lose the writes on
+both backends. `$r = &$o->$n` still copies (#979).

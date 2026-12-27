@@ -304,12 +304,16 @@ final class VivifyRefArgs implements Pass
         }
         $this->closureProps = [];
         $this->mixedProps = [];
+        $this->arrayProps = [];
         $this->classParent = [];
         $this->propDeclarers = [];
         foreach ($module->classes as $cname => $cd) {
             foreach ($cd->propertyMeta as $pn => $pm) {
                 $this->propDeclarers[(string)$pn][] = (string)$cname;
                 if ($pm->typeHint === '' || $pm->typeHint === 'mixed') { $this->mixedProps[$cname . '::' . $pn] = true; }
+                if (self::bindsArray($module->classes, $cd, (string)$pn)) {
+                    $this->arrayProps[$cname . '::' . $pn] = $pm->visibility === 'private' || $pm->visibility === 'protected' ? $pm->visibility . ' ' . $pm->declaringClass : '';
+                }
                 if (\strtolower(\ltrim($pm->typeHint, '?\\')) === 'closure') { $this->closureProps[(string)$pn][(string)$cname] = true; }
             }
             $this->classParent[$cname] = $cd->parent;
@@ -320,10 +324,12 @@ final class VivifyRefArgs implements Pass
         $this->storedProps = [];
         $this->storedPropKeys = [];
         $this->elemPropKeys = [];
+        $this->dynRefKeys = [];
         foreach ($module->functions as $fn) {
             $this->vivifyFunction($fn, $module);
         }
         $module->refElemProps = $this->elemPropKeys;
+        $module->dynRefProps = $this->dynRefKeys;
         $module->refStoredPropNames = $this->storedProps;
         $module->refStoredProps = $this->storedPropKeys;
         foreach ($module->functions as $fn) {
@@ -533,6 +539,71 @@ final class VivifyRefArgs implements Pass
         }
     }
 
+    /**
+     * May a by-ref foreach over a computed name bind property `$prop` of `$cd`: one whose hint admits an array? Those
+     * the runtime's own classes declare are not php's (`Exception::$traceArgs`), and the runtime writes them raw.
+     * @param array<string, \Compile\Mir\ClassDef> $classes
+     */
+    public static function bindsArray(array $classes, \Compile\Mir\ClassDef $cd, string $prop): bool
+    {
+        $pm = $cd->propertyMeta[$prop] ?? null;
+        if ($pm === null || $pm->isStatic) { return false; }
+        $of = $classes[$pm->declaringClass] ?? $cd;
+        if ($of->isPreludeClass || $of->isInternal) { return false; }
+        $h = \strtolower($pm->typeHint);
+        return $h === '' || $h === 'mixed' || \str_contains($h, 'array') || \str_contains($h, 'iterable');
+    }
+
+    /**
+     * `$t = &$o->$name` of a by-ref foreach may bind any array property of a class the receiver can hold ('' = any), and
+     * its elements become references: every class sharing such a slot keeps cells in it. One the function may not see is
+     * out of reach.
+     */
+    private function bindDynProp(string $cls): void
+    {
+        /** @var array<string, bool> $slots topmost declarer of a reached slot */
+        $slots = [];
+        foreach ($this->arrayProps as $key => $decl) {
+            $cut = (int)\strpos($key, '::');
+            $c = \substr($key, 0, $cut);
+            if ($cls !== '' && !$this->extendsOrIs($c, $cls)) { continue; }
+            if ($decl !== '') {
+                $sp = (int)\strpos($decl, ' ');
+                $of = \substr($decl, $sp + 1);
+                if ($this->fnClass !== $of && (\substr($decl, 0, $sp) === 'private'
+                    || (!$this->extendsOrIs($this->fnClass, $of) && !$this->extendsOrIs($of, $this->fnClass)))) { continue; }
+            }
+            $slots[$this->slotTop($c, \substr($key, $cut + 2))] = true;
+        }
+        foreach ($this->arrayProps as $key => $unused) {
+            $cut = (int)\strpos($key, '::');
+            if (!isset($slots[$this->slotTop(\substr($key, 0, $cut), \substr($key, $cut + 2))])) { continue; }
+            if (isset($this->mixedProps[$key])) { $this->storedPropKeys[$key] = true; }
+            $this->elemPropKeys[$key] = true;
+            $this->dynRefKeys[$key] = true;
+        }
+    }
+
+    private function extendsOrIs(string $c, string $of): bool
+    {
+        for ($g = 0; $g < 64 && $c !== ''; $g = $g + 1) {
+            if ($c === $of) { return true; }
+            $c = $this->classParent[$c] ?? '';
+        }
+        return false;
+    }
+
+    /** `Top::prop`: the topmost ancestor of `$c` that has `$prop` too. */
+    private function slotTop(string $c, string $prop): string
+    {
+        for ($g = 0; $g < 64; $g = $g + 1) {
+            $up = $this->classParent[$c] ?? '';
+            if ($up === '' || !isset($this->arrayProps[$up . '::' . $prop])) { break; }
+            $c = $up;
+        }
+        return $c . '::' . $prop;
+    }
+
     /** `f($o->$name)` by reference binds any property of the class ({@see storeDynProp}); only a known class. */
     private function byRefDynProp(Node $a): void
     {
@@ -620,6 +691,15 @@ final class VivifyRefArgs implements Pass
     /** @var array<string, bool> {@see Module::$refElemProps} */
     private array $elemPropKeys = [];
 
+    /** @var array<string, bool> {@see Module::$dynRefProps} */
+    private array $dynRefKeys = [];
+
+    /** @var array<string, string> `Class::prop` that may hold an array → `private C` / `protected C` (its declaring class), '' if public */
+    private array $arrayProps = [];
+
+    /** The class of the method being walked, '' in a function. */
+    private string $fnClass = '';
+
     /** @param Node[] $args */
     private function holdShimArgs(string $method, array $args): void
     {
@@ -673,8 +753,9 @@ final class VivifyRefArgs implements Pass
     private function vivifyFunction(FunctionDef $fn, Module $module): void
     {
         $this->defined = DefinedLocals::collect($fn);
-        $this->internalFn = $this->internal($fn);
         $this->candidates = [];
+        $this->internalFn = $this->internal($fn);
+        $this->fnClass = $fn->params !== [] && $fn->params[0]->name === 'this' ? ($fn->params[0]->type->class ?? '') : '';
         $this->autoviv = [];
         $this->holds = [];
         $this->slotHolds = [];
@@ -835,6 +916,9 @@ final class VivifyRefArgs implements Pass
         if ($k === Node::KIND_STORE_DYN_PROP && !$this->internalFn) {
             $dp = $this->asStoreDynProp($n);
             if ($dp->value->kind === Node::KIND_REF_CELL) { $this->storeDynProp($dp->object->type->class ?? ''); }
+        }
+        if ($n instanceof \Compile\Mir\RefAddr_ && $n->lvalue instanceof \Compile\Mir\DynProp_) {
+            $this->bindDynProp($n->lvalue->object->type->class ?? '');
         }
         if ($k === Node::KIND_CALL) {
             $c = $this->asCall($n);

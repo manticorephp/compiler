@@ -119,7 +119,7 @@ final class ArrayRuntime
     private const ELEM_DROP = '__nrt_a_elem_drop';
     private const ELEM_RETAIN = '__nrt_a_elem_retain';
     /** `elem_dup(w, flags) → w'`: the word a copy's slot holds, co-owned (REF cells: rc 1 unwraps, else shared). */
-    private const ELEM_DUP = '__nrt_a_elem_dup';
+    public const ELEM_DUP = '__nrt_a_elem_dup';
     /**
      * `ref_next(a, pos, box, len0) → pos'` for a by-ref foreach bound per element: the position after the element that
      * is `cell(REF, box)` (at `pos`, else found by a scan: a shift moved it); not found (the body unset it) → `pos` when

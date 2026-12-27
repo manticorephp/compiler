@@ -761,6 +761,88 @@ trait LowerStmts
         return $h ?? $this->lowerExpr($e);
     }
 
+    /**
+     * `foreach ($o->$name as &$v)`, `foreach (self::${$name}['k'] as &$v)`: a computed name has no slot to re-read per
+     * element, so a reference to it is bound first, as php does: `$t = &$o->$name; foreach ($t as &$v) …; unset($t)`.
+     * Null when the subject has no such base. Native only: LLVM's `=&` has no slot of a computed instance property.
+     */
+    private function lowerForeachDynRef(\Parser\Ast\ForeachStmt $stmt): ?Node
+    {
+        $cur = $stmt->expr;
+        while ($cur->kind === 'ArrayAccess') { $cur = $this->arrayAccessBase($this->asArrayAccess($cur)); }
+        if ($cur->kind !== 'DynProp' && $cur->kind !== 'DynamicStaticProp') { return null; }
+        $tmp = LowerFromAst::FE_DYN_REF_PREFIX . (string)$this->destrCounter;
+        $this->destrCounter = $this->destrCounter + 1;
+        $stmts = [];
+        if ($cur->kind === 'DynamicStaticProp') {
+            $stmts[] = $this->lowerDynStaticRef($this->asDynStaticProp($cur), $tmp);
+        } else {
+            $dp = $this->lowerExpr($cur);
+            if (!$dp instanceof DynProp_) { return null; }
+            if ($dp->object->kind !== Node::KIND_LOAD_LOCAL) {
+                $stmts[] = new StoreLocal($tmp . '_o', $dp->object, Type::void());
+                $dp->object = new LoadLocal($tmp . '_o', Type::unknown());
+            }
+            $stmts[] = new RefAddr_($tmp, $dp, Type::cell());
+        }
+        $subject = $this->substSubjectBase($stmt->expr, \Parser\Ast\Expr::variable($tmp, $stmt->span));
+        $loop = $this->lowerForeach(new \Parser\Ast\ForeachStmt($subject, $stmt->key, $stmt->value, true, $stmt->body, $stmt->span));
+        self::unsetOnExit($loop, 0, $tmp);
+        $stmts[] = $loop;
+        $stmts[] = new Unset_([new LoadLocal($tmp, Type::unknown())], Type::void());
+        return new Block($stmts, Type::void());
+    }
+
+    /** `$e` with the base under its index chain replaced by `$base`. */
+    private function substSubjectBase(\Parser\Ast\Expr $e, \Parser\Ast\Expr $base): \Parser\Ast\Expr
+    {
+        if ($e->kind !== 'ArrayAccess') { return $base; }
+        $aa = $this->asArrayAccess($e);
+        return \Parser\Ast\Expr::arrayAccess($this->substSubjectBase($this->arrayAccessBase($aa), $base), $this->arrayAccessIndex($aa), $e->span);
+    }
+
+    /** `unset($name)` before every `break` / `continue` under `$n` that leaves it (`$depth` loops entered so far). */
+    private static function unsetOnExit(Node $n, int $depth, string $name): void
+    {
+        if ($n instanceof Block) {
+            $n->stmts = self::unsetOnExitList($n->stmts, $depth, $name);
+            return;
+        }
+        if ($n instanceof \Compile\Mir\TryCatch_) {
+            $n->tryBody = self::unsetOnExitList($n->tryBody, $depth, $name);
+            foreach ($n->catches as $c) { $c->body = self::unsetOnExitList($c->body, $depth, $name); }
+            $n->finallyBody = self::unsetOnExitList($n->finallyBody, $depth, $name);
+            return;
+        }
+        if ($n instanceof \Compile\Mir\Switch_) {
+            foreach ($n->arms as $arm) { $arm->body = self::unsetOnExitList($arm->body, $depth + 1, $name); }
+            return;
+        }
+        if ($n instanceof Foreach_ || $n instanceof \Compile\Mir\While_ || $n instanceof \Compile\Mir\DoWhile_ || $n instanceof \Compile\Mir\For_) {
+            $depth = $depth + 1;
+        }
+        foreach (\Compile\Mir\Walk::children($n) as $c) { self::unsetOnExit($c, $depth, $name); }
+    }
+
+    /**
+     * @param Node[] $stmts
+     * @return Node[]
+     */
+    private static function unsetOnExitList(array $stmts, int $depth, string $name): array
+    {
+        /** @var Node[] $out */
+        $out = [];
+        foreach ($stmts as $s) {
+            if (($s instanceof Break_ && $s->level > $depth) || ($s instanceof Continue_ && $s->level > $depth)) {
+                $out[] = new Unset_([new LoadLocal($name, Type::unknown())], Type::void());
+            } else {
+                self::unsetOnExit($s, $depth, $name);
+            }
+            $out[] = $s;
+        }
+        return $out;
+    }
+
     private function lowerForeach(\Parser\Ast\ForeachStmt $stmt): Node
     {
         // `foreach ($$name as &$x)`: iterate a copy and write it back, as the name is a runtime value.
@@ -774,6 +856,10 @@ trait LowerStmts
                 $this->lowerForeach($inner),
                 $this->lowerExpr(\Parser\Ast\Expr::assign($stmt->expr, $tv, $stmt->span)),
             ], Type::void());
+        }
+        if ($stmt->valueByRef && \Manticore\CompileArgs::$backend === 'native') {
+            $dyn = $this->lowerForeachDynRef($stmt);
+            if ($dyn !== null) { return $dyn; }
         }
         $array = $this->lowerExpr($stmt->expr);
         // php lets a foreach bind into ANY assignable target, not just a

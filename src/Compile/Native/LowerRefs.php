@@ -199,9 +199,11 @@ trait LowerRefs
                 }
             }
         }
+        $dynBound = false;
         while ($st !== []) {
             $n = \array_pop($st);
             if ($n instanceof \Compile\Mir\RefAddr_) {
+                $dynBound = $dynBound || $n->lvalue instanceof \Compile\Mir\DynProp_;
                 $this->trefMark($n->lvalue);
             } elseif ($n instanceof \Compile\Mir\RefCell_) {
                 $this->trefMark($n->refSource);
@@ -222,6 +224,10 @@ trait LowerRefs
             foreach ($n->children() as $c) {
                 $st[] = $c;
             }
+        }
+        foreach ($dynBound ? $this->module->dynRefProps : [] as $key => $_) {
+            [$c, $p] = \explode('::', $key, 2);
+            $this->trefMark(new \Compile\Mir\PropertyAccess_(new LoadLocal('this', Type::obj($c)), $p, Type::cell()));
         }
         if (Program::$tref !== []) {
             // a typed slot holds a REF cell once referenced: every cell read derefs
@@ -1189,6 +1195,8 @@ trait LowerRefs
                 $a = $lv instanceof ArrayAccess_ ? $this->elemBox($lv, $n) : $this->propBox($lv, $n);
                 $this->call(RefRuntime::RETAIN, [$a], '');
             }
+        } elseif ($lv instanceof \Compile\Mir\DynProp_ && $this->localKind[$t] === 'c') {
+            $a = $this->dynPropBox($lv);
         } elseif ($lv instanceof \Compile\Mir\StaticProp_) {
             $a = $this->staticBox($lv, $this->localKind[$t], $n);
         } else {
@@ -1686,6 +1694,118 @@ trait LowerRefs
             return $this->call(RefRuntime::T_SLOT, [$a, $this->adrSym($this->trefSym($c, $p->property))], 'i');
         }
         return $this->call(RefRuntime::SLOT_BOX, [$a], 'i');
+    }
+
+    /**
+     * `$t = &$o->$name` of a by-ref foreach (`$o` a local): the box (+1) of the array property the name picks in the
+     * receiver's class ({@see \Compile\Mir\Module::$dynRefProps}: a cell slot), or of its bag element. Any other name (a
+     * scalar or invisible property, `__get`, undefined) gives a fresh box of what reading it answers, as php binds a
+     * temporary: the loop then raises for what is no array.
+     */
+    private function dynPropBox(\Compile\Mir\DynProp_ $n): int
+    {
+        $obj = $n->object;
+        $mark = \count($this->tmpV);
+        $cls = $obj->type->kind === Type::KIND_OBJ && !$this->reboundThis($obj) ? \ltrim($obj->type->class ?? '', '\\') : '';
+        $c = $this->cellOf($obj);
+        [$nm, $fresh] = $this->dynName($n->name);
+        /** @var array<string, array<string, string>> $slots class → prop → its arm: 's' the slot, 'v' a read, else php's Error text */
+        $slots = [];
+        $key = function (string $k) use (&$slots): string {
+            $cd = $this->ct->classes[$k];
+            $sig = $cd->hasBag && $this->ct->methodFn($k, '__get') === '' ? 'bag' : '';
+            $slots[$k] = [];
+            foreach ($cd->propertyNames as $p) {
+                $meta = $cd->propertyMeta[$p] ?? null;
+                $arm = 'v';
+                if (($meta === null || $this->visibleFrom($meta->visibility, $meta->declaringClass)) && !isset($cd->virtualProps[$p])) {
+                    $at = $cd->display() . '::$' . $cd->propDisplayName($p);
+                    if ($cd->propertyReadonly[$p] ?? false) {
+                        $arm = 'Cannot indirectly modify readonly property ' . $at;
+                    } elseif (($cd->propHooks[$p] ?? []) !== []) {
+                        $arm = 'Indirect modification of ' . $at . ' is not allowed';
+                    } elseif (\Compile\Mir\Passes\VivifyRefArgs::bindsArray($this->ct->classes, $cd, (string)$p)) {
+                        $arm = 's';
+                        if ($cd->propertyWidth($p) !== 8 || self::kind($this->slotType($k, $p)) !== 'c') {
+                            $this->reject('reference to property ' . $at . ' by a computed name', $this->slotType($k, $p)->toString());
+                        }
+                    }
+                }
+                $slots[$k][$p] = $arm;
+                if ($arm !== 'v' || $sig !== '') {
+                    $sig .= '|' . $cd->propDisplayName($p) . ':' . $arm;
+                    $sig .= $arm !== 's' ? '' : (string)$cd->propertyOffset($p)
+                        . (isset(Program::$tref[$k . '::' . $p]) ? $this->trefSym($k, $p) : '') . ($cd->initChecked($p) ? $k : '');
+                }
+            }
+            return $sig;
+        };
+        $box = $this->cellObjSwitch($c, 'i', $key, function (string $k, Node $recv, int $cid) use (&$slots, $nm): int {
+            $cd = $this->ct->classes[$k];
+            $bag = $cd->hasBag && $this->ct->methodFn($k, '__get') === '';
+            $d = $this->f->newVreg();
+            $join = $this->f->newBlock();
+            $o = $this->expr($recv);
+            foreach ($slots[$k] as $p => $arm) {
+                $p = (string)$p;
+                if ($arm === 'v' && !$bag) {
+                    continue;
+                }
+                $hit = $this->f->newBlock();
+                $next = $this->f->newBlock();
+                $this->strIsLit($nm, $cd->propDisplayName($p), $hit, $next);
+                $this->start($hit);
+                if ($arm === 's') {
+                    $this->refInit($k, $p, $o);
+                    $a = $this->f->newVreg();
+                    $this->emit(new LirOp('addi', $a, [$o], $this->slotOf($k, $p), true));
+                    $b = isset(Program::$tref[$k . '::' . $p])
+                        ? $this->call(RefRuntime::T_SLOT, [$a, $this->adrSym($this->trefSym($k, $p))], 'i')
+                        : $this->call(RefRuntime::SLOT_BOX, [$a], 'i');
+                    $this->call(RefRuntime::RETAIN, [$b], '');
+                    $this->emit(new LirOp('mov', $d, [$b]));
+                } else {
+                    if ($arm !== 'v') {
+                        $this->raiseText($arm);
+                    }
+                    $this->emit(new LirOp('const', $d, [], 0));
+                }
+                $this->br($join);
+                $this->start($next);
+            }
+            if ($bag) {
+                $this->late[self::BAGSLOT] = true;
+                $s = $this->call(self::BAGSLOT, [$o], 'i');
+                $b = $this->call(RefRuntime::BOX . '_s', [$s, $nm], 'i');
+                $this->stamp($this->ldw($s, 0), MemoryAbi::ARRAY_ELEM_HINT_CELL);
+                $this->call(RefRuntime::RETAIN, [$b], '');
+                $this->emit(new LirOp('mov', $d, [$b]));
+            } else {
+                $this->emit(new LirOp('const', $d, [], 0));
+            }
+            $this->br($join);
+            $this->start($join);
+            return $d;
+        }, function () use ($c, $nm): int {
+            $this->raiseParts('Error', [[$this->lit('Attempt to modify property "'), 's'], [$nm, 's'], [$this->lit('" on '), 's'], [$c, 'v']]);
+            $this->start($this->f->newBlock());
+            return $this->kInt(0);
+        }, '', $this->ct->has($cls) ? $cls : '');
+        $copy = $this->f->newBlock();
+        $go = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$box], 0, true, '', 'eq', $copy->id, $go->id));
+        $this->start($copy);
+        $read = new \Compile\Mir\DynProp_($obj, $this->strLocal($nm), Type::cell());
+        [$v, $raw] = $this->boxNode($read);
+        $this->cellCoOwn($read, $v, $raw);
+        $this->emit(new LirOp('mov', $box, [$this->call(RefRuntime::NEW, [$v], 'i')]));
+        $this->br($go);
+        $this->start($go);
+        $this->truncTmp($mark);
+        if ($fresh) {
+            $this->release($nm);
+        }
+        return $box;
     }
 
     /**

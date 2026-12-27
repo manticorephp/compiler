@@ -2095,7 +2095,9 @@ final class InferTypes implements Pass
         // `$e = &self::$cache[$k]` / a by-ref argument `f(self::$cache[$k])`: a REF taken of an element lives only in a
         // cell element (ClassExistenceResource::$existsCache)
         $refLv = $n instanceof \Compile\Mir\RefAddr_ ? $n->lvalue : ($n instanceof \Compile\Mir\RefCell_ ? $n->refSource : null);
-        if ($refLv !== null && $refLv->kind === Node::KIND_ARRAY_ACCESS) {
+        // (a by-ref foreach over `self::${$n}` binds the whole slot first, its elements through that)
+        if ($refLv !== null && ($refLv->kind === Node::KIND_ARRAY_ACCESS
+            || ($n instanceof \Compile\Mir\RefAddr_ && \str_starts_with($n->target, LowerFromAst::FE_DYN_REF_PREFIX)))) {
             $root = $refLv;
             while ($root->kind === Node::KIND_ARRAY_ACCESS) { $root = $root->array; }
             if ($root->kind === Node::KIND_STATIC_PROP) {

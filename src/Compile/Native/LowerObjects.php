@@ -4354,6 +4354,10 @@ trait LowerObjects
             return $this->tagB($b, $b->addi($b->op('add', $base, $off), 8), MemoryAbi::CELL_TAG_OBJ);
         }
         if ($pk === 'c') {
+            if (Program::$refCells) {
+                // php: a reference nobody else holds is a plain value in the view
+                return $b->call(ArrayRuntime::ELEM_DUP, [$w, $b->k(MemoryAbi::ARRAY_ELEM_HINT_CELL)]);
+            }
             $b->call(CellRuntime::RETAIN, [$w], false);
             return $w;
         }
@@ -4633,7 +4637,13 @@ trait LowerObjects
                 } elseif ($fl === 'obj') {
                     $b->call(ObjectRuntime::RETAIN, [$w], false);
                 } elseif ($fl === 'cell') {
-                    $b->call(CellRuntime::RETAIN, [$w], false);
+                    if (Program::$refCells) {
+                        // php: a reference nobody else holds is a plain value again in the copy
+                        $w = $b->call(ArrayRuntime::ELEM_DUP, [$w, $b->k(MemoryAbi::ARRAY_ELEM_HINT_CELL)]);
+                        $b->st($w, $q, $off);
+                    } else {
+                        $b->call(CellRuntime::RETAIN, [$w], false);
+                    }
                     if (isset(Program::$tref[$c . '::' . $prop])) {
                         $b->call(RefRuntime::T_CLONE, [$w, $b->adr($this->trefSym($c, $prop))], false);
                     }

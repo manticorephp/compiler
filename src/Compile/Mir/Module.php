@@ -522,6 +522,10 @@ final class Module
      *  grow) through the object would dangle. Declared LAST.
      *  @var array<string, bool> */
     public array $refElemProps = [];
+    /** `Class::prop` keys of the array properties a by-ref foreach over a computed name (`foreach ($o->$n as &$v)`) may
+     *  bind ({@see Passes\VivifyRefArgs}), also in {@see $refElemProps}: natively their slots hold a cell. Declared LAST.
+     *  @var array<string, bool> */
+    public array $dynRefProps = [];
     /** Compile-time warnings for a docblock claim the inferred truth contradicted ({@see docMismatch}). Declared LAST.
      *  @var string[] */
     public array $docWarnings = [];

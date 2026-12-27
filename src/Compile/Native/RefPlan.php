@@ -308,7 +308,8 @@ final class RefPlan
             // `foreach (gen() as $k => &$v)` bound per element: `$v` binds the box the by-ref generator yielded (a cell)
             $this->genBound($n->target);
         } elseif ($n instanceof RefAddr_) {
-            if (!($n->lvalue instanceof StaticProp_) && !($n->lvalue instanceof ArrayAccess_) && !($n->lvalue instanceof \Compile\Mir\PropertyAccess_)) {
+            if (!($n->lvalue instanceof StaticProp_) && !($n->lvalue instanceof ArrayAccess_) && !($n->lvalue instanceof \Compile\Mir\PropertyAccess_)
+                && !($n->lvalue instanceof \Compile\Mir\DynProp_)) {
                 $this->refuse('$' . $n->target . ' = &' . $n->lvalue->kind);
             }
             $this->addressed[$n->target] = true;
@@ -375,7 +376,7 @@ final class RefPlan
             // bound per element: the body's `$v = &$a[$k]` (LowerFromAst::bindRefTakenForeachVars) does the binding
         } elseif ($n instanceof Foreach_ && $n->byRef) {
             if (!ForeachRefScope::scoped($n, $this->fd)) {
-                $this->refuse('by-ref foreach over ' . $n->array->kind . ' whose elements stay references after the loop (bound per element: needs REF cells, step 7)');
+                $this->refuse('by-ref foreach over ' . $n->array->kind . ' whose elements stay references after the loop, not bound per element');
             }
             $this->scoped[\spl_object_id($n)] = true;
             $this->scopedVar[$n->valueVar] = true;
