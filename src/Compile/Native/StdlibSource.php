@@ -738,9 +738,12 @@ final class StdlibSource
         // a run-time class name loads the gated prelude families whole (PreludeDemand::dynClassLookup), and unserialize
         // allocates any loaded class by name, so their methods are reachable though the program names none of them
         $demand = new \Compile\Mir\PreludeDemand($sources);
-        if ($demand->dynClassLookup() && $demand->callsAny(['unserialize', 'session_start', 'session_decode'])) {
-            // one class per family file; with `f:unserialize` demanded the file is taken whole ({@see source}, `$wide`)
-            $roots['f:unserialize'] = true;
+        if ($demand->dynClassLookup()) {
+            // the front end injects these families for any run-time class name; one class per family file, taken whole
+            // once `$wide` ({@see source})
+            if ($demand->callsAny(['unserialize', 'session_start', 'session_decode'])) {
+                $roots['f:unserialize'] = true;
+            }
             $roots['r:splfileinfo'] = true;
             $roots['r:arrayiterator'] = true;
             $roots['r:datetime'] = true;
