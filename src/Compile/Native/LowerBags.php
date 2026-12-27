@@ -794,8 +794,9 @@ trait LowerBags
         $miss = function (string $k, Node $recv, int $cid) use ($nm): int {
             $cd = $this->ct->classes[$k];
             $get = $this->ct->methodFn($k, '__get');
-            if ($get !== '') {
-                // an undeclared name: php's __get with it (under `??` / isset only when `__isset` says it is set)
+            // an undeclared name: php's __get with it (under `??` / isset only when `__isset` says it is set: a class
+            // with `__get` alone leaves the name to its bag, else unset)
+            if ($get !== '' && !($this->quietProp && $this->ct->methodFn($k, '__isset') === '')) {
                 $isFn = $this->quietProp ? $this->ct->methodFn($k, '__isset') : '';
                 if ($isFn !== '') {
                     $t = $this->issetAnswer($isFn, $this->expr($recv), [$this->strLocal($nm)]);
@@ -844,7 +845,7 @@ trait LowerBags
             $this->cellRetain($r);
             return $r;
         };
-        $missKey = fn(string $k): string => $this->ct->classes[$k]->hasBag ? 'bag:' . $k : 'get:' . $this->ct->methodFn($k, '__get');
+        $missKey = fn(string $k): string => $this->ct->classes[$k]->hasBag ? 'bag:' . $k : 'get:' . $this->ct->methodFn($k, '__get') . ($this->quietProp ? ':' . $this->ct->methodFn($k, '__isset') : '');
         if ($this->ptabOn()) {
             // a shared helper: the property-name table serves every class but those that keep their arms (LowerPtab)
             $resid = \array_values(\array_filter($classes, fn(string $k): bool => $this->ptabResidual($k)));
