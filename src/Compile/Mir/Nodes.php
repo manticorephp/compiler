@@ -2034,6 +2034,22 @@ final class MethodCall_ extends Node
     /** Lowered without knowing the method's signature: a variadic still has to be packed once inference knows it. */
     public bool $argsUnbound = false;
 
+    /**
+     * The same call site with another receiver or argument list: every clone goes through here,
+     * so none forgets how the source wrote the call ({@see $srcArgc}, {@see $argsUnbound}).
+     * @param Node[] $args
+     */
+    public function rebuilt(Node $object, array $args, Type $type): MethodCall_
+    {
+        $c = new MethodCall_($object, $this->method, $args, $type);
+        $c->srcArgc = $this->srcArgc;
+        $c->argsUnbound = $this->argsUnbound;
+        $c->packedFixed = $this->packedFixed;
+        $c->direct = $this->direct;
+        $c->line = $this->line;
+        return $c;
+    }
+
     /** @param Node[] $args */
     public function __construct(
         public Node $object,

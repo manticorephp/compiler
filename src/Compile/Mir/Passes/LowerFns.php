@@ -236,7 +236,7 @@ trait LowerFns
                 ($decl->returnsByRef ?? false) ? null : $this->docTagType($decl->docComment, '@return', ''),
             )),
             body: $loweredBody,
-            returnsByRef: (bool)($decl->returnsByRef ?? false),
+            returnsByRef: !$isGen && (bool)($decl->returnsByRef ?? false),
         );
         $fn->isGenerator = $isGen;
         $fn->usesFuncArgs = $usesFuncArgs;
@@ -646,7 +646,7 @@ trait LowerFns
             params: $params,
             returnType: $retType,
             body: $body,
-            returnsByRef: $returnsByRef,
+            returnsByRef: !$isGenerator && $returnsByRef,
         );
         $clFn->isGenerator = $isGenerator;
         $clFn->usesFuncArgs = $usesFuncArgs;

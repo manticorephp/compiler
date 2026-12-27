@@ -9731,7 +9731,9 @@ trait EmitLlvmObjects
             $btName = $n->class . '::' . $n->method;
             $btPushIr = $this->btPush($btName, $n->line);
         }
-        $faIr = $this->faPush($target, $n->srcArgc, $n->args, 0, $spreadPack);
+        // `parent::m(...$a)` carries `$this` in the args: not one the source passed, so a spread must not count it.
+        $recv = ($this->sigs->paramNames[$target][0] ?? '') === 'this' ? 1 : 0;
+        $faIr = $this->faPush($target, $n->srcArgc, \array_slice($n->args, $recv), $recv, $spreadPack);
         // The call's own temps are listed for an unwind, which skips the releases below.
         [$tmpIr, $tmpHeld] = $this->ehTmpPushAll($rcArgRegs, $rcArgFlavs);
         $out .= $tmpIr;
@@ -11875,8 +11877,7 @@ trait EmitLlvmObjects
             foreach ($mc->args as $a) { $elems[] = new \Compile\Mir\ArrayElement_(null, $a); }
             $argsArr = new \Compile\Mir\ArrayLit($elems, Type::vec($cell));
             $viaMagic = new \Compile\Mir\MethodCall_($t(), '__call', [$str($mc->method), $argsArr], $cell);
-            $plain = new \Compile\Mir\MethodCall_($t(), $mc->method, $mc->args, $mc->type);
-            $plain->srcArgc = $mc->srcArgc;
+            $plain = $mc->rebuilt($t(), $mc->args, $mc->type);
             $this->mixedMagicDone[\spl_object_id($plain)] = $plain;
             $out .= $this->emitNode(new \Compile\Mir\Ternary($magicOnly, $viaMagic, $plain, $cell));
         } else {
@@ -11888,9 +11889,7 @@ trait EmitLlvmObjects
             foreach ($mc->args as $a) {
                 $args[] = $this->invokeArgRunsCode($a) ? $this->dynHoistOperand($a, $out, $owned, true) : $a;
             }
-            $plain = new \Compile\Mir\MethodCall_($t(), $mc->method, $args, $mc->type);
-            $plain->srcArgc = $mc->srcArgc;
-            $plain->line = $mc->line;
+            $plain = $mc->rebuilt($t(), $args, $mc->type);
             $this->mixedMagicDone[\spl_object_id($plain)] = $plain;
             $res = $this->ssa->allocReg();
             $out .= '  ' . $res . " = alloca i64\n";

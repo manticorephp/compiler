@@ -1,0 +1,21 @@
+10 k0,k1,k2,k3,k4,k5,k6,k7,k8,k9 v0,v1,v2,v3,v4,v5,v6,v7,v8,v9
+z,k0 zz,no
+10 k0,k1,k2,k3,k4,k5,k6,k7,k8,k9 v0,v1,v2,v3,v4,v5,v6,v7,v8,v9
+k0,z v0,zz
+10 k0,k1,k2,k3,k4,k5,k6,k7,k8,k9 v0,v1,v2,v3,v4,v5,v6,v7,v8,v9
+k0,k1,k2,z v0,v1,v2,zz
+12 k0,k1,k2,k3,k4,k5,k6,k7,k8,k9,k10,k11 v0,v1,v2,v3,v4,v5,v6,v7,v8,v9,v10,v11
+k0,k1,k2,k3,k4,k5,k6,k7,k8,k9,k10,k11,z v0,v1,v2,v3,v4,v5,v6,v7,v8,v9,v10,v11,zz
+array (
+  0 => 'a',
+  1 => 'b',
+  'k0' => 'v0',
+  'k1' => 'v1',
+  5 => 'y',
+)
+array (
+  's' => 'S',
+  0 => 'a',
+  1 => 'b',
+  7 => 'c',
+)

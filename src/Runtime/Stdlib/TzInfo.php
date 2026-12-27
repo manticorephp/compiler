@@ -98,13 +98,34 @@ function date_default_timezone_set(string $timezoneId): bool
 /** Zone handle for a name, or -1. */
 function __mc_tz_open(string $name): int
 {
-    return \__mc_tz(0, 0, 0, $name);
+    // ahead of {@see __mc_tz}: entering that function costs more than the lookup
+    $h = __McTzOpen::$byName[$name] ?? -1;
+    if ($h >= 0) {
+        return $h;
+    }
+    $h = \__mc_tz(0, 0, 0, $name);
+    if ($h >= 0) {
+        __McTzOpen::$byName[$name] = $h;
+        if ($name === 'UTC') {
+            __McTzOpen::$utc = $h;
+        }
+    }
+    return $h;
+}
+
+final class __McTzOpen
+{
+    /** @var array<string, int> zone name => handle */
+    public static array $byName = [];
+    /** The handle of 'UTC', -1 until it is opened. */
+    public static int $utc = -1;
 }
 
 /** Seconds east of UTC in $zid at the UTC instant $ts. */
 function __mc_tz_offset(int $zid, int $ts): int
 {
-    return \__mc_tz(10, $zid, $ts);
+    // UTC has no transitions: skip __mc_tz, whose prologue alone costs a fifth of a format
+    return $zid === __McTzOpen::$utc ? 0 : \__mc_tz(10, $zid, $ts);
 }
 
 /** Whether DST is in force in $zid at the UTC instant $ts. */
@@ -126,5 +147,8 @@ function __mc_tz_abbr(int $zid, int $ts): string
  */
 function __mc_tz_localtoutc(int $zid, int $local): int
 {
+    if ($zid === __McTzOpen::$utc) {
+        return $local;
+    }
     return $local - \__mc_tz(4, $zid, \__mc_tz(9, $zid, $local));
 }
