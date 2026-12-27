@@ -6393,6 +6393,8 @@ trait EmitLlvmBuiltins
         } else {
             $limit = '9223372036854775807';
         }
+        $out .= $this->throwIfEmptyStr($args[0], $delim, 'explode',
+            'explode(): Argument #1 ($separator) must not be empty, use str_split() to split a string into characters');
         $reg = $this->ssa->allocReg();
         $out .= '  ' . $reg . ' = call ptr @__mir_str_explode(ptr ' . $delim
               . ', ptr ' . $subj . ', i64 ' . $limit . ")\n";
@@ -6401,6 +6403,19 @@ trait EmitLlvmBuiltins
         $this->lastValue = $reg;
         $this->lastValueType = 'ptr';
         return $out;
+    }
+
+    /** php's ValueError from `$fn` when the string argument `$arg`, emitted as `$ptr`, is empty. A
+     *  non-empty literal needs no test. */
+    private function throwIfEmptyStr(Node $arg, string $ptr, string $fn, string $message): string
+    {
+        if ($arg->kind === Node::KIND_STRING_CONST && $arg->value !== '') { return ''; }
+        $this->rt->needsConcat = true;   // __mir_strlen
+        $len = $this->ssa->allocReg();
+        $out = '  ' . $len . ' = call i64 @__mir_strlen(ptr ' . $ptr . ")\n";
+        $empty = $this->ssa->allocReg();
+        $out .= '  ' . $empty . ' = icmp eq i64 ' . $len . ", 0\n";
+        return $out . $this->emitThrowIf($empty, 'ValueError', $message, $fn);
     }
 
     /**
@@ -12322,6 +12337,7 @@ trait EmitLlvmBuiltins
         $h = $this->lastValue;
         $out .= $this->emitPtrArg($args[1]);
         $n = $this->lastValue;
+        $out .= $this->throwIfEmptyStr($args[1], $n, 'substr_count', 'substr_count(): Argument #2 ($needle) must not be empty');
         $reg = $this->ssa->allocReg();
         $out .= '  ' . $reg . ' = call i64 @__mir_substr_count(ptr ' . $h . ', ptr ' . $n . ")\n";
         $out .= $this->freeStrTemp($args[0], $h);
