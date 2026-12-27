@@ -31,7 +31,6 @@ final class CompileCommand extends Command
             new Option('all', \Cli\ArgParse::FLAG, 'List unreachable undeclared names too'),
             new Option('analyze-strict', \Cli\ArgParse::FLAG, 'Fail with rc 65 on analyzer errors'),
             new Option('g', \Cli\ArgParse::FLAG, 'With --backend=native: full DWARF (subprograms, inlined frames; line tables and unwind are always on); macOS runs dsymutil'),
-            new Option('strip', \Cli\ArgParse::FLAG, 'With --backend=native: the linker drops local symbols and debug sections'),
             new Option('no-cache', \Cli\ArgParse::FLAG, 'With --backend=native: neither read nor write the compile cache (also NBE_CACHE=0)'),
         ], ProgressOptions::all());
     }

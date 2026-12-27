@@ -45,6 +45,7 @@ _manticore() {
         '--emit-library[Emit a library object instead of an executable]' \
         '--runtime[With --emit-library: this library is the bundled stdlib]' \
         '--allow-undefined-traps[Cap reachable undeclared classes, functions and constants at a warning (they throw if run); allow undefined-function traps in a library]' \
+        '--strip[With --backend=native: the linker drops local symbols and debug sections]' \
         '--keep-ir[Keep the intermediate .ll files]' \
         '--strict=[Comma-separated strict checks: shapes (closed array shapes), analyze]:list:' \
         '-j+[Parallel clang jobs; 0 = one per core]:n:' \
@@ -54,7 +55,6 @@ _manticore() {
         '--all[List unreachable undeclared names too]' \
         '--analyze-strict[Fail with rc 65 on analyzer errors]' \
         '-g[With --backend=native: full DWARF (subprograms, inlined frames; line tables and unwind are always on); macOS runs dsymutil]' \
-        '--strip[With --backend=native: the linker drops local symbols and debug sections]' \
         '--no-cache[With --backend=native: neither read nor write the compile cache (also NBE_CACHE=0)]' \
         '--progress=[Progress output: auto|live|plain|json|off (default auto)]:mode:' \
         '--quiet[Silence progress and timings (diagnostics stay)]' \
@@ -76,6 +76,7 @@ _manticore() {
         '--emit-library[Emit a library object instead of an executable]' \
         '--runtime[With --emit-library: this library is the bundled stdlib]' \
         '--allow-undefined-traps[Cap reachable undeclared classes, functions and constants at a warning (they throw if run); allow undefined-function traps in a library]' \
+        '--strip[With --backend=native: the linker drops local symbols and debug sections]' \
         '--keep-ir[Keep the intermediate .ll files]' \
         '--strict=[Comma-separated strict checks: shapes (closed array shapes), analyze]:list:' \
         '-j+[Parallel clang jobs; 0 = one per core]:n:' \
@@ -105,6 +106,7 @@ _manticore() {
         '--emit-library[Emit a library object instead of an executable]' \
         '--runtime[With --emit-library: this library is the bundled stdlib]' \
         '--allow-undefined-traps[Cap reachable undeclared classes, functions and constants at a warning (they throw if run); allow undefined-function traps in a library]' \
+        '--strip[With --backend=native: the linker drops local symbols and debug sections]' \
         '--keep-ir[Keep the intermediate .ll files]' \
         '--strict=[Comma-separated strict checks: shapes (closed array shapes), analyze]:list:' \
         '-j+[Parallel clang jobs; 0 = one per core]:n:' \
@@ -125,6 +127,7 @@ _manticore() {
         '--emit-library[Emit a library object instead of an executable]' \
         '--runtime[With --emit-library: this library is the bundled stdlib]' \
         '--allow-undefined-traps[Cap reachable undeclared classes, functions and constants at a warning (they throw if run); allow undefined-function traps in a library]' \
+        '--strip[With --backend=native: the linker drops local symbols and debug sections]' \
         '--keep-ir[Keep the intermediate .ll files]' \
         '--strict=[Comma-separated strict checks: shapes (closed array shapes), analyze]:list:' \
         '-j+[Parallel clang jobs; 0 = one per core]:n:' \
@@ -151,6 +154,7 @@ _manticore() {
         '--emit-library[Emit a library object instead of an executable]' \
         '--runtime[With --emit-library: this library is the bundled stdlib]' \
         '--allow-undefined-traps[Cap reachable undeclared classes, functions and constants at a warning (they throw if run); allow undefined-function traps in a library]' \
+        '--strip[With --backend=native: the linker drops local symbols and debug sections]' \
         '--keep-ir[Keep the intermediate .ll files]' \
         '--strict=[Comma-separated strict checks: shapes (closed array shapes), analyze]:list:' \
         '-j+[Parallel clang jobs; 0 = one per core]:n:' \
@@ -176,6 +180,7 @@ _manticore() {
         '--emit-library[Emit a library object instead of an executable]' \
         '--runtime[With --emit-library: this library is the bundled stdlib]' \
         '--allow-undefined-traps[Cap reachable undeclared classes, functions and constants at a warning (they throw if run); allow undefined-function traps in a library]' \
+        '--strip[With --backend=native: the linker drops local symbols and debug sections]' \
         '--keep-ir[Keep the intermediate .ll files]' \
         '--strict=[Comma-separated strict checks: shapes (closed array shapes), analyze]:list:' \
         '-j+[Parallel clang jobs; 0 = one per core]:n:' \
@@ -196,6 +201,7 @@ _manticore() {
         '--emit-library[Emit a library object instead of an executable]' \
         '--runtime[With --emit-library: this library is the bundled stdlib]' \
         '--allow-undefined-traps[Cap reachable undeclared classes, functions and constants at a warning (they throw if run); allow undefined-function traps in a library]' \
+        '--strip[With --backend=native: the linker drops local symbols and debug sections]' \
         '--keep-ir[Keep the intermediate .ll files]' \
         '--strict=[Comma-separated strict checks: shapes (closed array shapes), analyze]:list:' \
         '-j+[Parallel clang jobs; 0 = one per core]:n:' \
@@ -221,6 +227,7 @@ _manticore() {
         '--emit-library[Emit a library object instead of an executable]' \
         '--runtime[With --emit-library: this library is the bundled stdlib]' \
         '--allow-undefined-traps[Cap reachable undeclared classes, functions and constants at a warning (they throw if run); allow undefined-function traps in a library]' \
+        '--strip[With --backend=native: the linker drops local symbols and debug sections]' \
         '--keep-ir[Keep the intermediate .ll files]' \
         '--strict=[Comma-separated strict checks: shapes (closed array shapes), analyze]:list:' \
         '-j+[Parallel clang jobs; 0 = one per core]:n:' \
