@@ -1075,8 +1075,14 @@ final class Lower
         foreach ($this->callees as $name => $_) {
             $p = \strpos($name, '__lsb');
             $base = $p !== false ? \substr($name, 0, $p) : $name;
-            $out[self::symbol($name)] = $methods[$base]
-                ?? (\str_starts_with($name, '__closure_') ? '{closure}#' . \substr($name, 10) : ($name === '__main' ? '{main}' : \ltrim($name, '\\')));
+            $show = $name === '__main' ? '{main}' : \ltrim($name, '\\');
+            if (\str_starts_with($name, '__closure_')) {
+                // the id is a hash of where the closure is written: show its order, keeping a `$t` / `__lsb` suffix
+                $n = 10 + \strspn($name, '0123456789', 10);
+                $fn = \substr($name, 0, $n);
+                $show = '{closure}#' . \substr($this->module->closureDisplay[$fn] ?? $fn, 10) . \substr($name, $n);
+            }
+            $out[self::symbol($name)] = $methods[$base] ?? $show;
             if ($this->callees[$name]->isGenerator) {
                 $out[self::symbol($name . '$gen')] = $out[self::symbol($name)];
             }
@@ -2678,6 +2684,13 @@ final class Lower
         if ($v instanceof Throw_) {
             // `fn() => throw …`: the return is never reached
             $this->throwStmt($v);
+            return;
+        }
+        if ($v instanceof Call && $v->function === '__mir_throw_type_error' && self::kind($v->type) === '') {
+            // a `: array` return of a value known not to be one (TypeCheck): the raise, the return never reached
+            $this->stmt($v);
+            $this->emit(new LirOp('trap'));
+            $this->start($this->f->newBlock());
             return;
         }
         if ($v instanceof \Compile\Mir\MethodCall_ && $v->object->type->kind === Type::KIND_OBJ

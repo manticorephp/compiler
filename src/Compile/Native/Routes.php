@@ -122,9 +122,9 @@ final class Routes
         'interface_exists' => ['__nat_class_exists', '__nat_refl_find'],
         'trait_exists' => ['__nat_class_exists', '__nat_refl_find'],
         // the func-args family's helpers (LowerFns: `__mc_func_args_join` & co.)
-        'func_get_args' => ['__mc_func_args_join', '__mc_func_get_arg', '__mc_func_get_args'],
-        'func_get_arg' => ['__mc_func_args_join', '__mc_func_get_arg', '__mc_func_get_args'],
-        'func_num_args' => ['__mc_func_args_join', '__mc_func_get_arg', '__mc_func_get_args'],
+        'func_get_args' => ['__mc_func_args_join', '__mc_func_get_arg', '__mc_func_get_args', '__mc_variadic_argc'],
+        'func_get_arg' => ['__mc_func_args_join', '__mc_func_get_arg', '__mc_func_get_args', '__mc_variadic_argc'],
+        'func_num_args' => ['__mc_func_args_join', '__mc_func_get_arg', '__mc_func_get_args', '__mc_variadic_argc'],
         // ExtractScope: `get_defined_vars()` → `__mc_gdv_filter([…], […])`
         'get_defined_vars' => ['__mc_gdv_filter'],
     ];

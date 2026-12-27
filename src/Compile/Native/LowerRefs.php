@@ -631,6 +631,16 @@ trait LowerRefs
                 }
             }
         }
+        foreach ($this->rp->refCellLit + $this->rp->cellBound as $name => $_) {
+            // a by-value param (or a typed local) `[&$a]` references, or one `=&` binds to a cell slot: its box holds a cell
+            $k = $this->localKind[$name] ?? '';
+            if ($k !== 'c' && isset($this->paramBoxes[$name])) {
+                $this->rp->binding[$name] = Type::cell();
+                $this->localKind[$name] = 'c';
+            } elseif ($k !== 'c' && isset($this->rp->refCellLit[$name]) && $this->widensToCell((string)$name, $k)) {
+                $this->localKind[$name] = 'c';
+            }
+        }
         foreach ($this->rp->addressed as $name => $_) {
             if (!isset($this->localKind[$name])) {
                 $t = $this->rp->binding[$name] ?? null;

@@ -1210,7 +1210,7 @@ final class MirFixups
         if (!$t->isArray() || $t->element === null || $t->element->kind === Type::KIND_CELL) {
             return null;
         }
-        if ($t->isShape()) {
+        if ($t->isShape() && $t->declared) {
             return $t->isAssoc() ? Type::assoc(Type::string_(), Type::cell()) : Type::vec(Type::cell());
         }
         $e = self::shapeErased($t->element);

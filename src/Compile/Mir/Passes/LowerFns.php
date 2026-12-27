@@ -775,6 +775,7 @@ trait LowerFns
             $id = 281474976710656 + (int)\hexdec(\substr(\sha1($scope . '#' . (string)$ord), 0, 12));
             while (isset($this->userClosureIds[$id])) { $id = $id + 1; }
             $this->closureDisplay['__closure_' . (string)$id] = '__closure_' . (string)\count($this->userClosureIds);
+            $this->module->closureDisplay['__closure_' . (string)$id] = $this->closureDisplay['__closure_' . (string)$id];
             $this->userClosureIds[$id] = true;
             return $id;
         }
@@ -1438,6 +1439,13 @@ trait LowerFns
                 Type::vec(Type::cell()),
             ),
         ];
+        if ($this->currentLowerVariadic !== '') {
+            // php counts the positional arguments a variadic body got (named extras never); a site entered through a
+            // thunk pushes no count at all
+            $stmts[] = new StoreLocal($this->argcLocalName(), new Call('__mc_variadic_argc', [
+                new LoadLocal($this->argcLocalName(), Type::int_()), new IntConst($declared - 1, Type::int_()),
+                new LoadLocal($this->currentLowerVariadic, Type::vec(Type::cell()))], Type::int_()), Type::int_());
+        }
         foreach ($body->stmts as $s) { $stmts[] = $s; }
         return new Block($stmts, $body->type);
     }

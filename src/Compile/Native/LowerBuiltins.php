@@ -943,7 +943,7 @@ trait LowerBuiltins
         if ($name === 'is_object' && $argc === 1) {
             return $this->isObject($a[0]);
         }
-        if (($name === 'count' || $name === 'sizeof') && $argc === 1 && self::kind($a[0]->type) === 'c') {
+        if (($name === 'count' || $name === 'sizeof') && $argc === 1 && \in_array(self::kind($a[0]->type), ['c', 's', 'i', 'f'], true)) {
             return $this->cellCount($a[0]);
         }
         if ($name === 'ord' && $argc === 1 && self::kind($a[0]->type) === 's') {

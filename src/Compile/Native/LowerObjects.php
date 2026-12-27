@@ -902,6 +902,14 @@ trait LowerObjects
                 return $this->unboxPtr(Type::vec(Type::cell()), $this->cellOf($ac), 'Argument must be of type array', ' given');
             }
         }
+        if (($pk === 's' || $pk === 'i' || $pk === 'f') && $a instanceof \Compile\Mir\ArrayAccess_ && $a->type->kind === Type::KIND_UNKNOWN && \in_array(self::kind($a->array->type), ['', 'c'], true)) {
+            // `$row[0]` of a lookup the front end typed null (only ever returns null), read after its `throw` guard:
+            // a cell element, coerced as one (the null base gives the null string)
+            $ac = clone $a;
+            $ac->type = Type::cell();
+            $c = $this->cellOf($ac);
+            return $this->unboxTo($pk === 's' ? Type::string_() : ($pk === 'i' ? Type::int_() : Type::float_()), $c, 'Argument must be of type ' . ['s' => 'string', 'i' => 'int', 'f' => 'float'][$pk], ' given', $pk === 's');
+        }
         $ak = self::kind($a->type);
         if ((($pk === 'o' && ($ak === 'i' || $ak === 'f' || $ak === 's' || $ak === 'a')) || ($pk === 'a' && ($ak === 'i' || $ak === 'f' || $ak === 's' || $ak === 'o')) || ($pk === 's' && $ak === 'a')
             || (($pk === 'i' || $pk === 'f') && ($ak === 'a' || $ak === 'o'))
@@ -2377,13 +2385,13 @@ trait LowerObjects
         $byFn = [];
         foreach ($this->ct->concreteOf(Type::obj($c)) ?? [$c] as $k) {
             $gf = $this->ct->methodFn($k, '__get');
-            if ($gf !== '') {
+            if ($gf !== '' && ClassTable::mayUnset($k, $prop)) {
                 $byFn[$gf][] = $this->ct->classId($k);
             }
         }
         if ($byFn !== []) {
             // a declared property that is unset (php: `unset($this->p)` in the constructor for lazy init) reads through `__get`, which may initialize it.
-            // ponytail: a never-initialized typed property of a class with __get takes this path too (php: Error); the result of __get is not the read's value
+            // ponytail: a never-initialized property some `unset()` elsewhere names takes this path too (php: Error); the result of __get is not the read's value
             $gw = $this->aluK('andi', $this->ldw($o, $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS)), 1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS));
             $lz = $this->f->newBlock();
             $ok = $this->f->newBlock();
