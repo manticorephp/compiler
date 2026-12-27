@@ -90,6 +90,7 @@ final class ArrayRuntime
      *  `inner` the nested claim of an ARR kind or 0), else the cell tag of the first that does not. Read-only. */
     public const CLAIM = '__nrt_a_claim';
     public const UNION = '__nrt_a_union';
+    public const STR_KEYS = '__nrt_a_str_keys';
     public const SPREAD_C = '__nrt_a_spread_c';
     /** `(l, r, mode)`: mode 0 `==` (0/1), 1 `===` (0/1), 2 `<=>` (-1 / 0 / 1, 2 uncomparable) between two arrays. */
     public const CMP = '__nrt_a_cmp';
@@ -248,6 +249,8 @@ final class ArrayRuntime
             $this->implodeN($b);
         } elseif ($name === self::KEY_MSG || $name === self::KEY_MSG_S || $name === self::KEY_MSG_C || $name === self::SOFF_MSG_C) {
             $this->keyMsg($b, $name);
+        } elseif ($name === self::STR_KEYS) {
+            $this->strKeys($b);
         } elseif ($name === self::UNION) {
             $this->union($b);
         } elseif ($name === self::SPREAD_C) {
@@ -2809,6 +2812,44 @@ final class ArrayRuntime
         $b->at($big);
         $b->call(CellRuntime::DROP, [$k], false);
         $b->at($done);
+    }
+
+    /** 1 when `a` holds string keys only and no int index was ever taken: php's array_merge keeps it as it is. */
+    private function strKeys(LirBuilder $b): void
+    {
+        $a = $b->param();
+        $no = $b->block();
+        $some = $b->block();
+        $hs = $b->block();
+        $clean = $b->block();
+        $b->cbr('eq', $a, 0, true, $no, $some);
+        $b->at($some);
+        $b->cbr('ne', self::hashed($b, $a), 0, true, $hs, $no);
+        $b->at($hs);
+        $b->cbr('eq', $b->ld($a, MemoryAbi::ARRAY_NEXT_INT_OFFSET), 0, true, $clean, $no);
+        $b->at($clean);
+        $len = $b->ld($a, MemoryAbi::ARRAY_LENGTH_OFFSET);
+        $i = $b->k(0);
+        $loop = $b->block();
+        $body = $b->block();
+        $live = $b->block();
+        $next = $b->block();
+        $yes = $b->block();
+        $b->at($loop);
+        $b->cbr('ge', $i, $len, false, $yes, $body);
+        $b->at($body);
+        // a tombstone (kind < 0) is skipped
+        $kind = $b->ld(self::entry($b, $a, $i), self::H);
+        $b->cbr('lt', $kind, 0, true, $next, $live);
+        $b->at($live);
+        $b->cbr('eq', $kind, MemoryAbi::ARRAY_KIND_STRING, true, $next, $no);
+        $b->at($next);
+        $b->addi($i, 1, $i);
+        $b->br($loop);
+        $b->at($yes);
+        $b->ret($b->k(1));
+        $b->at($no);
+        $b->ret($b->k(0));
     }
 
     /**

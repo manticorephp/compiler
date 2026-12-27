@@ -621,6 +621,8 @@ function array_merge(array ...$arrays): array
     $out = [];
     if (\__mc_fast_cat($arrays)) { \__mc_list_cat_into($out, $arrays); return $out; }
     foreach ($arrays as $arr) {
+        // nothing to renumber in the first one: the result starts as it, copied on the first write
+        if ($out === [] && \__mc_str_keys_into($out, $arr)) { continue; }
         foreach ($arr as $k => $v) {
             if (\is_int($k)) {
                 $out[] = $v;

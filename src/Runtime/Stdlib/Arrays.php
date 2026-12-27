@@ -310,6 +310,8 @@ function __mc_list_range_into(array &$out, array $a, int $from, int $to, bool $r
  */
 function __mc_list_cat_into(array &$out, array $a): void {}
 
+function __mc_str_keys_into(array &$out, array $a): bool { return false; }
+
 /**
  * Bootstrap twin of the codegen test for an array containing reference slots.
  * @param mixed[] $arr
