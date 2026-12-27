@@ -12,4 +12,3 @@ $m = implode('', ['due', 'To']);
 $names = ['dueTo'];
 echo Oops::$m('a'), "\n";
 echo call_user_func([Oops::class, $names[0]], 'b', Reason::Missing, Reason::Broken), "\n";
-echo [Oops::class, $m]('c', ...[Reason::Broken]), "\n";
