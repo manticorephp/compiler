@@ -76,6 +76,9 @@ final class RefPlan
     /** @var array<string, bool> locals a `RefCell_` takes a reference to (`[&$x]`, `$a[] = &$x`): their binding must be a box */
     public array $refCellSrc = [];
 
+    /** @var array<string, bool> locals an array literal / store references (`[&$x]`): a REF cell shares their box, so it holds a cell */
+    public array $refCellLit = [];
+
     /** @var array<int, int> argument position a dynamic call of this function may hand by reference → the fewest arguments such a target requires (LowerClosures::dynRefPos) */
     public static array $dynRef = [];
     /** @var array<int, int> the same for a callee typed Closure ({@see LowerClosures::dynRefPos}) */
@@ -328,6 +331,7 @@ final class RefPlan
                 $this->addressed[$src->name] = true;
                 $this->mainAliased[$src->name] = true;
                 $this->refCellSrc[$src->name] = true;
+                $this->refCellLit[$src->name] = true;
             } elseif (!($src instanceof ArrayAccess_) && !($src instanceof StaticProp_) && !($src instanceof \Compile\Mir\PropertyAccess_)) {
                 $this->refuse('ref_cell of ' . $src->kind);
             }

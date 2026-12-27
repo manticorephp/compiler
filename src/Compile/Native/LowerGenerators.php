@@ -341,7 +341,7 @@ trait LowerGenerators
                 // loaded into a temp, boxed at the start of the body as a plain function's param is ({@see paramBox})
                 $tmp = '__pa' . (string)$this->biTmp++;
                 $this->localKind[$tmp] = $k;
-                $this->paramBoxes[$p->name] = [$tmp, $p->type];
+                $this->paramBoxes[$p->name] = [$tmp, $caps !== null && $i < \count($caps) ? $caps[$i] : $p->type];
                 $this->genParamV[$p->name] = $this->local($tmp);
                 continue;
             }
@@ -391,8 +391,10 @@ trait LowerGenerators
         $stores = [];
         $next = self::G_FRAME + $this->genWords;
         foreach ($fd->params as $p) {
-            $k = $this->localKind[$p->name] ?? '';
-            $v = ($p->byRef ? $this->refAddr[$p->name] ?? -1 : $this->locals[$p->name] ?? -1);
+            // a by-value param a reference is taken to arrived in its temp ({@see paramBox} boxes it in the body)
+            $at = isset($this->paramBoxes[$p->name]) ? $this->paramBoxes[$p->name][0] : $p->name;
+            $k = $this->localKind[$at] ?? '';
+            $v = ($p->byRef ? $this->refAddr[$p->name] ?? -1 : $this->locals[$at] ?? -1);
             if ($v < 0 || !isset($this->genParamWord[$p->name])) {
                 $this->reject('generator parameter $' . $p->name, $p->type->toString());
             }
