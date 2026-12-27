@@ -6913,6 +6913,7 @@ function build_cache_key(
         'link=' . $linkFlags,
         'opt=' . clang_opt_level() . clang_tuning_flags(),
         'backend=' . CompileArgs::$backend,
+        'strip=' . (CompileArgs::$strip ? '1' : '0') . ' g=' . (CompileArgs::$debugInfo ? '1' : '0'),
         'split=' . (string)(\getenv('MANTICORE_SPLIT_JOBS') ?: ''),
         'prune=' . (string)(\getenv('MANTICORE_PRUNE_IR') ?: ''),
         'memory=' . (string)(\getenv('MANTICORE_MEMORY') ?: ''),
