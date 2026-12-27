@@ -124,7 +124,8 @@ final class __McTzOpen
 /** Seconds east of UTC in $zid at the UTC instant $ts. */
 function __mc_tz_offset(int $zid, int $ts): int
 {
-    return \__mc_tz(10, $zid, $ts);
+    // UTC has no transitions: skip __mc_tz, whose prologue alone costs a fifth of a format
+    return $zid === __McTzOpen::$utc ? 0 : \__mc_tz(10, $zid, $ts);
 }
 
 /** Whether DST is in force in $zid at the UTC instant $ts. */
