@@ -1,0 +1,15 @@
+Error: Cannot modify readonly property Unit::$name
+Error: Cannot create dynamic property Unit::$value
+Error: Cannot create dynamic property Unit::$other
+Error: Cannot modify readonly property Backed::$name
+Error: Cannot modify readonly property Backed::$value
+Error: Cannot create dynamic property Backed::$other
+Error: Cannot modify readonly property Num::$name
+Error: Cannot modify readonly property Num::$value
+Error: Cannot create dynamic property Num::$other
+stored name
+stored value
+stored other
+Error: Cannot modify readonly property Unit::$name
+Error: Cannot create dynamic property Unit::$value
+Error: Cannot create dynamic property Unit::$other
