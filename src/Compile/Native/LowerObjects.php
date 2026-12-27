@@ -5032,7 +5032,7 @@ trait LowerObjects
                 $this->emit(new LirOp('cbr', -1, [$o], 0, true, '', 'ne', $ask->id, $join->id));
                 $this->start($ask);
             }
-            $r = $this->callMethod($fn, $o, [new \Compile\Mir\StringConst($t->property, Type::string_())], $this->stmtLive);
+            $r = $this->issetAnswer($fn, $o, [new \Compile\Mir\StringConst($t->property, Type::string_())]);
             if ($join !== null) {
                 $this->emit(new LirOp('mov', $d, [$r]));
                 $this->br($join);

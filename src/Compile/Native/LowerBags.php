@@ -512,17 +512,53 @@ trait LowerBags
             [$c, $owned] = $this->cellRecv($obj);
             return [$c, $owned, ''];
         }
-        if (self::kind($obj->type) !== 'o' || $this->freshObj($obj)) {
+        if (self::kind($obj->type) !== 'o') {
             $this->reject('dynamic property name on', $obj->type->toString());
         }
         $o = $this->expr($obj);
         if ($guard) {
             $this->nullGuard($obj, $o, $msg . 'null');
         }
+        // an object temporary (`f()->$n`): its +1 rides the box, the caller drops it
+        $owned = $this->freshObj($obj);
         // a receiver of a known class takes the arms of that class and its subclasses only, not of every class (a
         // rebound closure's `$this` is whatever object the bind gave it)
         $cls = $obj->type->kind === Type::KIND_OBJ && !$this->reboundThis($obj) ? \ltrim($obj->type->class ?? '', '\\') : '';
-        return [$this->boxPayload($o, MemoryAbi::CELL_TAG_OBJ), false, $this->ct->has($cls) ? $cls : ''];
+        $c = $this->boxPayload($o, MemoryAbi::CELL_TAG_OBJ);
+        if ($owned) {
+            $this->pushTmp($c, 'c');
+        }
+        return [$c, $owned, $this->ct->has($cls) ? $cls : ''];
+    }
+
+    /**
+     * `$o->__isset(...)` as 0/1: php judges whatever it returns by truthiness, an untyped one too (`'0'` is false).
+     * @param Node[] $args
+     */
+    private function issetAnswer(string $fn, int $o, array $args): int
+    {
+        $rt = ($this->callees[$fn] ?? null)?->returnType;
+        if ($rt === null || self::kind($rt) === 'i') {
+            return $this->callMethod($fn, $o, $args, $this->stmtLive);
+        }
+        $tmp = '__is' . (string)$this->kfN++;
+        $this->localKind[$tmp] = 'o';
+        $this->locals[$tmp] = $o;
+        $mc = new \Compile\Mir\MethodCall_(new \Compile\Mir\LoadLocal($tmp, Type::obj($this->callees[$fn]->params[0]->type->class ?? '')), '__isset', $args, $rt);
+        $mc->direct = $fn;
+        $d = $this->f->newVreg();
+        $yes = $this->f->newBlock();
+        $no = $this->f->newBlock();
+        $join = $this->f->newBlock();
+        $this->cond($mc, $yes, $no);
+        $this->start($yes);
+        $this->emit(new LirOp('const', $d, [], 1));
+        $this->br($join);
+        $this->start($no);
+        $this->emit(new LirOp('const', $d, [], 0));
+        $this->br($join);
+        $this->start($join);
+        return $d;
     }
 
     private int $nStrLocal = 0;
@@ -762,11 +798,7 @@ trait LowerBags
                 // an undeclared name: php's __get with it (under `??` / isset only when `__isset` says it is set)
                 $isFn = $this->quietProp ? $this->ct->methodFn($k, '__isset') : '';
                 if ($isFn !== '') {
-                    $fi = $this->callees[$isFn] ?? null;
-                    if ($fi === null || self::kind($fi->returnType) !== 'i') {
-                        $this->reject('__isset of a dynamic name (untyped result)', $k);
-                    }
-                    $t = $this->callMethod($isFn, $this->expr($recv), [$this->strLocal($nm)], $this->stmtLive);
+                    $t = $this->issetAnswer($isFn, $this->expr($recv), [$this->strLocal($nm)]);
                     $res = $this->cellJoinVreg('c');
                     $yes = $this->f->newBlock();
                     $no = $this->f->newBlock();
@@ -1106,12 +1138,7 @@ trait LowerBags
             return $d;
         }
         $magic = function (string $k, Node $recv) use ($nm): int {
-            $fn = $this->ct->methodFn($k, '__isset');
-            $fd = $this->callees[$fn] ?? null;
-            if ($fd === null || self::kind($fd->returnType) !== 'i') {
-                $this->reject('__isset of a dynamic name (untyped result)', $k);
-            }
-            return $this->callMethod($fn, $this->expr($recv), [$this->strLocal($nm)], $this->stmtLive);
+            return $this->issetAnswer($this->ct->methodFn($k, '__isset'), $this->expr($recv), [$this->strLocal($nm)]);
         };
         // an undeclared name (or one a class answers through __isset): __isset, the bag, or not set
         $miss = function (string $k, Node $recv) use ($nm, $magic): int {

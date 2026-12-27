@@ -1107,11 +1107,7 @@ trait LowerCellObjects
         if ($isFn === '') {
             return $this->cellConst(MemoryAbi::CELL_NULL);
         }
-        $fi = $this->callees[$isFn] ?? null;
-        if ($fi === null || self::kind($fi->returnType) !== 'i') {
-            $this->reject('__isset of a quiet read (untyped result)', $k);
-        }
-        $t = $this->callMethod($isFn, $this->expr($recv), [new \Compile\Mir\StringConst($p, Type::string_())], $this->stmtLive);
+        $t = $this->issetAnswer($isFn, $this->expr($recv), [new \Compile\Mir\StringConst($p, Type::string_())]);
         $d = $this->cellJoinVreg('c');
         $yes = $this->f->newBlock();
         $no = $this->f->newBlock();
@@ -1617,9 +1613,9 @@ trait LowerCellObjects
             if ($g === 'none' || \str_starts_with($g, 'vis:')) {
                 return $this->kInt(0);
             }
-            if (\str_starts_with($g, 'magic:') && isset($this->callees[\substr($g, 6)]) && self::kind($this->callees[\substr($g, 6)]->returnType) === 'i') {
+            if (\str_starts_with($g, 'magic:') && isset($this->callees[\substr($g, 6)])) {
                 // an inaccessible declared name asks `__isset`
-                return $this->callMethod(\substr($g, 6), $this->expr($recv), [new \Compile\Mir\StringConst($p, Type::string_())], $this->stmtLive);
+                return $this->issetAnswer(\substr($g, 6), $this->expr($recv), [new \Compile\Mir\StringConst($p, Type::string_())]);
             }
             return $this->propIsset(new PropertyAccess_($recv, $p, Type::cell()));
         };
