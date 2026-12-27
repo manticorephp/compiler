@@ -60,6 +60,9 @@ trait LowerCellObjects
         return $name;
     }
 
+    /** The next {@see cellObjSwitch} builds no arm for an enum class (a property store: already raised). */
+    private bool $noEnumArms = false;
+
     /** A class that can be an instance at run time: concrete and laid out by this backend. */
     private function cellArmClass(string $k): bool
     {
@@ -139,12 +142,14 @@ trait LowerCellObjects
         $this->unserOnly = null;
         $po = $this->ptabOnly;
         $this->ptabOnly = null;
+        $noEnum = $this->noEnumArms;
+        $this->noEnumArms = false;
         /** @var array<string, string[]> $groups */
         $groups = [];
         foreach ($this->ct->classes as $k => $_) {
             $k = (string)$k;
             if ($this->cellArmClass($k) && ($base === '' || $this->ct->isA($k, $base)) && ($only === null || $this->unserCode($k, $only))
-                && ($po === null || \in_array($k, $po, true))) {
+                && ($po === null || \in_array($k, $po, true)) && (!$noEnum || self::enumNamed($k) === null)) {
                 $groups[$key($k)][] = $k;
             }
         }
@@ -1142,27 +1147,35 @@ trait LowerCellObjects
             $n = clone $n;
             $n->value = $hv;
         }
-        /** @var int[] $ecids */
-        $ecids = [];
+        // an enum case is immutable (it can declare no `__set`): php's Error from one class-set test, never an arm per
+        // enum and property. `name`, and a backed enum's `value`, are readonly; anything else cannot be created.
+        /** @var int[] $roIds */
+        $roIds = [];
+        /** @var int[] $noIds */
+        $noIds = [];
         foreach (self::$enumDefs as $en) {
-            if (!$this->ct->has($en->name)) {
-                $ecids[] = $en->classId;
+            $id = $this->ct->has($en->name) ? $this->ct->classId($en->name) : $en->classId;
+            if ($p === 'name' || ($p === 'value' && $en->backing !== '')) {
+                $roIds[] = $id;
+            } else {
+                $noIds[] = $id;
             }
         }
-        if ($ecids !== []) {
-            // an enum case (no arm of the class switch) is immutable: php's Error before any arm
+        if ($roIds !== [] || $noIds !== []) {
             $go = $this->f->newBlock();
             $isObj = $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT)], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'ne', $go->id, $isObj->id));
             $this->start($isObj);
             $cid = $this->cellCid($c);
-            foreach ($ecids as $ec) {
+            foreach ([[$roIds, 'Cannot modify readonly property '], [$noIds, 'Cannot create dynamic property ']] as [$ids, $head]) {
+                if ($ids === []) {
+                    continue;
+                }
                 $bad = $this->f->newBlock();
                 $next = $this->f->newBlock();
-                $this->emit(new LirOp('cbr', -1, [$cid, $this->kInt($ec)], 0, false, '', 'eq', $bad->id, $next->id));
+                $this->cidIn($cid, $ids, $bad, $next);
                 $saved = $this->enterCold($bad);
-                $this->raiseParts('Error', [[$this->lit($p === 'name' || $p === 'value' ? 'Cannot modify readonly property ' : 'Cannot create dynamic property '), 's'], [$cid, 'n'],
-                    [$this->lit('::$' . $p), 's']]);
+                $this->raiseParts('Error', [[$this->lit($head), 's'], [$cid, 'n'], [$this->lit('::$' . $p), 's']]);
                 $this->cur = $saved;
                 $this->start($next);
             }
@@ -1181,6 +1194,7 @@ trait LowerCellObjects
             $this->truncTmp($mark);
             return $this->cellZero($rk);
         }
+        $this->noEnumArms = true;
         $d = $this->cellObjSwitch($c, $rk, $key, $arm, null, 'Attempt to assign property "' . $p . '" on ');
         $this->truncTmp($mark);
         if ($vRel >= 0) {
