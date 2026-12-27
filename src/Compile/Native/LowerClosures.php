@@ -1699,11 +1699,10 @@ trait LowerClosures
             $ok = $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$argc], $n, true, '', 'eq', $bad->id, $ok->id));
             $saved = $this->enterCold($bad);
-            $m1 = $this->call(Runtime::CONCAT, [$this->lit('Too few arguments to function ' . $display . '(), ' . (string)$n . ' passed'),
-                $this->ldw($this->ldw($this->adrSym(self::DYN_SITE), 0), 0)], 's');
-            $m2 = $this->call(Runtime::CONCAT, [$m1, $this->lit(' and ' . ($m > $req ? 'at least ' : 'exactly ') . (string)$req . ' expected')], 's');
-            $this->release($m1);
-            $this->raise('ArgumentCountError', $m2, true);
+            // the message in parts: a thunk per function and a count per parameter would each spell it whole
+            $this->raiseParts('ArgumentCountError', [[$this->lit('Too few arguments to function '), 's'], [$this->lit($display), 's'],
+                [$this->lit('(), ' . (string)$n . ' passed'), 's'], [$this->ldw($this->ldw($this->adrSym(self::DYN_SITE), 0), 0), 's'],
+                [$this->lit(' and ' . ($m > $req ? 'at least ' : 'exactly ') . (string)$req . ' expected'), 's']]);
             $this->cur = $saved;
             $this->start($ok);
         }

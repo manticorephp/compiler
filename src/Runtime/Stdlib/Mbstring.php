@@ -31,8 +31,17 @@
 function __mc_mb_internal(?string $set = null): string
 {
     static $name = "UTF-8";
-    if ($set !== null) { $name = $set; }
+    if ($set !== null) {
+        $name = $set;
+        __McMbState::$utf8 = $set === "UTF-8";
+    }
     return $name;
+}
+
+/** Whether the internal encoding is UTF-8: asked by every ASCII shortcut, which needs no owned copy of the name. */
+class __McMbState
+{
+    public static bool $utf8 = true;
 }
 
 /**
@@ -615,7 +624,7 @@ function mb_preferred_mime_name(string $encoding): string|false
 /** ASCII text in a UTF-8 call: characters are bytes, so the string functions answer without resolving the encoding. */
 function __mc_mb_bytes(string $s, ?string $encoding): bool
 {
-    return $encoding === null && \__mc_mb_u8_valid($s) && \Runtime\Unsafe\utf8_flags($s) === 3 && \__mc_mb_internal() === "UTF-8";
+    return $encoding === null && \__mc_mb_u8_valid($s) && \Runtime\Unsafe\utf8_flags($s) === 3 && __McMbState::$utf8;
 }
 
 function mb_strlen(string $string, ?string $encoding = null): int
@@ -846,10 +855,10 @@ function mb_strrchr(string $haystack, string $needle, bool $before_needle = fals
 
 function mb_substr_count(string $haystack, string $needle, ?string $encoding = null): int
 {
-    $enc = \__mc_mb_enc($encoding, "mb_substr_count", 3);
     if ($needle === "") {
         throw new \ValueError("mb_substr_count(): Argument #2 (\$needle) must not be empty");
     }
+    $enc = \__mc_mb_enc($encoding, "mb_substr_count", 3);
     $n = \__mc_mb_fast($needle, $enc, "UTF-8", true);
     if ($n === "") {
         throw new \ValueError("mb_substr_count(): Argument #2 (\$needle) must not be empty");

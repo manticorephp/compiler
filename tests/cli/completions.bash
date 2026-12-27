@@ -21,7 +21,7 @@ _manticore() {
                 --memory|--backend|--os|--arch|-O|--strict|-j|--progress|--color) return 0 ;;
             esac
             if [[ "$cur" == -* ]]; then
-                COMPREPLY=($(compgen -W "--help -o --memory --backend --emit-asm --os --arch -O --prelude --effects --emit-library --runtime --allow-undefined-traps --keep-ir --strict -j --analyze --no-analyze --check --all --analyze-strict -g --strip --no-cache --progress --quiet --timings --color" -- "$cur"))
+                COMPREPLY=($(compgen -W "--help -o --memory --backend --emit-asm --os --arch -O --prelude --effects --emit-library --runtime --allow-undefined-traps --strip --keep-ir --strict -j --analyze --no-analyze --check --all --analyze-strict -g --no-cache --progress --quiet --timings --color" -- "$cur"))
             else
                 _manticore_files "$cur"
             fi
@@ -31,7 +31,7 @@ _manticore() {
                 --memory|--backend|--os|--arch|-O|--strict|-j|--progress|--color) return 0 ;;
             esac
             if [[ "$cur" == -* ]]; then
-                COMPREPLY=($(compgen -W "--help --memory --backend --emit-asm --os --arch -O --prelude --effects --emit-library --runtime --allow-undefined-traps --keep-ir --strict -j --libs-only --apps-only --no-analyze --check --all --progress --quiet --timings --color" -- "$cur"))
+                COMPREPLY=($(compgen -W "--help --memory --backend --emit-asm --os --arch -O --prelude --effects --emit-library --runtime --allow-undefined-traps --strip --keep-ir --strict -j --libs-only --apps-only --no-analyze --check --all --progress --quiet --timings --color" -- "$cur"))
             else
                 _manticore_files "$cur"
             fi
@@ -42,7 +42,7 @@ _manticore() {
                 --memory|--backend|--os|--arch|-O|--strict|-j) return 0 ;;
             esac
             if [[ "$cur" == -* ]]; then
-                COMPREPLY=($(compgen -W "--help -o --memory --backend --emit-asm --os --arch -O --prelude --effects --emit-library --runtime --allow-undefined-traps --keep-ir --strict -j" -- "$cur"))
+                COMPREPLY=($(compgen -W "--help -o --memory --backend --emit-asm --os --arch -O --prelude --effects --emit-library --runtime --allow-undefined-traps --strip --keep-ir --strict -j" -- "$cur"))
             else
                 _manticore_files "$cur"
             fi
@@ -53,7 +53,7 @@ _manticore() {
                 --memory|--backend|--os|--arch|-O|--strict|-j|--decl-names) return 0 ;;
             esac
             if [[ "$cur" == -* ]]; then
-                COMPREPLY=($(compgen -W "--help -o --memory --backend --emit-asm --os --arch -O --prelude --effects --emit-library --runtime --allow-undefined-traps --keep-ir --strict -j --tolerant --ranges --names --decl-names --check-names --check-ranges" -- "$cur"))
+                COMPREPLY=($(compgen -W "--help -o --memory --backend --emit-asm --os --arch -O --prelude --effects --emit-library --runtime --allow-undefined-traps --strip --keep-ir --strict -j --tolerant --ranges --names --decl-names --check-names --check-ranges" -- "$cur"))
             else
                 _manticore_files "$cur"
             fi
@@ -64,7 +64,7 @@ _manticore() {
                 --memory|--backend|--os|--arch|-O|--strict|-j|--only) return 0 ;;
             esac
             if [[ "$cur" == -* ]]; then
-                COMPREPLY=($(compgen -W "--help -o --memory --backend --emit-asm --os --arch -O --prelude --effects --emit-library --runtime --allow-undefined-traps --keep-ir --strict -j --deep --json --baseline --generate-baseline --only" -- "$cur"))
+                COMPREPLY=($(compgen -W "--help -o --memory --backend --emit-asm --os --arch -O --prelude --effects --emit-library --runtime --allow-undefined-traps --strip --keep-ir --strict -j --deep --json --baseline --generate-baseline --only" -- "$cur"))
             else
                 _manticore_files "$cur"
             fi
@@ -75,7 +75,7 @@ _manticore() {
                 --memory|--backend|--os|--arch|-O|--strict|-j) return 0 ;;
             esac
             if [[ "$cur" == -* ]]; then
-                COMPREPLY=($(compgen -W "--help -o --memory --backend --emit-asm --os --arch -O --prelude --effects --emit-library --runtime --allow-undefined-traps --keep-ir --strict -j" -- "$cur"))
+                COMPREPLY=($(compgen -W "--help -o --memory --backend --emit-asm --os --arch -O --prelude --effects --emit-library --runtime --allow-undefined-traps --strip --keep-ir --strict -j" -- "$cur"))
             else
                 _manticore_files "$cur"
             fi
@@ -86,7 +86,7 @@ _manticore() {
                 --memory|--backend|--os|--arch|-O|--strict|-j) return 0 ;;
             esac
             if [[ "$cur" == -* ]]; then
-                COMPREPLY=($(compgen -W "--help -o --memory --backend --emit-asm --os --arch -O --prelude --effects --emit-library --runtime --allow-undefined-traps --keep-ir --strict -j" -- "$cur"))
+                COMPREPLY=($(compgen -W "--help -o --memory --backend --emit-asm --os --arch -O --prelude --effects --emit-library --runtime --allow-undefined-traps --strip --keep-ir --strict -j" -- "$cur"))
             else
                 _manticore_files "$cur"
             fi
@@ -104,7 +104,7 @@ _manticore() {
                 --memory|--backend|--os|--arch|-O|--strict|-j) return 0 ;;
             esac
             if [[ "$cur" == -* ]]; then
-                COMPREPLY=($(compgen -W "--help -o --memory --backend --emit-asm --os --arch -O --prelude --effects --emit-library --runtime --allow-undefined-traps --keep-ir --strict -j" -- "$cur"))
+                COMPREPLY=($(compgen -W "--help -o --memory --backend --emit-asm --os --arch -O --prelude --effects --emit-library --runtime --allow-undefined-traps --strip --keep-ir --strict -j" -- "$cur"))
             else
                 _manticore_files "$cur"
             fi
