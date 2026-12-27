@@ -902,6 +902,14 @@ trait LowerObjects
                 return $this->unboxPtr(Type::vec(Type::cell()), $this->cellOf($ac), 'Argument must be of type array', ' given');
             }
         }
+        if (($pk === 's' || $pk === 'i' || $pk === 'f') && $a instanceof \Compile\Mir\ArrayAccess_ && $a->type->kind === Type::KIND_UNKNOWN && \in_array(self::kind($a->array->type), ['', 'c'], true)) {
+            // `$row[0]` of a lookup the front end typed null (only ever returns null), read after its `throw` guard:
+            // a cell element, coerced as one (the null base gives the null string)
+            $ac = clone $a;
+            $ac->type = Type::cell();
+            $c = $this->cellOf($ac);
+            return $this->unboxTo($pk === 's' ? Type::string_() : ($pk === 'i' ? Type::int_() : Type::float_()), $c, 'Argument must be of type ' . ['s' => 'string', 'i' => 'int', 'f' => 'float'][$pk], ' given', $pk === 's');
+        }
         $ak = self::kind($a->type);
         if ((($pk === 'o' && ($ak === 'i' || $ak === 'f' || $ak === 's' || $ak === 'a')) || ($pk === 'a' && ($ak === 'i' || $ak === 'f' || $ak === 's' || $ak === 'o')) || ($pk === 's' && $ak === 'a')
             || (($pk === 'i' || $pk === 'f') && ($ak === 'a' || $ak === 'o'))
