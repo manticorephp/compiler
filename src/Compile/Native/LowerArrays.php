@@ -939,7 +939,7 @@ trait LowerArrays
             $ik = $old->kind;
             $kk = self::kind($old->type);
             if ($ik === Node::KIND_LOAD_LOCAL || $ik === Node::KIND_INT_CONST || $ik === Node::KIND_STRING_CONST || self::isNull($old)
-                || !\in_array($kk, ['i', 's', 'c'], true) || self::kind($aa->array->type) !== 'a' || !ArrayAccess_::keyBeforeBase($aa->array)) {
+                || !\in_array($kk, ['i', 's', 'c'], true) || !\in_array(self::kind($aa->array->type), ['a', 'c'], true) || !ArrayAccess_::keyBeforeBase($aa->array)) {
                 continue;
             }
             $v = $this->expr($old);
@@ -3048,6 +3048,15 @@ trait LowerArrays
             $this->reject('by-ref foreach over borrowed $' . $name, $s->type->toString());
         }
         $l = $this->locals[$name];
+        if (($this->localKind[$name] ?? '') === 'c') {
+            // the name is later stored another type (`$r = implode(..., $r)`), so it lives as a cell: walk the boxed
+            // buffer, its elements as typed as the loop sees them, and put the separated one back
+            $arr = $this->f->newVreg();
+            $this->emit(new LirOp('mov', $arr, [$this->foreachRefCellArray($l)]));
+            $this->cowInline($arr);
+            $this->emit(new LirOp('mov', $l, [$this->boxPayload($arr, MemoryAbi::CELL_TAG_ARRAY)]));
+            return $arr;
+        }
         $this->cowInline($l);
         return $l;
     }
