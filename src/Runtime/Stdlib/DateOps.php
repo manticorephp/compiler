@@ -200,6 +200,12 @@ function __mc_dt_from_format(string $format, string $value): int
     $wd = -1; $trailing = false;
     for ($k = 0; $k < $fn; $k++) {
         $c = $format[$k];
+        // the separators of a database timestamp first: below, a literal is compared with every format letter
+        if ($c === '-' || $c === ':' || $c === ' ') {
+            if ($vp >= $vn || $value[$vp] !== $c) { return \__mc_dt_fail(); }
+            $vp = $vp + 1;
+            continue;
+        }
         if ($c === '\\') {
             $k = $k + 1;
             if ($k < $fn && ($vp >= $vn || $value[$vp] !== $format[$k])) { return \__mc_dt_fail(); }

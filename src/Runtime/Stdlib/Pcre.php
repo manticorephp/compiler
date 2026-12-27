@@ -73,12 +73,9 @@ final class __McPcreCache
     public static array $named = [];
     /** @var array<int, array<int, string>> code => its group number => name map ({@see __preg_name_map}) */
     public static array $nameMaps = [];
-    /** The idle match blocks of the two patterns last used, kept out of the map: a walk that alternates two
-     * patterns (Carbon's isoFormat) touches no array. Slot 1 is the newer. */
-    public static int $slotCode = 0;
-    public static int $slotMd = 0;
-    public static int $slot2Code = 0;
-    public static int $slot2Md = 0;
+    /** 256 direct-mapped (code, idle match block) pairs ahead of $idle (0 until the first match): a walk that
+     * alternates patterns (Carbon's isoFormat) touches no array. */
+    public static int $slots = 0;
     /** Match context carrying the JIT stack (0 until the first compile). */
     public static int $mctx = 0;
     /** preg_last_error() state. */
@@ -156,41 +153,35 @@ function __preg_compile(string $pattern): int
  */
 function __preg_md(int $code, int $give): int
 {
+    if (__McPcreCache::$slots === 0) {
+        __McPcreCache::$slots = \Runtime\Libc\calloc(256, 16);
+    }
+    $at = __McPcreCache::$slots + ((($code >> 4) & 255) << 4);
+    $held = \peek_i64($at, 0);
     if ($give === 0) {
-        if (__McPcreCache::$slotCode === $code && __McPcreCache::$slotMd !== 0) {
-            $slot = __McPcreCache::$slotMd;
-            __McPcreCache::$slotMd = 0;
-            return $slot;
+        if ($held === $code) {
+            $md = \peek_i64($at, 8);
+            if ($md !== 0) {
+                \poke_i64($at, 8, 0);
+                return $md;
+            }
         }
-        if (__McPcreCache::$slot2Code === $code && __McPcreCache::$slot2Md !== 0) {
-            $slot = __McPcreCache::$slot2Md;
-            __McPcreCache::$slot2Md = 0;
-            return $slot;
-        }
-        $md = isset(__McPcreCache::$idle[$code]) ? __McPcreCache::$idle[$code] : 0;
+        $md = __McPcreCache::$idle[$code] ?? 0;
         if ($md !== 0) {
             __McPcreCache::$idle[$code] = 0;
             return $md;
         }
         return \Runtime\Pcre\matchDataCreate($code, 0);
     }
-    // the returned block takes slot 1; an occupant moves to slot 2, whose own goes to the map
-    $old = __McPcreCache::$slotMd;
-    if ($old !== 0) {
-        $out = __McPcreCache::$slot2Md;
-        if ($out !== 0) {
-            $oc = __McPcreCache::$slot2Code;
-            if (!isset(__McPcreCache::$idle[$oc]) || __McPcreCache::$idle[$oc] === 0) {
-                __McPcreCache::$idle[$oc] = $out;
-            } else {
-                \Runtime\Pcre\matchDataFree($out);
-            }
-        }
-        __McPcreCache::$slot2Code = __McPcreCache::$slotCode;
-        __McPcreCache::$slot2Md = $old;
+    // the first pattern of a slot keeps it; one that collides goes to the map
+    if ($held === 0 || ($held === $code && \peek_i64($at, 8) === 0)) {
+        \poke_i64($at, 0, $code);
+        \poke_i64($at, 8, $give);
+    } elseif ($held !== $code && (__McPcreCache::$idle[$code] ?? 0) === 0) {
+        __McPcreCache::$idle[$code] = $give;
+    } else {
+        \Runtime\Pcre\matchDataFree($give);
     }
-    __McPcreCache::$slotCode = $code;
-    __McPcreCache::$slotMd = $give;
     return 0;
 }
 
