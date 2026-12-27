@@ -745,6 +745,19 @@ function __mc_func_args_join(#[\Manticore\Attr\CellArg] array $declared, #[\Mant
 }
 
 /**
+ * `func_num_args()` of a variadic frame: its fixed parameters plus the positional arguments the variadic took; with
+ * none taken, what the caller wrote ($taken, at most $fixed).
+ *
+ * @param array<int|string, mixed> $rest
+ */
+function __mc_variadic_argc(int $taken, int $fixed, #[\Manticore\Attr\CellArg] array $rest): int
+{
+    $n = 0;
+    foreach ($rest as $k => $v) { if (\is_int($k)) { $n = $n + 1; } }
+    return $n > 0 ? $fixed + $n : (($taken < $fixed) ? $taken : $fixed);
+}
+
+/**
  * `func_get_args()` — the first $n of the enclosing frame's argument vector.
  *
  * The compiler lowers the call to this, handing over every DECLARED parameter

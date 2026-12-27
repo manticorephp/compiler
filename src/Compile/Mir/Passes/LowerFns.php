@@ -1439,6 +1439,13 @@ trait LowerFns
                 Type::vec(Type::cell()),
             ),
         ];
+        if ($this->currentLowerVariadic !== '') {
+            // php counts the positional arguments a variadic body got (named extras never); a site entered through a
+            // thunk pushes no count at all
+            $stmts[] = new StoreLocal($this->argcLocalName(), new Call('__mc_variadic_argc', [
+                new LoadLocal($this->argcLocalName(), Type::int_()), new IntConst($declared - 1, Type::int_()),
+                new LoadLocal($this->currentLowerVariadic, Type::vec(Type::cell()))], Type::int_()), Type::int_());
+        }
         foreach ($body->stmts as $s) { $stmts[] = $s; }
         return new Block($stmts, $body->type);
     }
