@@ -215,37 +215,37 @@ function __mc_dt_from_format(string $format, string $value): int
         if ($c === 'd' || $c === 'j') {
             $len = \__mc_dt_digits($value, $vp, 2);
             if ($len < 1) { return \__mc_dt_fail(); }
-            $d = (int)\substr($value, $vp, $len); $vp = $vp + $len; continue;
+            $d = \__mc_dt_int($value, $vp, $len); $vp = $vp + $len; continue;
         }
         if ($c === 'm' || $c === 'n') {
             $len = \__mc_dt_digits($value, $vp, 2);
             if ($len < 1) { return \__mc_dt_fail(); }
-            $mo = (int)\substr($value, $vp, $len); $vp = $vp + $len; continue;
+            $mo = \__mc_dt_int($value, $vp, $len); $vp = $vp + $len; continue;
         }
         if ($c === 'Y') {
             $len = \__mc_dt_digits($value, $vp, 4);
             if ($len < 1) { return \__mc_dt_fail(); }
-            $y = (int)\substr($value, $vp, $len); $vp = $vp + $len; continue;
+            $y = \__mc_dt_int($value, $vp, $len); $vp = $vp + $len; continue;
         }
         if ($c === 'y') {
             $len = \__mc_dt_digits($value, $vp, 2);
             if ($len < 1) { return \__mc_dt_fail(); }
-            $y = \__mc_dt_y2((int)\substr($value, $vp, $len)); $vp = $vp + $len; continue;
+            $y = \__mc_dt_y2(\__mc_dt_int($value, $vp, $len)); $vp = $vp + $len; continue;
         }
         if ($c === 'H' || $c === 'G' || $c === 'h' || $c === 'g') {
             $len = \__mc_dt_digits($value, $vp, 2);
             if ($len < 1) { return \__mc_dt_fail(); }
-            $h = (int)\substr($value, $vp, $len); $vp = $vp + $len; continue;
+            $h = \__mc_dt_int($value, $vp, $len); $vp = $vp + $len; continue;
         }
         if ($c === 'i') {
             $len = \__mc_dt_digits($value, $vp, 2);
             if ($len < 2) { return \__mc_dt_fail(); }
-            $mi = (int)\substr($value, $vp, $len); $vp = $vp + $len; continue;
+            $mi = \__mc_dt_int($value, $vp, $len); $vp = $vp + $len; continue;
         }
         if ($c === 's') {
             $len = \__mc_dt_digits($value, $vp, 2);
             if ($len < 2) { return \__mc_dt_fail(); }
-            $sec = (int)\substr($value, $vp, $len); $vp = $vp + $len; continue;
+            $sec = \__mc_dt_int($value, $vp, $len); $vp = $vp + $len; continue;
         }
         if ($c === 'u') {
             $len = \__mc_dt_digits($value, $vp, 6);
@@ -332,11 +332,13 @@ function __mc_dt_from_format(string $format, string $value): int
     }
     if ($pm === 1 && $h !== -99999 && $h < 12) { $h = $h + 12; }
     if ($pm === 0 && $h === 12) { $h = 0; }
-    $now = \time();
-    $bp = \__mc_civil_from_days(\__mc_fdiv($now, 86400));
-    if ($y === -99999) { $y = \__mc_civ_y($bp); }
-    if ($mo === -99999) { $mo = \__mc_civ_m($bp); }
-    if ($d === -99999) { $d = \__mc_civ_d($bp); }
+    // the clock only for a date field the format did not give
+    if ($y === -99999 || $mo === -99999 || $d === -99999) {
+        $bp = \__mc_civil_from_days(\__mc_fdiv(\time(), 86400));
+        if ($y === -99999) { $y = \__mc_civ_y($bp); }
+        if ($mo === -99999) { $mo = \__mc_civ_m($bp); }
+        if ($d === -99999) { $d = \__mc_civ_d($bp); }
+    }
     if ($h === -99999) { $h = 0; }
     if ($mi === -99999) { $mi = 0; }
     if ($sec === -99999) { $sec = 0; }
@@ -345,6 +347,14 @@ function __mc_dt_from_format(string $format, string $value): int
     // 1970-01-01 was a Thursday (4, Sunday = 0)
     if ($wd >= 0) { $days = $days + (($wd - (($days % 7 + 11) % 7) + 7) % 7); }
     return $days * 86400 + $h * 3600 + $mi * 60 + $sec - $zoff;
+}
+
+/** The value of the `$len` digits at `$p`, read in place. */
+function __mc_dt_int(string $v, int $p, int $len): int
+{
+    $n = 0;
+    for ($i = 0; $i < $len; $i++) { $n = $n * 10 + \ord($v[$p + $i]) - 48; }
+    return $n;
 }
 
 /** The length of the digit run at `$p`, at most `$max`. */
