@@ -3747,7 +3747,7 @@ final class LowerFromAst implements Pass
             params: $params,
             returnType: $mret,
             body: $mbody,
-            returnsByRef: (bool)($m->returnsByRef ?? false),
+            returnsByRef: !$isGen && (bool)($m->returnsByRef ?? false),
         );
         $mfn->isGenerator = $isGen;
         $mfn->usesFuncArgs = $usesFuncArgs;
