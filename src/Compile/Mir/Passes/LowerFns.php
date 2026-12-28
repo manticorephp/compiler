@@ -555,7 +555,7 @@ trait LowerFns
         foreach ($capNames as $cn) { if ($cn === 'this') { $hasThis = true; } }
         // A reflecting program also binds `$this` into a closure that never reads it,
         // as php does: ReflectionFunction::getClosureThis() answers from the env.
-        $bindThis = $this->includeReflection && $this->currentLowerFnHasThis && !$isStatic
+        $bindThis = ($this->includeReflection || $this->includeVarDump) && $this->currentLowerFnHasThis && !$isStatic
             && $this->currentLowerClass !== '';
         if (!$hasThis && ($bindThis || $this->nodeReadsThis($body))) {
             $prepended = ['this'];
@@ -1438,6 +1438,13 @@ trait LowerFns
                 Type::vec(Type::cell()),
             ),
         ];
+        if ($this->currentLowerVariadic !== '') {
+            // php counts the positional arguments a variadic body got (named extras never); a site entered through a
+            // thunk pushes no count at all
+            $stmts[] = new StoreLocal($this->argcLocalName(), new Call('__mc_variadic_argc', [
+                new LoadLocal($this->argcLocalName(), Type::int_()), new IntConst($declared - 1, Type::int_()),
+                new LoadLocal($this->currentLowerVariadic, Type::vec(Type::cell()))], Type::int_()), Type::int_());
+        }
         foreach ($body->stmts as $s) { $stmts[] = $s; }
         return new Block($stmts, $body->type);
     }

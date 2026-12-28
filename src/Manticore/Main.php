@@ -5983,6 +5983,7 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
             }
         }
         $lower->includeVarDump = $useVarDump;
+        $lower->nativePrinters = CompileArgs::$backend === 'native';
         $lower->includeVarExport = $useVarExport;
         $lower->varExportSrc = $useVarExport ? $varExportSrc : "";
         $lower->includePrintR = $usePrintR;
