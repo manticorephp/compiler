@@ -266,6 +266,8 @@ and nested objects. The exceptions:
   `#1`, `#2`; and `spl_object_id()` returns a large address rather than a small
   counter. `spl_object_hash()` and `SplObjectStorage` are consistent and identity-correct;
   only the *number* differs, so never print or persist it.
+- **A closure copied by `bindTo()` / `Closure::bind()` / `clone`** shares its `static` variables with the original; php gives
+  the copy its own, starting from the current values. Two evaluations of one closure literal are separate, as in php.
 - **Closures** dump with `name` / `file` / `line` / `static` / `this` / `parameter` as in php, except that a method's
   `static` variables are not listed and a first-class callable (`strlen(...)`) shows as a plain closure, not `function`.
 - Private/protected keys of `(array) $obj` are not mangled (`"h"`, not `"\0P\0h"`):

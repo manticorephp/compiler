@@ -3133,7 +3133,9 @@ trait InferScans
                     $this->rescanTouched[$clName] = true;
                 }
                 if ($this->byRefCaptureDisagrees($cl, $pn, $siteKind)
-                    || $this->byRefCaptureDisagrees($fn, $local, $siteKind)) {
+                    || $this->byRefCaptureDisagrees($fn, $local, $siteKind)
+                    || ($siteKind === Type::KIND_UNKNOWN && $this->isByRefCapture($fn, $local))
+                    || (isset($this->byRefCaptureCellLocals[$clName][$pn]) && !\in_array($local, $module->globalsViewNames, true))) {
                     if (!isset($this->byRefCaptureCellLocals[$fn->name][$local])) {
                         $this->byRefCaptureCellLocals[$fn->name][$local] = true;
                         $this->boxParamAtEntry($fn, $local);
@@ -3173,6 +3175,20 @@ trait InferScans
             }
         }
         return $changed;
+    }
+
+    /**
+     * `$local` of `$fn` is itself a by-ref capture: handed on to a nested closure (`function () use (&$f) { return function ()
+     * use (&$f) { … }; }`) with no type of its own, the word belongs to a frame neither body sees — a cell in all of them.
+     */
+    private function isByRefCapture(FunctionDef $fn, string $local): bool
+    {
+        $node = $this->closureNodeByName[$fn->name] ?? null;
+        if ($node === null) { return false; }
+        foreach ($node->captures as $i => $c) {
+            if (($node->captureByRef[$i] ?? false) && $this->paramNameAt($fn, $i) === $local) { return true; }
+        }
+        return false;
     }
 
     /** Does the closure body store a kind into its capture param that the capture

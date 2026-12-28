@@ -4364,6 +4364,15 @@ final class LowerFromAst implements Pass
      */
     private function lowerClosure(\Parser\Ast\Closure $expr): Node
     {
+        $id = \spl_object_id($expr);
+        if (!isset($this->closureStatics[$id])) {
+            /** @var array<string, \Parser\Ast\StaticLocalDecl> $decls */
+            $decls = [];
+            $this->collectStaticDecls($expr->body->statements, $decls);
+            if ($decls !== []) {
+                return $this->lowerExpr($this->staticsFactory[$id] ??= $this->closureStaticsFactory($expr, $decls));
+            }
+        }
         $key = (string)\spl_object_id($expr) . '|' . $this->currentLowerClass;
         if ($this->inLsbCopy && isset($this->lsbFreeClosures[$key])) {
             return $this->closureValue($this->lsbFreeClosures[$key][0], $this->lsbFreeClosures[$key][1], []);
@@ -4373,6 +4382,85 @@ final class LowerFromAst implements Pass
         $node = $this->lowerClosureFresh($expr);
         $this->noteLsbFreeClosure($key, $saved);
         return $node;
+    }
+
+    /**
+     * Closures whose statics are captures ({@see closureStaticsFactory}), by object id: static name → whether its initialiser
+     * runs on the first call. The factories hold the closures, so an id is never reused.
+     * @var array<int, array<string, bool>>
+     */
+    private array $closureStatics = [];
+
+    /** @var array<int, \Parser\Ast\Invoke> */
+    private array $staticsFactory = [];
+
+    /** @var array<int, bool> the factory closures themselves: invisible in `__FUNCTION__` */
+    private array $isStaticsFactory = [];
+
+    /** @var array<string, bool> {@see $closureStatics} of the closure body being lowered */
+    private array $boundStatics = [];
+
+    /**
+     * Each closure OBJECT has its own `static` variables, so they cannot be one global of the body. `function () use ($u) {
+     * static $s = I; … }` lowers as `(function () use ($u) { $s = I; return function () use ($u, &$s) { … }; })()`: a
+     * fresh box per evaluation of the literal. An initialiser that is no literal runs on the first call, under a flag.
+     *
+     * ponytail: bindTo() / clone share the box, php copies the current values; needs a copying bind to differ.
+     *
+     * @param array<string, \Parser\Ast\StaticLocalDecl> $decls
+     */
+    private function closureStaticsFactory(\Parser\Ast\Closure $c, array $decls): \Parser\Ast\Expr
+    {
+        $span = $c->span;
+        $uses = $c->uses;
+        $stmts = [];
+        /** @var array<string, bool> $late */
+        $late = [];
+        foreach ($decls as $name => $d) {
+            $k = $d->default === null ? 'NullLiteral' : $d->default->kind;
+            $late[$name] = !\str_ends_with($k, 'Literal');
+            $init = $d->default === null || $late[$name] ? \Parser\Ast\Expr::null($span) : $d->default;
+            $stmts[] = \Parser\Ast\Stmt::expression(\Parser\Ast\Expr::assign(\Parser\Ast\Expr::variable($name, $span), $init, $span), $span);
+            $uses[] = new \Parser\Ast\ClosureUse($name, true, $span);
+            if ($late[$name]) {
+                $flag = '__stf_' . $name;
+                $stmts[] = \Parser\Ast\Stmt::expression(\Parser\Ast\Expr::assign(\Parser\Ast\Expr::variable($flag, $span), \Parser\Ast\Expr::bool(false, $span), $span), $span);
+                $uses[] = new \Parser\Ast\ClosureUse($flag, true, $span);
+            }
+        }
+        $inner = \Parser\Ast\Expr::closure($c->isStatic, $c->params, $uses, $c->returnType, $c->body, $span, $c->returnsByRef);
+        $this->closureStatics[\spl_object_id($inner)] = $late;
+        $stmts[] = \Parser\Ast\Stmt::return_($inner, $span);
+        $outer = \Parser\Ast\Expr::closure($c->isStatic, [], $c->uses, '\\Closure', new \Parser\Ast\Block($stmts, $span), $span);
+        $this->isStaticsFactory[\spl_object_id($outer)] = true;
+        return \Parser\Ast\Expr::invoke($outer, [], $span);
+    }
+
+    /**
+     * The `static` declarations of a body, nested blocks included; a nested closure, function or class has its own.
+     * @param \Parser\Ast\Stmt[] $stmts
+     * @param array<string, \Parser\Ast\StaticLocalDecl> $out
+     */
+    private function collectStaticDecls(array $stmts, array &$out): void
+    {
+        foreach ($stmts as $s) {
+            $k = $s->kind;
+            if ($s instanceof \Parser\Ast\StaticLocalStmt) {
+                foreach ($s->decls as $d) { $out[$d->name] = $d; }
+            } elseif ($s instanceof \Parser\Ast\IfStmt) {
+                $this->collectStaticDecls($s->then->statements, $out);
+                foreach ($s->elseifs as $ei) { $this->collectStaticDecls($ei->body->statements, $out); }
+                if ($s->else !== null) { $this->collectStaticDecls($s->else->statements, $out); }
+            } elseif ($k === 'While' || $k === 'DoWhile' || $k === 'For' || $k === 'Foreach') {
+                $this->collectStaticDecls($s->body->statements, $out);
+            } elseif ($s instanceof \Parser\Ast\TryCatchStmt) {
+                $this->collectStaticDecls($s->try->statements, $out);
+                foreach ($s->catches as $c) { $this->collectStaticDecls($c->body->statements, $out); }
+                if ($s->finally !== null) { $this->collectStaticDecls($s->finally->statements, $out); }
+            } elseif ($s instanceof \Parser\Ast\SwitchStmt) {
+                foreach ($s->cases as $c) { $this->collectStaticDecls($c->body, $out); }
+            }
+        }
     }
 
     /**
@@ -4419,7 +4507,9 @@ final class LowerFromAst implements Pass
         $savedHasThis = $this->currentLowerFnHasThis;
         if ($expr->isStatic) { $this->currentLowerFnHasThis = false; }
         $savedClosureMagic = $this->closureMagic;
-        $this->closureMagic = $this->closureMagicName($expr->span);
+        if (!isset($this->isStaticsFactory[\spl_object_id($expr)])) { $this->closureMagic = $this->closureMagicName($expr->span); }
+        $savedBoundStatics = $this->boundStatics;
+        $this->boundStatics = $this->closureStatics[\spl_object_id($expr)] ?? [];
         $savedInStaticClosure = $this->lowerInStaticClosure;
         $this->lowerInStaticClosure = (bool)$expr->isStatic;
         $this->lowerClosureDepth = $this->lowerClosureDepth + 1;
@@ -4429,6 +4519,7 @@ final class LowerFromAst implements Pass
         $this->lowerClosureDepth = $this->lowerClosureDepth - 1;
         $this->lowerInStaticClosure = $savedInStaticClosure;
         $this->closureMagic = $savedClosureMagic;
+        $this->boundStatics = $savedBoundStatics;
         $this->currentLowerFnHasThis = $savedHasThis;
         $isGen = $this->sawYield;
         $this->sawYield = $savedSawYield;
@@ -6088,6 +6179,18 @@ final class LowerFromAst implements Pass
             : $this->currentLowerFn;
         $nodes = [];
         foreach ($stmt->decls as $d) {
+            if (isset($this->boundStatics[$d->name])) {
+                if ($this->boundStatics[$d->name] && $d->default !== null) {
+                    $sp = $stmt->span;
+                    $flag = \Parser\Ast\Expr::variable('__stf_' . $d->name, $sp);
+                    $run = new \Parser\Ast\Block([
+                        \Parser\Ast\Stmt::expression(\Parser\Ast\Expr::assign($flag, \Parser\Ast\Expr::bool(true, $sp), $sp), $sp),
+                        \Parser\Ast\Stmt::expression(\Parser\Ast\Expr::assign(\Parser\Ast\Expr::variable($d->name, $sp), $d->default, $sp), $sp),
+                    ], $sp);
+                    $nodes[] = $this->lowerStmt(\Parser\Ast\Stmt::if_(\Parser\Ast\Expr::unary('!', $flag, $sp), $run, [], null, $sp));
+                }
+                continue;
+            }
             $this->cellDecls[$this->currentLowerClass . '::' . $this->currentLowerFn][$d->name] = true;
             // `@__sl_` first: `@<fn>__sl_<name>` of a function named `g` read as the global cell `@g__sl_t` of `$_sl_t`
             $cell = '@__sl_' . $this->sanitizeSym($rawBase . '__' . $d->name);
