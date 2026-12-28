@@ -203,8 +203,11 @@ jobs:
 
   macos:
     name: macos-arm64
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 120
+    env:
+      # the published binary still runs on macOS 15, whatever the runner is
+      MACOSX_DEPLOYMENT_TARGET: "15.0"
     steps:
       - uses: actions/checkout@v4
 
