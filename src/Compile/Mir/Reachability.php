@@ -194,6 +194,9 @@ final class Reachability
             if (self::isStaticRoot($n)) {
                 $r->enqueue($n, '');
             } elseif (\str_starts_with($n, '__mc_') || \str_starts_with($n, '__mir_')) {
+                // A constructor trampoline (the native backend's class registry has one per class) is no root:
+                // `new $cls` and the reflection factories are modelled at their sites ({@see newDynamic}).
+                if (\str_starts_with($n, '__mc_rtramp_') && \str_ends_with($n, '____construct')) { continue; }
                 $dynRoots[] = $n;
             }
         }
