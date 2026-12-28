@@ -570,6 +570,8 @@ final class LowerFromAst implements Pass
      *  one-liner. Exactly one of the two, always — `exceptions.php` calls it. */
     public string $backtraceSrc = '';
     public bool $includeVarDump = false;
+    /** The native backend prints closures from its own printers ({@see Passes\LowerPrelude::dumpObjectSrc}). */
+    public bool $nativePrinters = false;
     /** `__mir_var_dump` prelude source, read by Main from `prelude/var_dump.php`. */
     public string $varDumpSrc = '';
     /** var_export() — DEMAND-GATED on `var_export(`. Pulls in the recursive

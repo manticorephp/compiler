@@ -351,6 +351,7 @@ trait InferCalls
         // prelude's ReflectionMethod::invoke / newInstance hand back to the user.
         if ($n === '__mc_refl_invoke' || $n === '__mc_refl_call1'
             || $n === '__mc_refl_call0' || $n === '__mc_refl_clo_this' || $n === '__mc_refl_clo_cap') { return Type::cell(); }
+        if ($n === '__mc_clo_view') { return Type::string_(); }
         if ($n === '__mc_refl_prop_set') { return Type::void(); }
         // the native json decoder's builtins (Compile\Native\JsonRuntime)
         if ($n === '__mc_json_dec') { return Type::cell(); }
