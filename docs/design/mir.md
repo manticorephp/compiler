@@ -2,14 +2,15 @@
 
 Status: **shipped.** Overview of the mid-level IR and the pass pipeline.
 
-MIR is the typed, tree-shaped IR between the AST and LLVM. Every analysis,
+MIR is the typed, tree-shaped IR between the AST and the backends. Every analysis,
 transform, and lowering step operates on it. This doc is the map: data
 structures, the type lattice, the node taxonomy, the pass pipeline, and the
 memory-management contract that turns escape analysis into concrete
 retain/release/free/arena ops.
 
 ```
-PHP → Lexer → Parser → AST → LowerFromAst → MIR → …passes… → EmitLlvm → LLVM IR → clang → binary
+PHP → Lexer → Parser → AST → LowerFromAst → MIR → …passes… → Compile/Native → .o → cc → binary   (default)
+                                                        ↘ EmitLlvm → LLVM IR → clang → cc   (--backend=llvm, libraries)
 ```
 
 Source lives under `src/Compile/Mir/`. Codegen (`EmitLlvm*`) consumes MIR but

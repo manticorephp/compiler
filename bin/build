@@ -30,8 +30,9 @@
 #                  a native program compiles the stdlib from source). Run it
 #                  twice from an LLVM-built bin/manticore and the second
 #                  generation is built by a native-built compiler; a third
-#                  run reproduces it byte for byte (stdlib.md §47). LLVM
-#                  stays the default backend.
+#                  run reproduces it byte for byte (stdlib.md §47). Without
+#                  --native, pass 1 uses the installed compiler's default
+#                  backend (native from 0.20.0).
 #   output         target path (default bin/manticore)
 #
 # The self build goes to a temp path, is smoke-tested (compile+run a

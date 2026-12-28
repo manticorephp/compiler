@@ -41,6 +41,10 @@ manticore build path/to.json # explicit manifest
 manticore build --libs-only  # build only the library targets, skip apps
 ```
 
+Libraries are always built by LLVM. The default native backend compiles the stdlib from
+source and cannot link user library objects: `build` of an application that links one
+needs `--backend=llvm`.
+
 `build` compiles every `libraries[]` entry first (each → a standalone `.o`
 plus an `.o.sig` interface), then every `applications[]` entry (→ an
 executable that imports its dependencies' `.sig` and links their `.o`).

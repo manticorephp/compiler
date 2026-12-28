@@ -1,8 +1,8 @@
 # Native backend probe (arm64)
 
-Status: **spike** (`spike/native-backend`). Question it answers: how fast is a
-Go-style backend (MIR → machine code → `.o`, no LLVM) at compile time, and how
-far behind LLVM `-O2` is the code it produces.
+Status: **shipped**, the default backend of `compile` / `build` (`--backend=llvm` selects LLVM; libraries are
+always LLVM; Linux not yet verified). Started as a spike (`spike/native-backend`): how fast is a Go-style backend
+(MIR → machine code → `.o`, no LLVM) at compile time, and how far behind LLVM `-O2` is the code it produces.
 Exceptions: steps 1-7 landed (`x28` pending-exception register, prelude Throwable objects, raise sites with php's messages, pads with the ownership plan's drops, try/catch/finally, nothrow by LIR fixpoint); see `exceptions.md`.
 Exceptions step 8 landed: throwing destructors (release bracket, chaining, shutdown order), line / file, shadow-stack traces when a program queries one, `set_exception_handler`, EH_ASSERT naming the callee; see `exceptions.md`.
 References: steps 0, 0d, 1–6 landed (by-ref params with frame-slot copy-in/out, module cells as static boxes, `=&` / `&f()` / by-ref returns over concrete kinds, element by-ref args, scoped by-ref foreach; REF cells / property refs / closures refused); see `references.md`.

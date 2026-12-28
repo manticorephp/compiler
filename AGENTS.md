@@ -8,9 +8,14 @@ itself**.
 ## What this is
 
 Manticore is a PHP-to-native AOT compiler written in PHP. It compiles a large
-subset of PHP 8.6+ to standalone arm64 / x86_64 binaries through LLVM IR, and it
+subset of PHP 8.6+ to standalone arm64 / x86_64 binaries, and it
 compiles its own `src/` to a byte-identical fixpoint. The Zend interpreter is the
 oracle: if `php` runs a program, the native binary must print the same bytes.
+
+Two backends: **native** (`src/Compile/Native`, own code generator, Mach-O / ELF, no
+LLVM; default for `compile` / `build`) and **LLVM** (`--backend=llvm`; also builds
+every library, `lib/manticore_stdlib.o` included, so building the compiler still needs
+clang). Native compiles the stdlib from source. Native is not yet verified on Linux.
 
 There is no Rust, no C, no PHP runtime in the output. `src/` is pure PHP, one class per
 file, path mirrors FQN. `bin/manticore` and `lib/*.o` are build artifacts and
@@ -22,8 +27,13 @@ are gitignored.
 bin/build                      # self-host rebuild via the manifest — THE normal loop
                                # (no bin/manticore: fetch the pinned release, build, rebuild)
 bin/build --verify             # rebuild, then the fixpoint + suite gate
-bin/build --fast               # -O1, application only, to bin/manticore.fast — NOT gate evidence
+bin/build --fast               # application only, to bin/manticore.fast — NOT gate evidence (-O1 / split: LLVM only)
+bin/build --native             # pass 1 and smoke test with --backend=native, no pass 2 (lib/*.o untouched)
 ```
+
+`bin/build` compiles the application with the installed compiler's default backend
+(native from 0.20.0; the 0.19.1 pin builds generation 1 with LLVM) and the stdlib
+library with LLVM.
 
 Iterate with `bin/build`. It uses the installed native compiler (~1–2 min); a
 clean clone needs no php — `bin/build` starts from the pinned release (below).
@@ -73,6 +83,8 @@ bash tests/aot/run.sh                # AOT suite: cases/*.php + expected/*.out, 
 bash tests/aot/run.sh -k <substr>    # filter cases (do this first — the full suite is minutes)
 bash tests/aot/run.sh -j 0           # all cores (note: `-j 0` is two args)
 bash tests/aot/run.sh --shard 2/4    # every 4th case from the 2nd — how CI splits a row across 4 jobs (the native runner has it too)
+bash tests/native/run.sh             # native backend cases (tests/native/cases), diffed against php's output
+bash tools/native_refusals.sh --run  # the whole tests/aot corpus through --backend=native: refusals and wrong output
 bash tests/pdo_net/run.sh          # PDO pgsql/mysql/mariadb vs php on live servers (tests/pdo_net/up.sh starts them in docker; CI job pdo-net)
 bash tests/cli/run.sh                # CLI golden: command wiring, options, exit codes, help, progress formats (codegen-independent; runs in CI)
 bash tests/parser/run.sh             # tolerant-parser golden: recovery, ranges, name table, stress inputs (codegen-independent; runs in the gate)
@@ -101,6 +113,7 @@ Rules of evidence:
   `unknown` and a bug in that path vanishes from the dump. Read the final binary.
 - A test that passes without the fix is not a test.
 - A crash inside libmalloc (`mfm_alloc`, "memory corruption of free block") is a write past or after a block, far from its cause. Find it with `MANTICORE_ASAN=1` (stdlib `--libs-only` AND app; 0xbe fill names an uninitialized read) before anything else; `MANTICORE_REF_QUARANTINE=1` (freed arrays / ref boxes poisoned, never reused; adds `-no_compact_unwind`) and `MANTICORE_POOL_POISON=1` (pool blocks 0xDE) are measurement builds, `bin/build` restores the normal libraries.
+- The `MANTICORE_*` debug builds here (ASAN, REF_QUARANTINE, POOL_POISON, EH_ASSERT, EH_WHY) are LLVM-path: build the app with `--backend=llvm`. Native uses `NBE_*` (`NBE_CHECK`, `NBE_POOL_POISON`, `NBE_EH_ASSERT`, …): [`docs/design/native/debugging.md`](docs/design/native/debugging.md).
 - Code that keeps running after a `throw` (a line printed past the throw, a catch skipped) means a call the exception lowering judged nothrow did throw (`src/Compile/Mir/EhLowerIr.php`). Build with `MANTICORE_EH_ASSERT=1` (stdlib `--libs-only` AND app): every call judged nothrow is followed by a slot test that traps with `EH ASSERT: exception set after nothrow call to @f`, naming the callee. `MANTICORE_EH_WHY=1` prints, at compile time, the callee that makes each runtime helper may-throw. A debug build: `bin/build` restores the normal libraries.
 - Cap every log you write (`| tail`, `head -c`). A runaway trace log has filled
   the disk more than once. Delete probe binaries and `.ll` files as soon as they
@@ -158,11 +171,13 @@ PHP source → Lexer → Parser → AST
   → TypeCheck (full; MANTICORE_TYPECHECK=0 → reprOnly) → NarrowReturns → CheckTypeDefs
   → ReflectAnalysis → DemoteCharLocals → InferEffects → InferAllocKind
   → ApplyMemoryMode → SpillFreshBases → InsertMemoryOps → OwnershipFlow → Verify
-  → EmitLlvm (+ HoistAllocas, PruneIr) → LLVM IR → clang -c → cc → static binary
+  → Compile/Native (MIR → LIR → machine code → .o) → cc → binary        [default]
+  | EmitLlvm (+ HoistAllocas, PruneIr) → LLVM IR → clang -c → cc        [--backend=llvm, libraries]
 ```
 
 The driver is `Cli\Commands\CompileCommand::run` in `src/Cli/Commands/CompileCommand.php`; it calls `lower_module` (the
-passes) and `compile_via_mir` (EmitLlvm), both in `src/Manticore/Main.php`.
+passes, in `src/Manticore/Main.php`), then `CompileCommand::runNative` or
+`compile_via_mir` (EmitLlvm, `Main.php`).
 `InferTypes` re-runs after each pass that makes new types concrete. Full
 annotation of the passes: `src/Compile/README.md` and `docs/design/mir.md`.
 
@@ -173,6 +188,7 @@ annotation of the passes: `src/Compile/README.md` and `docs/design/mir.md`.
 | AST → MIR lowering | `src/Compile/Mir/Passes/LowerFromAst.php` (+ `Lower*.php` traits) |
 | Type inference | `src/Compile/Mir/Passes/InferTypes.php` (+ `Infer*.php` traits) |
 | Monomorphization / erasure | `src/Compile/Mir/Passes/Monomorphize.php` |
+| Native backend | `src/Compile/Native/` (`Lower*`, `Program`, `Arm64/`, `X64/`, `MachO/`, `Elf/`), `prelude/native/`, `docs/design/native/` |
 | LLVM codegen | `src/Compile/Mir/Passes/EmitLlvm.php` host + `EmitLlvm*.php` traits |
 | Codegen builtins (inline primitives) | `src/Compile/Mir/Passes/EmitLlvmBuiltins.php` |
 | Memory ABI: offsets, tags, rc encoding | `src/Compile/MemoryAbi.php` — a layout change still ships through a plain `bin/build` (see below) |
@@ -198,7 +214,8 @@ Two tiers. Pick by what the function needs.
 **PHP stdlib** — anything expressible in PHP (array / string helpers, most of
 `ext/*`): add a global-namespace `function` to `src/Runtime/Stdlib/*.php`. It
 compiles into `lib/manticore_stdlib.o` and is exposed to every user program via
-the `.o.sig` with no registration. For a pure-PHP function, **Zend is the test
+the `.o.sig` with no registration (the native backend compiles it from source,
+shipped as `lib/stdlib`). For a pure-PHP function, **Zend is the test
 harness**: write it under a prefixed name, verify against `php` in seconds, then
 rename and rebuild once.
 
@@ -208,6 +225,8 @@ must be inlined:
    (`if ($name === '<fn>') { return $this->bi<Fn>($args); }` + the `bi<Fn>` method;
    `biAbs` / `biFloatUnary` are the templates).
 2. Return type in `InferTypes::builtinReturnType`, so callers type and coerce right.
+3. The emitter above is LLVM only. To inline it natively too, add it to
+   `src/Compile/Native/LowerBuiltins.php`; otherwise native compiles the PHP body.
 
 **BOOTSTRAP RULE — PHP body first, codegen builtin second.** A new codegen
 builtin MUST ship with a same-named PHP body (stdlib for a public name, `prelude/`

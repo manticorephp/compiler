@@ -1,5 +1,8 @@
 # Profile-guided optimisation
 
+PGO applies to the LLVM backend only (`--backend=llvm` and library builds). The default
+native backend ignores `MANTICORE_PGO_*`.
+
 A Manticore binary can be rebuilt with a profile of how it actually runs: clang
 then inlines the hot calls, lays the hot path out straight, moves the cold
 branches (errors, rare types) out of the way and predicts branches from real
@@ -27,18 +30,21 @@ bin/build --pgo
 Instruments the compiler, trains it on its own self-build, rebuilds it with the
 profile and smoke-tests the result (about four more minutes). Needs
 `llvm-profdata` matching the host clang (Xcode ships it; on Debian it is in
-`llvm-NN`). Release builds use it.
+`llvm-NN`). The release workflow runs it.
+
+Note: `bin/build --pgo` builds through `build` without `--backend=llvm`, and the native
+default ignores the profile variables. Do not rely on it until that is fixed.
 
 ## A program of your own
 
 ```bash
-MANTICORE_PGO_GEN=1 manticore build manticore.json          # instrumented binary
+MANTICORE_PGO_GEN=1 manticore build --backend=llvm manticore.json  # instrumented binary
 LLVM_PROFILE_FILE=/tmp/app-%p.profraw ./bin/app …            # a REPRESENTATIVE run
 llvm-profdata merge -o app.profdata /tmp/app-*.profraw      # (macOS: xcrun llvm-profdata)
-MANTICORE_PGO_USE=app.profdata manticore build manticore.json
+MANTICORE_PGO_USE=app.profdata manticore build --backend=llvm manticore.json
 ```
 
-`manticore compile file.php` takes the same two variables.
+`manticore compile --backend=llvm file.php` takes the same two variables.
 
 - **Train on what production does.** clang optimises the paths the profile saw;
   a profile of the wrong workload moves the wrong code out of the way.

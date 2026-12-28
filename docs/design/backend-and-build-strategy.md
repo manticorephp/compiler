@@ -1,6 +1,6 @@
 # Backend & build strategy — the 2026-09 direction
 
-Status: **shipped in part** (CI, `--fast` build and the object cache landed; later items are direction). Argues against writing an own arm64/amd64 backend and lays out the build-speed and CI ladder instead.
+Status: **superseded on the backend question**: the own backend was built and is the default ([native/backend.md](native/backend.md)). Otherwise **shipped in part** (CI, `--fast` build and the object cache landed; later items are direction). Argues against writing an own arm64/amd64 backend and lays out the build-speed and CI ladder instead.
 
 _Written 2026-09-07 on `7b8a02f`, after the T5/T6 memory + IR-volume epics._
 

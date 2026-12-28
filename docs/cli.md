@@ -27,7 +27,7 @@ manticore <command> [options...]
 | `compile` | Compile to a native binary (`-o <out>`); analyzes by default (`--no-analyze` skips, `--analyze-strict` gates on errors) |
 | `build` | Build all targets from a `manticore.json` manifest (libraries + applications) |
 | `analyze` | Static type analysis; report diagnostics, no codegen |
-| `dump-llvm` | Read PHP source from stdin, emit LLVM IR on stdout |
+| `dump-llvm` | Read PHP source from stdin, emit LLVM IR on stdout (LLVM backend) |
 | `dump-ast` | Parse PHP source and print the resulting AST |
 | `dump-mir` | Parse PHP, lower to MIR, print the typed IR |
 | `dump-llvm-mir` | Parse PHP, run MIR pipeline + EmitLlvm, print LLVM IR |
@@ -49,16 +49,22 @@ manticore compile [options] <files…|manifest.json> -o <out>
 |---|---|---|
 | `-o` | `<path>` | Output path (default `a.out`) |
 | `--memory` | `<mode>` | Memory mode: `rc`\|`arena`\|`hybrid` (default: `$MANTICORE_MEMORY`) |
-| `--backend` | `<name>` | Codegen backend override |
-| `-O` | `<level>` | Optimisation level: `0`\|`1`\|`2`\|`3`\|`s`\|`z` (default `2`) |
+| `--backend` | `<name>` | `native` (default; own arm64 / x86_64 code generator, no LLVM) \| `llvm`. Libraries are always LLVM; `--backend=native --emit-library` exits `64` |
+| `-O` | `<level>` | `--backend=llvm` optimisation level: `0`\|`1`\|`2`\|`3`\|`s`\|`z` (default `2`); native ignores it |
 | `--prelude` | | `dump-*`: include the prelude in the dump |
 | `--effects` | | `dump-mir`: show inferred effects |
 | `--emit-library` | | Emit a library object instead of an executable |
 | `--runtime` | | With `--emit-library`: this library is the bundled stdlib |
 | `--allow-undefined-traps` | | Cap reachable undeclared classes, functions and constants at a warning (the binary is built, a use throws `Error` if it runs); also allow undefined-function traps in a library |
-| `--keep-ir` | | Keep the intermediate `.ll` files |
+| `--keep-ir` | | Keep the intermediate files (native: object, or `.s` with `--emit-asm`; LLVM: `.ll`) |
+| `--emit-asm` | | Native: emit text assembly and let `cc` assemble it |
+| `--os` | `<name>` | Native: target `linux` (ELF) \| `darwin` (Mach-O), default the host. A foreign OS writes the object at `-o` and does not link |
+| `--arch` | `<name>` | Native: `arm64` \| `x86_64`, default the host. Darwin links a foreign arch with `cc -arch`; on Linux a foreign arch writes the object only |
+| `--strip` | | Native: the linker drops local symbols and debug sections |
+| `-g` | | Native: full DWARF; macOS runs `dsymutil` (`compile` only) |
+| `--no-cache` | | Native: neither read nor write the compile cache (`compile` only; also `NBE_CACHE=0`) |
 | `--strict` | `<list>` | Comma-separated strict checks: `shapes` (a PHPDoc `array{…}` shape is closed: an extra key is an error instead of a warning), `analyze` (= `--analyze-strict`) |
-| `-j` | `<n>` | Parallel clang jobs; `0` = one per core |
+| `-j` | `<n>` | Parallel jobs (native workers, or clang jobs under LLVM); `0` = one per core |
 | `--analyze` | | Run the analyzer (default) |
 | `--no-analyze` | | Skip the analyzer |
 | `--analyze-strict` | | Fail with rc 65 on analyzer errors |
@@ -75,11 +81,11 @@ Exit codes:
 |---|---|
 | `0` | binary written |
 | `64` | usage error: unknown flag, missing value, bad `--progress` / `--color` value |
-| `65` | front end failed (every parse / lowering / declaration / attribute / typedef error is reported, then exit), type check or empty IR failed, or `--analyze-strict` found errors |
+| `65` | front end failed (every parse / lowering / declaration / attribute / typedef error is reported, then exit), type check or empty IR failed, the native backend refused the program (no fallback to LLVM), or `--analyze-strict` found errors |
 | `66` | no input read: source missing or the source list is empty |
-| `73` | `--emit-library`: cannot write the `.ll` file |
+| `73` | cannot write an output file (`--emit-library`: the `.ll`) |
 | `70` | `--backend=native`: internal compiler error (a backend invariant failed in instruction selection, encoding or a runtime helper; the one-line message names the function and the op) |
-| `75` | `clang` failed (object, or library with `--emit-library`) |
+| `75` | `clang` failed (`--backend=llvm`, or a library with `--emit-library`) |
 | `76` | `cc` link failed |
 
 ```bash
@@ -195,7 +201,7 @@ It takes the other `compile` options above (except `--analyze` and `--analyze-st
 | `--no-analyze` | | Accepted for compile parity; build does not run the analyzer |
 
 `--libs-only` and `--apps-only` are mutually exclusive (`64`). Exit codes: `0` ok; `64` usage;
-`65` manifest conflict between targets (e.g. a class defined in two libraries); `66` manifest, entry point or target sources cannot be read, or an unknown extension is wanted; `75` clang
+`65` manifest conflict between targets (e.g. a class defined in two libraries), or a native-backend application that links user libraries (use `--backend=llvm`); `66` manifest, entry point or target sources cannot be read, or an unknown extension is wanted; `75` clang
 failed; `76` link failed. Manifest format: [`modules.md`](modules.md).
 
 ```bash
@@ -392,14 +398,15 @@ but `CI` is set to a non-empty value; `off` otherwise, so piped builds stay sile
 `--quiet` silences progress and timings; diagnostics are still printed. `--timings` appends the
 15 slowest stages, longest first.
 
-Counters: `files`, `functions` and, for a split build (`MANTICORE_SPLIT_JOBS` with `-j 0`),
-`clang` (parts compiled so far / total, cache hits included).
+Counters: `files`, and with `--backend=llvm` also `functions` and, for a split build
+(`MANTICORE_SPLIT_JOBS` with `-j 0`), `clang` (parts compiled so far / total, cache hits included).
+The native backend's stages are `native backend`, `native emit` and `link`.
 
 **Colour** is on only if every rule passes, first match wins: `--color=never` off; `NO_COLOR`
 set and non-empty off; `TERM=dumb` off; `--color=always` on; otherwise on exactly when stderr is
 a terminal. `json` is never coloured; `plain` is coloured only with `--color=always`.
 
-`plain` (`manticore compile h.php -o h --progress=plain`, middle of the list elided):
+`plain` (`manticore compile --backend=llvm h.php -o h --progress=plain`, middle of the list elided):
 
 ```
       files 1/1
@@ -459,9 +466,10 @@ timings (longest first):
 | `MANTICORE_VERSION` | `install.sh`: install this release instead of the latest (`upgrade --version` sets it) |
 | `MANTICORE_STRICT` | `install.sh`: `1` makes a miss fatal with exit 2/3/4/5; `upgrade` sets it |
 | `MANTICORE_MEMORY` | Default for `--memory` (`rc`\|`arena`\|`hybrid`) |
-| `MANTICORE_SPLIT_JOBS` | Force a split build with this many clang jobs (capped at 64); the README pairs it with `-j 0` |
-| `MANTICORE_OBJ_CACHE` | Content-addressed object cache: on by default for split builds, off for a single unit unless `1`; `0` disables it everywhere |
-| `MANTICORE_OBJ_CACHE_DIR`, `MANTICORE_OBJ_CACHE_MAX_MB` | Cache directory and size bound (default 2048 MB) |
+| `MANTICORE_SPLIT_JOBS` | LLVM: force a split build with this many clang jobs (capped at 64); the README pairs it with `-j 0` |
+| `MANTICORE_OBJ_CACHE` | LLVM: content-addressed object cache, on by default for split builds, off for a single unit unless `1`; `0` disables it everywhere |
+| `MANTICORE_OBJ_CACHE_DIR`, `MANTICORE_OBJ_CACHE_MAX_MB` | LLVM object cache directory and size bound (default 2048 MB). The native compile cache is `native-parts/` beside that directory |
+| `NBE_CACHE` | `0`: no native compile cache ([`design/native/cache.md`](design/native/cache.md)); other `NBE_*` debugging knobs: [`design/native/debugging.md`](design/native/debugging.md) |
 | `MANTICORE_STATS` | Non-empty and not `0`: full compile-time profile on stderr; progress `auto` then picks `plain` on a TTY or under `CI`, else `off` |
 | `MANTICORE_STUBS` | Library stubs file for `analyze` and `lsp`, instead of `lib/manticore.stubs.php` or the embedded copy |
 | `MANTICORE_PHASE_TRACE` | Non-empty and not `0`: per-phase timeline only |
