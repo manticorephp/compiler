@@ -1730,7 +1730,7 @@ trait LowerCellObjects
         return $l instanceof LoadLocal || $l instanceof \Compile\Mir\StaticProp_;
     }
 
-    private function cellObjFork(Node $base, string $rk, callable $obj, callable $other, bool $write = false): int
+    private function cellObjFork(Node $base, string $rk, callable $obj, callable $other, bool $write = false, bool $reread = false): int
     {
         if ($write && $base instanceof ArrayAccess_ && self::pureChain($base)) {
             $d = $this->cellJoinVreg($rk);
@@ -1758,6 +1758,11 @@ trait LowerCellObjects
             return $obj($this->cellOf($base));
         }
         $c = $this->cellOf($base);
+        // a base read that is a +1 (a property some class hooks or keeps as a typed array: Ownership::hookFreshRead)
+        $own = $this->cellOwned($base);
+        if ($own && !$reread) {
+            $this->holdCellResult($c);
+        }
         $name = $this->bindCellRecv($c);
         $d = $this->cellJoinVreg($rk);
         $t = $this->f->newVreg();
@@ -1767,12 +1772,19 @@ trait LowerCellObjects
         $join = $this->f->newBlock();
         $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $ob->id, $nb->id));
         $this->start($ob);
+        if ($own && $reread) {
+            $this->holdCellResult($c);
+        }
         $r = $obj($c);
         if ($rk !== '') {
             $this->emit(new LirOp('mov', $d, [$r]));
         }
         $this->br($join);
         $this->start($nb);
+        if ($own && $reread) {
+            // the write goes to the slot itself: this count would make it a copy
+            $this->cellDrop($c);
+        }
         $r = $other(new LoadLocal($name, $base->type));
         if ($rk !== '') {
             $this->emit(new LirOp('mov', $d, [$r]));
@@ -1965,7 +1977,7 @@ trait LowerCellObjects
             return $rk === '' ? 0 : $this->cellZero('c');
         }, function (Node $_) use ($n): int {
             return $this->cellStoreElement($n);
-        }, true);
+        }, true, true);
     }
 
     /** The object arm of `$c[$k] = $value` on object cell `$c`: offsetSet through the shared helper, else the inline class switch. */
@@ -2001,7 +2013,7 @@ trait LowerCellObjects
             }
             $this->cellUnsetElement($t);
             return 0;
-        });
+        }, false, true);
     }
 
     /**

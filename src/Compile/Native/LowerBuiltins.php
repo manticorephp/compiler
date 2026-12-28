@@ -488,7 +488,7 @@ trait LowerBuiltins
         if (($name === '__mc_fast_list' || $name === '__mc_fast_cat') && $argc === 1) {
             // the bulk-copy fast paths of the prelude array functions: never taken natively (their
             // stdlib twins answer the same `false`), so the generic walk runs
-            if (self::freshArr($a[0])) {
+            if ($this->freshArr($a[0])) {
                 $this->reject('builtin ' . $name . ' of a fresh array', '');
             }
             return $this->kInt(0);
@@ -1302,7 +1302,7 @@ trait LowerBuiltins
         } elseif (self::kind($fe->array->type) === 'a') {
             // foreachArray's subject rules: a fresh subject is owned by the loop, a body that writes it walks a copy
             $arr = $this->expr($fe->array);
-            $owned = self::freshArr($fe->array);
+            $owned = $this->freshArr($fe->array);
             if ($fe->array === $this->propWalkView) {
                 // a cell's plain object ({@see LowerCellObjects::cellForeachObj}): its view, keys php's property names
                 $arr = $this->call(ArrayRuntime::NAME_KEYS, [$arr], 'i');
@@ -2748,14 +2748,12 @@ trait LowerBuiltins
         if (!$owned && $freshR) {
             $this->reject('?? with a fresh default under a borrowed result', $n->type->toString());
         }
-        if (self::freshArr($l->array)) {
-            $this->reject('?? on a fresh array temp', '');
-        }
         $d = $this->f->newVreg();
         $yes = $this->f->newBlock();
         $no = $this->f->newBlock();
         $join = $this->f->newBlock();
         $a = $this->arrBase($l->array);
+        $this->holdFreshArr($l->array, $a);
         $kk = $this->keyKind($l->index);
         $key = $this->expr($l->index);
         $p = $this->call($this->keyed($kk, ArrayRuntime::LOOKUP, ArrayRuntime::LOOKUP_S, ArrayRuntime::LOOKUP_C), [$a, $key], 'i');

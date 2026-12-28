@@ -113,15 +113,23 @@ trait LowerArrays
         $this->emit(new LirOp('st', -1, [$n, $a], MemoryAbi::ARRAY_FLAGS_OFFSET));
     }
 
-    /** A fresh array temp this consumer owns: a literal, or a call (every return hands back +1). */
-    private static function freshArr(Node $n): bool
+    /** A fresh array temp this consumer owns: a literal, a call (every return hands back +1), a conditional the plan owns (+1 on every arm). */
+    private function freshArr(Node $n): bool
     {
         if ($n instanceof \Compile\Mir\Cast && $n->type->isArray()) {
             // `(array)` passes an array through with its ownership, and builds a fresh one from anything else
-            return $n->operand->type->isArray() ? self::freshArr($n->operand) : true;
+            return $n->operand->type->isArray() ? $this->freshArr($n->operand) : true;
         }
         return $n->type->isArray() && ($n instanceof ArrayLit || $n instanceof Call || $n instanceof \Compile\Mir\Add
-            || $n instanceof \Compile\Mir\StaticCall_ || $n instanceof \Compile\Mir\MethodCall_);
+            || $n instanceof \Compile\Mir\StaticCall_ || $n instanceof \Compile\Mir\MethodCall_ || $this->own->condOwnedTemp($n));
+    }
+
+    /** Array temp `$a` of `$n` held by the site (released when it runs again or at return) when it is fresh. */
+    private function holdFreshArr(Node $n, int $a): void
+    {
+        if ($this->freshArr($n)) {
+            $this->holdFrameResult($this->boxPayload($a, MemoryAbi::CELL_TAG_ARRAY));
+        }
     }
 
     /** The element type of a union / compare operand as text; null for an empty literal (it fits any shape). */
@@ -176,7 +184,7 @@ trait LowerArrays
         $vals = [];
         foreach ([$n->left, $n->right] as $i => $op) {
             $v = $this->expr($op);
-            if (self::freshArr($op)) {
+            if ($this->freshArr($op)) {
                 $this->pushTmp($v, 'a');
                 $rel[] = $v;
             }
@@ -226,7 +234,7 @@ trait LowerArrays
         $fr = [];
         foreach ([$n->left, $n->right] as $o) {
             $v = $this->expr($o);
-            $fresh = self::freshArr($o);
+            $fresh = $this->freshArr($o);
             if (!($o instanceof ArrayLit && ($o->elements === [] || $o->type->element?->kind === Type::KIND_CELL))) {
                 // a +1 of its own, converted (CELLIFY consumes it); a cell-typed operand too: a buffer stored into a cell
                 // slot keeps the hint it was built with (`$o->opts = ['a' => false]`), and UNION copies words. CELLIFY
@@ -270,12 +278,12 @@ trait LowerArrays
             ? ArrayRuntime::CMP_ORDER : ($op === '===' || $op === '!==' ? ArrayRuntime::CMP_SAME : ArrayRuntime::CMP_EQ);
         $mark = \count($this->tmpV);
         $a = $this->expr($l);
-        $fa = self::freshArr($l);
+        $fa = $this->freshArr($l);
         if ($fa) {
             $this->pushTmp($a, 'a');
         }
         $b = $this->expr($r);
-        $fb = self::freshArr($r);
+        $fb = $this->freshArr($r);
         if ($fb) {
             $this->pushTmp($b, 'a');
         }
@@ -321,7 +329,7 @@ trait LowerArrays
         $k = self::kind($v->type);
         if ($k === 's' && !($v instanceof StringConst) && !$this->own->tempStrOwned($v)) {
             $this->call(Runtime::RETAIN, [$r], '');
-        } elseif ($k === 'a' && !self::freshArr($v)) {
+        } elseif ($k === 'a' && !$this->freshArr($v)) {
             $this->call(ArrayRuntime::RETAIN, [$r], '');
         } elseif ($k === 'o' && !$this->freshObj($v)) {
             $this->call(ObjectRuntime::RETAIN, [$r], '');
@@ -600,6 +608,7 @@ trait LowerArrays
             return $a;
         }
         $hint = -2;
+        $dropF = $dense || self::distinctConstKeys($n) ? '' : $this->slotDropFlavor($n->type);
         foreach ($n->elements as $i => $el) {
             $h = $this->storeHint($n->type, $el->value->type);
             $hint = ($hint === -2 || $hint === $h) ? $h : -1;
@@ -616,7 +625,11 @@ trait LowerArrays
             $kk = $this->keyKind($el->key);
             $key = $this->expr($el->key);
             $w = $this->slotWord($el->value, self::elemKind($n->type));
+            $old = $dropF === '' || $i === 0 ? -1 : $this->call($this->keyed($kk, ArrayRuntime::GET, ArrayRuntime::GET_S, ArrayRuntime::GET_C), [$a, $key], 'i');
             $this->emit(new LirOp('call', $a, [$a, $key, $w], 0, false, $this->keyed($kk, ArrayRuntime::SET, ArrayRuntime::SET_S, ArrayRuntime::SET_C)));
+            if ($old >= 0) {
+                $this->elemSlotDrop($dropF, $old, $n, $this->kInt(\max($h, 0)));
+            }
             $this->freshKey($el->key, $kk, $key);
         }
         if ($dense) {
@@ -783,6 +796,22 @@ trait LowerArrays
         return true;
     }
 
+    /** Every element of `$n` keyed by an int or string constant, no two alike: no store of it replaces another. */
+    private static function distinctConstKeys(ArrayLit $n): bool
+    {
+        /** @var array<string, bool> $seen */
+        $seen = [];
+        foreach ($n->elements as $el) {
+            $k = $el->key;
+            $s = $k instanceof IntConst ? (string)$k->value : ($k instanceof StringConst ? $k->value : null);
+            if ($s === null || isset($seen["\0" . $s])) {
+                return false;
+            }
+            $seen["\0" . $s] = true;
+        }
+        return true;
+    }
+
     /** @param int[] $consts */
     private function callK(string $sym, array $consts): int
     {
@@ -832,7 +861,7 @@ trait LowerArrays
             }
             return $r;
         }
-        if (self::freshArr($n->array)) {
+        if ($this->freshArr($n->array)) {
             $rk = self::kind($n->type);
             if ($rk === 'c' && $n->type->kind !== Type::KIND_UNION) {
                 // `f()['k']` of a cell: the element taken out with a count of its own before the temp goes, held by the site
@@ -848,8 +877,10 @@ trait LowerArrays
                 return $r;
             }
             if (($rk !== 'i' && $rk !== 'f') || $n->type->kind === Type::KIND_UNION) {
-                // ponytail: a counted element of a call's result would need its own +1 the plan does not track
-                $this->reject('element read off a fresh array temp', $n->type->toString());
+                // a counted element is a borrow of the temp: the site holds the temp to the frame's exit
+                $a = $this->arrBase($n->array);
+                $this->holdFreshArr($n->array, $a);
+                return $this->arrayGetFrom($n, $a);
             }
             // `stats()['fires']`: a scalar copied out, then the temp released (held across a missing-key raise)
             $mark = \count($this->tmpV);
@@ -1114,7 +1145,7 @@ trait LowerArrays
     /** isset / array_key_exists of one element: 1 / 0 (typed elements are never null). */
     private function arrayHas(ArrayAccess_ $n): int
     {
-        $fresh = self::freshArr($n->array);
+        $fresh = $this->freshArr($n->array);
         $mark = \count($this->tmpV);
         if ($fresh) {
             // `isset(self::MAP[$k])`, `isset(f()[$k])`: the temp held while the key evaluates, released after the probe
@@ -1266,7 +1297,7 @@ trait LowerArrays
             while ($pb instanceof ArrayAccess_) {
                 $pb = $pb->array;
             }
-            $pp = $pb === null ? null : self::probedProp($pb);
+            $pp = $pb === null ? null : $this->probedProp($pb);
             if ($pp !== null) {
                 // `isset($a[$k]->l['x'])`: a missing / null element is not set, no property read of null
                 $pe = [$this->f->newBlock(), $pp, $pp->object];
@@ -1778,7 +1809,7 @@ trait LowerArrays
             return $this->coalesceStr($n, $l);
         }
         if (($fk === 'o' && self::kind($l->type) === 'o' && self::enumOf($l->type) === null || $fk === 'a' && self::kind($l->type) === 'a' && !self::isNull($n->right))
-            && $l instanceof ArrayAccess_ && self::kind($l->array->type) === 'a' && !self::freshArr($l->array)) {
+            && $l instanceof ArrayAccess_ && self::kind($l->array->type) === 'a' && !$this->freshArr($l->array)) {
             return $this->coalesceObj($n, $l);
         }
         if ($fk === 'o' && ($l instanceof \Compile\Mir\PropertyAccess_ || $l instanceof \Compile\Mir\LoadLocal || $l instanceof StoreLocal || $l instanceof \Compile\Mir\StaticProp_) && self::kind($l->type) === 'o'
@@ -1861,7 +1892,7 @@ trait LowerArrays
         $no = $this->f->newBlock();
         $join = $this->f->newBlock();
         // `self::MAP[$k] ?? d`: a fresh array temp is held through both arms, released at the join
-        $fresh = self::freshArr($l->array);
+        $fresh = $this->freshArr($l->array);
         $mark = \count($this->tmpV);
         if ($fresh) {
             $a = $this->expr($l->array);
@@ -2404,10 +2435,11 @@ trait LowerArrays
             // front end erased): box them in place first, so the CELL hint the store stamps is true
             $this->call(StdRuntime::CELLIFY, [$a], '');
         }
-        $dropF = $append ? '' : $this->own->elemSlotDropFlavor($base->type);
+        $dropF = $append ? '' : $this->slotDropFlavor($base->type);
         $drop = $dropF !== '';
         $old = -1;
-        if (!$append && $slot === 'c' && ($dropF === 'cell' || $dropF === '') && Program::$refCells) {
+        $hintF = $dropF === 'hint' ? $this->bufFlags($a) : -1;
+        if (!$append && $slot === 'c' && ($dropF === 'cell' || $dropF === '' || $dropF === 'hint') && Program::$refCells) {
             // a REF slot stores through its box; `$a[k] = &$x` rebinds the slot
             $next = $this->cellSlotSet($a, $kk, $key, $w, $n->value instanceof \Compile\Mir\RefCell_);
             $drop = false;
@@ -2438,7 +2470,7 @@ trait LowerArrays
             $next = $this->call($this->keyed($kk, ArrayRuntime::SET, ArrayRuntime::SET_S, ArrayRuntime::SET_C), [$a, $key, $w], 'i');
         }
         if ($drop) {
-            $this->elemSlotDrop($dropF, $old, $n);
+            $this->elemSlotDrop($dropF, $old, $n, $hintF);
         }
         if (!$append) {
             $this->freshKey($n->index, $kk, $key);
@@ -2502,12 +2534,39 @@ trait LowerArrays
     }
 
     /**
-     * Release the word an overwrite or `unset` took off an element slot, at the
-     * flavor {@see Ownership::elemSlotDropFlavor} decided — the one EmitLlvm executes.
+     * {@see Ownership::elemSlotDropFlavor}, and 'hint' for a buffer of unknown element class (`$this->list[$k] = v` over a
+     * bare `array` property): natively its flags name what it holds, as its destructor reads them.
      */
-    private function elemSlotDrop(string $flavor, int $old, Node $at): void
+    private function slotDropFlavor(Type $t): string
     {
-        if ($flavor === 'str') {
+        $f = $this->own->elemSlotDropFlavor($t);
+        return $f === '' && $t->isArray() && ($t->element === null || $t->element->kind === Type::KIND_UNKNOWN) ? 'hint' : $f;
+    }
+
+    /** The flags word of buffer `$a`, 0 of the null one. */
+    private function bufFlags(int $a): int
+    {
+        $fl = $this->f->newVreg();
+        $has = $this->f->newBlock();
+        $go = $this->f->newBlock();
+        $this->emit(new LirOp('const', $fl, [], 0));
+        $this->emit(new LirOp('cbr', -1, [$a], 0, true, '', 'eq', $go->id, $has->id));
+        $this->start($has);
+        $this->emit(new LirOp('ld', $fl, [$a], MemoryAbi::ARRAY_FLAGS_OFFSET));
+        $this->br($go);
+        $this->start($go);
+        return $fl;
+    }
+
+    /**
+     * Release the word an overwrite or `unset` took off an element slot, at the
+     * flavor {@see slotDropFlavor} decided ('hint': by the flags `$flags` the buffer had).
+     */
+    private function elemSlotDrop(string $flavor, int $old, Node $at, int $flags = -1): void
+    {
+        if ($flavor === 'hint') {
+            $this->call(ArrayRuntime::ELEM_DROP, [$old, $flags], '');
+        } elseif ($flavor === 'str') {
             $this->call(Runtime::RELEASE, [$old], '');
         } elseif (\str_starts_with($flavor, 'vec') || \str_starts_with($flavor, 'assoc')) {
             $this->call(ArrayRuntime::RELEASE, [$old], '');
@@ -2679,12 +2738,13 @@ trait LowerArrays
             $a = $this->separated($t->array);
             $kk = $this->keyKind($t->index);
             $key = $this->expr($t->index);
-            $dropF = $this->own->elemSlotDropFlavor($t->array->type);
+            $dropF = $this->slotDropFlavor($t->array->type);
             $drop = $dropF !== '';
+            $hintF = $dropF === 'hint' ? $this->bufFlags($a) : -1;
             $old = $drop ? $this->call($this->keyed($kk, ArrayRuntime::GET, ArrayRuntime::GET_S, ArrayRuntime::GET_C), [$a, $key], 'i') : -1;
             $next = $this->call($this->keyed($kk, ArrayRuntime::UNSET, ArrayRuntime::UNSET_S, ArrayRuntime::UNSET_C), [$a, $key], 'i');
             if ($drop) {
-                $this->elemSlotDrop($dropF, $old, $t);
+                $this->elemSlotDrop($dropF, $old, $t, $hintF);
             }
             $this->freshKey($t->index, $kk, $key);
             $this->writeBack($t->array, $next);
@@ -2777,7 +2837,7 @@ trait LowerArrays
             // elements converted into a fresh buffer of the local's class (php's values are typeless; LLVM rebuilds too)
             $t = $this->typedConv($r, $n->type, $this->convPre($n->type), $this->lit(' given'));
             $this->checkExc($this->stmtLive);
-            if (self::freshArr($v)) {
+            if ($this->freshArr($v)) {
                 $this->arrRelease($r);
             }
             $this->ownOp($n->ownOld);
@@ -2794,7 +2854,7 @@ trait LowerArrays
                 $this->reject('enum array widened into the borrowed cell local $' . $n->name, $n->type->toString());
             }
             $this->usedEnums[$en->name] = true;
-            if (!self::freshArr($v)) {
+            if (!$this->freshArr($v)) {
                 $this->call(ArrayRuntime::RETAIN, [$r], '');
             }
             $t = $this->call(ArrayRuntime::ENUM_CELLS, [$r, $this->adrSym('nrt_enum_' . (string)$en->classId)], 'a');
@@ -2865,7 +2925,7 @@ trait LowerArrays
         }
         $cellCopy = false;
         $arr = $cellSub ? $this->cellScopedSubject($fe, $cellCopy) : ($byRef ? $this->scopedSubject($fe) : $this->expr($fe->array));
-        $owned = self::freshArr($fe->array) || $cellCopy;
+        $owned = $this->freshArr($fe->array) || $cellCopy;
         if (!$byRef && !$owned && ($fe->array instanceof \Compile\Mir\PropertyAccess_ || $fe->array instanceof \Compile\Mir\StaticProp_)) {
             // php iterates its own copy: the body may overwrite the property and free the buffer under the loop
             $this->call(ArrayRuntime::RETAIN, [$arr], '');
@@ -3361,7 +3421,7 @@ trait LowerArrays
     /** Release array operand `$n` (held in `$arr`) when it was a fresh temp; yields `$r`. */
     private function doneWith(Node $n, int $arr, int $r): int
     {
-        if (self::freshArr($n)) {
+        if ($this->freshArr($n)) {
             $this->arrRelease($arr);
         }
         return $r;

@@ -2686,7 +2686,7 @@ trait LowerRefs
                     $this->call(ObjectRuntime::RETAIN, [$v], '');
                 }
             } elseif ($pk === 'a') {
-                if (!self::freshArr($a)) {
+                if (!$this->freshArr($a)) {
                     $this->call(ArrayRuntime::RETAIN, [$v], '');
                 }
             } elseif ($pk === 'c') {

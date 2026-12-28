@@ -438,7 +438,7 @@ trait LowerObjects
             $r = $this->expr($val);
             $v = $this->typedConv($r, $dt, $this->convPre($dt), $this->lit(' given'));
             $this->checkExc($this->stmtLive);
-            if (self::freshArr($val)) {
+            if ($this->freshArr($val)) {
                 $this->arrRelease($r);
             }
         } elseif ($k === 'a' && self::kind(self::under($n->value)->type) === 'a' && self::enumCellsOf(self::under($n->value)->type, $dt) !== null) {
@@ -448,7 +448,7 @@ trait LowerObjects
             [$fn, $en] = self::enumCellsOf($val->type, $dt);
             $this->usedEnums[$en->name] = true;
             $r = $this->expr($val);
-            if (!self::freshArr($val)) {
+            if (!$this->freshArr($val)) {
                 $this->call(ArrayRuntime::RETAIN, [$r], '');
             }
             $v = $this->call($fn, [$r, $this->adrSym('nrt_enum_' . (string)$en->classId)], 'a');
@@ -1069,7 +1069,7 @@ trait LowerObjects
                 // a cell-element array into a typed-element parameter (`string[]`): a converted +1 copy, given back after
                 $v = $this->expr($a);
                 $mark = \count($this->tmpV);
-                if (self::freshArr($a)) {
+                if ($this->freshArr($a)) {
                     $this->pushTmp($v, 'a');
                 }
                 $this->claimCheck($fd, $i + $skip, $v);
@@ -1078,7 +1078,7 @@ trait LowerObjects
                 $this->raiseUsed['TypeError'] = true;
                 $t = $this->typedConv($v, $p->type, $this->lit($pre), $this->sfx(' given'));
                 $this->checkExc($this->stmtLive);
-                if (self::freshArr($a)) {
+                if ($this->freshArr($a)) {
                     $this->arrRelease($v);
                 }
                 $this->holdArg($t, 'a', $t);
@@ -1090,7 +1090,7 @@ trait LowerObjects
                 $en = self::enumArrayParam($p->type);
                 $v = $this->expr($a);
                 $mark = \count($this->tmpV);
-                if (self::freshArr($a)) {
+                if ($this->freshArr($a)) {
                     $this->pushTmp($v, 'a');
                 }
                 $this->truncTmp($mark);
@@ -1099,7 +1099,7 @@ trait LowerObjects
                 $cid = $this->ct->has($en->name) ? $this->ct->classId($en->name) : $en->classId;
                 $t = $this->call(ArrayRuntime::ENUM_ORDS, [$v, $this->kInt($cid), $this->lit($pre), $this->sfx(' given')], 'i');
                 $this->checkExc($this->stmtLive);
-                if (self::freshArr($a)) {
+                if ($this->freshArr($a)) {
                     $this->arrRelease($v);
                 }
                 $this->holdArg($t, 'a', $t);
@@ -1121,7 +1121,7 @@ trait LowerObjects
                 [$fn, $aen] = $aec;
                 $this->usedEnums[$aen->name] = true;
                 $v = $this->expr($a);
-                if (!self::freshArr($a)) {
+                if (!$this->freshArr($a)) {
                     $this->call(ArrayRuntime::RETAIN, [$v], '');
                 }
                 $t = $this->call($fn, [$v, $this->adrSym('nrt_enum_' . (string)$aen->classId)], 'a');
@@ -1247,7 +1247,7 @@ trait LowerObjects
                 $this->releaseFlavor($held === 's' ? 'str' : ($held === 'o' ? 'obj' : 'vec'), $vals[$i], '');
             } elseif (self::kind($a->type) === 's' && $this->freshStr($a)) {
                 $this->release($vals[$i]);
-            } elseif (self::freshArr($a)) {
+            } elseif ($this->freshArr($a)) {
                 $this->arrRelease($vals[$i]);
             } elseif ($this->freshObj($a)) {
                 $this->objRelease($vals[$i]);
@@ -1705,7 +1705,7 @@ trait LowerObjects
         }
         if ($k === Node::KIND_CAST && $arm->type->isArray()) {
             // `(array)$o`: a fresh view
-            return self::freshArr($arm);
+            return $this->freshArr($arm);
         }
         return $this->own->condOwnedTemp($arm);
     }
@@ -2343,7 +2343,7 @@ trait LowerObjects
             [$efn, $een] = self::enumCellsOf($val->type, $pt);
             $this->usedEnums[$een->name] = true;
             $r = $this->expr($val);
-            if (!self::freshArr($val)) {
+            if (!$this->freshArr($val)) {
                 $this->call(ArrayRuntime::RETAIN, [$r], '');
             }
             $v = $this->call($efn, [$r, $this->adrSym('nrt_enum_' . (string)$een->classId)], 'a');
@@ -2355,7 +2355,7 @@ trait LowerObjects
             $r = $this->expr($val);
             $v = $this->typedConv($r, $pt, $this->convPre($pt), $this->lit(' given'));
             $this->checkExc($this->stmtLive);
-            if (self::freshArr($val)) {
+            if ($this->freshArr($val)) {
                 $this->arrRelease($r);
             }
         } else {
@@ -4511,7 +4511,7 @@ trait LowerObjects
         if ($given !== '') {
             // a value no object can be (a union receiver's arm answering an array: `clone $redis->getOptions()`): php's TypeError
             $v = $this->expr($n->object);
-            if ($n->object->type->kind === Type::KIND_ARRAY && self::freshArr(self::under($n->object))) {
+            if ($n->object->type->kind === Type::KIND_ARRAY && $this->freshArr(self::under($n->object))) {
                 $this->call(ArrayRuntime::RELEASE, [$v], '');
             } elseif ($n->object->type->kind === Type::KIND_STRING && $this->freshStr($n->object)) {
                 $this->release($v);
@@ -5168,7 +5168,7 @@ trait LowerObjects
             $this->rejectNode($t);
         }
         $ea = $t->object;
-        if ($ea instanceof \Compile\Mir\ArrayAccess_ && self::kind($ea->array->type) === 'a' && self::elemKind($ea->array->type) === 'o' && !self::freshArr($ea->array)) {
+        if ($ea instanceof \Compile\Mir\ArrayAccess_ && self::kind($ea->array->type) === 'a' && self::elemKind($ea->array->type) === 'o' && !$this->freshArr($ea->array)) {
             // `isset($a[$k]->p)`: a missing (or null) element is not set, no read of it
             $a = $this->arrBase($ea->array);
             $kk = $this->keyKind($ea->index);

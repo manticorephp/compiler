@@ -2342,7 +2342,7 @@ trait LowerClosures
             $v = $k === 'f' ? $this->asF($c) : $this->expr($c);
             if ($k === 's' && !$this->freshStr($c)) {
                 $this->call(Runtime::RETAIN, [$v], '');
-            } elseif ($k === 'a' && !self::freshArr($c)) {
+            } elseif ($k === 'a' && !$this->freshArr($c)) {
                 $this->call(ArrayRuntime::RETAIN, [$v], '');
             } elseif ($k === 'o' && !$this->freshObj($c) && self::enumOf($c->type) === null) {
                 $this->call(ObjectRuntime::RETAIN, [$v], '');

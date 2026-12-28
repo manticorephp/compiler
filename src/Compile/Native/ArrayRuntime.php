@@ -117,7 +117,7 @@ final class ArrayRuntime
     private const IX_REMOVE = '__nrt_a_ix_remove';
     private const IX_DROP = '__nrt_a_ix_drop';
     private const COMPACT = '__nrt_a_compact';
-    private const ELEM_DROP = '__nrt_a_elem_drop';
+    public const ELEM_DROP = '__nrt_a_elem_drop';
     private const ELEM_RETAIN = '__nrt_a_elem_retain';
     /** `elem_dup(w, flags) → w'`: the word a copy's slot holds, co-owned (REF cells: rc 1 unwraps, else shared). */
     public const ELEM_DUP = '__nrt_a_elem_dup';
@@ -2968,7 +2968,9 @@ final class ArrayRuntime
         $next = $b->block();
         $b->cbr('eq', self::lsr($b, $k, MemoryAbi::CELL_TAG_SHIFT), $b->k((MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_PTR) >> MemoryAbi::CELL_TAG_SHIFT) & 0xFFFF), false, $str, $int);
         $b->at($str);
+        $old = $b->call(self::GET_C, [$res, $k]);
         $b->mov($res, $b->call(self::SET_C, [$res, $k, $w]));
+        $b->call(self::ELEM_DROP, [$old, $b->k(MemoryAbi::ARRAY_ELEM_HINT_CELL)], false);
         $b->br($next);
         $b->at($int);
         $b->mov($res, $b->call(self::APPEND, [$res, $w]));

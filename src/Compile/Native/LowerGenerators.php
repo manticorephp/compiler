@@ -611,7 +611,7 @@ trait LowerGenerators
             // (an owned conditional, `$o[$k] ?? d`: every arm hands out its own count)
             'c' => $this->cellFresh($u) || $this->own->condOwnedTemp($u),
             's' => $this->freshStr($u),
-            'a' => self::freshArr($u),
+            'a' => $this->freshArr($u),
             'o' => $this->freshObj($u),
             default => true,
         };
