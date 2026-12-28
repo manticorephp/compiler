@@ -402,6 +402,13 @@ bash tools/librefpack_smoke.sh > "$MC_LOGDIR/librefpack.log" 2>&1
 refpack_rc=$?
 tail -5 "$MC_LOGDIR/librefpack.log"
 
+# A library's classes, static cells, property layout and defaults as its application sees them.
+echo
+echo "=== tools/libclass_smoke.sh (classes across a module boundary) ==="
+bash tools/libclass_smoke.sh > "$MC_LOGDIR/libclass.log" 2>&1
+class_rc=$?
+tail -5 "$MC_LOGDIR/libclass.log"
+
 # An entry app's own src files run at their require (lazy units), in the global scope.
 echo
 echo "=== tools/liblazyunits_smoke.sh (lazy compile units vs php) ==="
@@ -446,7 +453,7 @@ arraytypes_rc=$?
 
 else
     echo "=== smokes skipped (MC_SMOKES=0) — the build job ran them ==="
-    install_rc=0; lib_rc=0; refpack_rc=0; lazy_rc=0; twins_rc=0; cli_rc=0; parser_rc=0; semantic_rc=0; arraytypes_rc=0
+    install_rc=0; lib_rc=0; class_rc=0; refpack_rc=0; lazy_rc=0; twins_rc=0; cli_rc=0; parser_rc=0; semantic_rc=0; arraytypes_rc=0
 fi
 echo
 suite_rc=0
@@ -513,8 +520,8 @@ fi
 
 if [ "$MC_DIFFTEST" != "1" ] && [ "$MC_FIXPOINT" != "1" ]; then
     echo
-    echo "=== RESULT: suite=${SUITE_LABEL:-$suite_rc} install_smoke=$install_rc libsuperglobal=$lib_rc librefpack=$refpack_rc liblazyunits=$lazy_rc libbuiltintwins=$twins_rc cli=$cli_rc parser=$parser_rc semantic=$semantic_rc arraytypes=$arraytypes_rc known-bugs=[$XFAIL_LABEL] ==="
-    [ "$suite_rc" = "0" ] && [ "$install_rc" = "0" ] && [ "$lib_rc" = "0" ] && [ "$refpack_rc" = "0" ] && [ "$lazy_rc" = "0" ] && [ "$twins_rc" = "0" ] && [ "$cli_rc" = "0" ] && [ "$parser_rc" = "0" ] && [ "$semantic_rc" = "0" ] && [ "$arraytypes_rc" = "0" ] && [ "$xfail_rc" = "0" ] || exit 1
+    echo "=== RESULT: suite=${SUITE_LABEL:-$suite_rc} install_smoke=$install_rc libsuperglobal=$lib_rc libclass=$class_rc librefpack=$refpack_rc liblazyunits=$lazy_rc libbuiltintwins=$twins_rc cli=$cli_rc parser=$parser_rc semantic=$semantic_rc arraytypes=$arraytypes_rc known-bugs=[$XFAIL_LABEL] ==="
+    [ "$suite_rc" = "0" ] && [ "$install_rc" = "0" ] && [ "$lib_rc" = "0" ] && [ "$class_rc" = "0" ] && [ "$refpack_rc" = "0" ] && [ "$lazy_rc" = "0" ] && [ "$twins_rc" = "0" ] && [ "$cli_rc" = "0" ] && [ "$parser_rc" = "0" ] && [ "$semantic_rc" = "0" ] && [ "$arraytypes_rc" = "0" ] && [ "$xfail_rc" = "0" ] || exit 1
     exit 0
 fi
 
@@ -539,6 +546,6 @@ if [ "$MC_FIXPOINT" = "1" ]; then
 fi
 
 echo
-echo "=== RESULT (gate): suite=${SUITE_LABEL:-$suite_rc} install_smoke=$install_rc libsuperglobal=$lib_rc librefpack=$refpack_rc liblazyunits=$lazy_rc libbuiltintwins=$twins_rc cli=$cli_rc parser=$parser_rc semantic=$semantic_rc arraytypes=$arraytypes_rc difftest=$diff_rc fixpoint=$fix_rc known-bugs=[$XFAIL_LABEL] ==="
-[ "$suite_rc" = "0" ] && [ "$install_rc" = "0" ] && [ "$lib_rc" = "0" ] && [ "$refpack_rc" = "0" ] && [ "$lazy_rc" = "0" ] && [ "$twins_rc" = "0" ] && [ "$cli_rc" = "0" ] && [ "$parser_rc" = "0" ] && [ "$semantic_rc" = "0" ] && [ "$arraytypes_rc" = "0" ] && [ "$xfail_rc" = "0" ] && [ "$diff_rc" = "0" ] && [ "$fix_rc" = "0" ] || exit 1
+echo "=== RESULT (gate): suite=${SUITE_LABEL:-$suite_rc} install_smoke=$install_rc libsuperglobal=$lib_rc libclass=$class_rc librefpack=$refpack_rc liblazyunits=$lazy_rc libbuiltintwins=$twins_rc cli=$cli_rc parser=$parser_rc semantic=$semantic_rc arraytypes=$arraytypes_rc difftest=$diff_rc fixpoint=$fix_rc known-bugs=[$XFAIL_LABEL] ==="
+[ "$suite_rc" = "0" ] && [ "$install_rc" = "0" ] && [ "$lib_rc" = "0" ] && [ "$class_rc" = "0" ] && [ "$refpack_rc" = "0" ] && [ "$lazy_rc" = "0" ] && [ "$twins_rc" = "0" ] && [ "$cli_rc" = "0" ] && [ "$parser_rc" = "0" ] && [ "$semantic_rc" = "0" ] && [ "$arraytypes_rc" = "0" ] && [ "$xfail_rc" = "0" ] && [ "$diff_rc" = "0" ] && [ "$fix_rc" = "0" ] || exit 1
 exit 0

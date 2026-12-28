@@ -12,13 +12,13 @@ red GREEN
 Red
 1.0 7
 Acme\Point Acme\Circle
-object(Acme\Point)#1 (2) {
+object(Acme\Point)#2 (2) {
   ["x"]=>
   int(2)
   ["y"]=>
   int(3)
 }
-object(Acme\Boxed)#4 (2) {
+object(Acme\Boxed)#5 (2) {
   ["size"]=>
   int(5)
   ["tag"]=>
@@ -30,3 +30,15 @@ Array
     [y] => 3
 )
 
+6 lib 1.5 bool(true)
+NULL
+NULL
+bool(false)
+21 21 4
+x,y
+a27de a27de
+41 2.5 t NULL const-x 1,2,3 green 9 13 99
+41 2.5 t NULL const-x 1,2,3 green 9 13 99 1 41 const-x
+41 2.5 t NULL const-x 1,2,3 green mine 13 99 100
+a23de
+NULL

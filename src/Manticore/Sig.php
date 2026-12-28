@@ -396,7 +396,7 @@ final class Sig
             if (!$first) { $out = $out . ','; }
             $out = $out . "{\"n\":\"__mc_defaults\",\"symbol\":"
                 . self::jsonStr('manticore_' . self::mangle($name . '____mc_defaults'))
-                . ",\"static\":true,\"params\":[],\"ret\":\"\"}";
+                . ",\"static\":false,\"params\":[],\"ret\":\"\"}";
         }
         return $out;
     }
@@ -1153,6 +1153,7 @@ final class Sig
                 $m->sum = (int)$l["sum"];
                 $offs = '';
                 foreach ($l["offs"] as $o) {
+                    $m->propertyOrder[] = (string)$o[0];
                     if ($offs !== '') { $offs = $offs . ' '; }
                     $offs = $offs . (string)$o[0] . '@' . (string)$o[1];
                 }
@@ -1190,7 +1191,10 @@ final class Sig
         // applies it, and that constructor is what a dependent links against.
         // The FLAG still has to survive — `buildClassDef` derives "this class
         // needs the synthesised constructor" from it, and `NewObj` reads that.
-        $def = self::truthy($p["hasdef"] ?? false) && !$isStatic
+        // A STATIC always gets one: its `t` is the representation of the
+        // library's cell, and a typed scalar without a default would rebuild
+        // as an uninitialized (boxed) slot over the library's raw word.
+        $def = $isStatic || self::truthy($p["hasdef"] ?? false)
             ? new NullLiteral($span) : null;
         return new \Parser\Ast\PropertyDecl(
             (string)$p["n"], 'public', $isStatic,
