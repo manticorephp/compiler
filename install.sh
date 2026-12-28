@@ -21,7 +21,8 @@
 # env vars — see src/Manticore/Main.php find_stdlib_object / find_prelude_src):
 #   $MANTICORE_HOME/bin/manticore
 #   $MANTICORE_HOME/lib/manticore_stdlib.o(.sig)
-#   $MANTICORE_HOME/lib/prelude/*.php
+#   $MANTICORE_HOME/lib/prelude/**.php
+#   $MANTICORE_HOME/lib/stdlib/**.php    (stdlib sources: a native compile reads them)
 #
 # Env knobs: MANTICORE_HOME, MANTICORE_REPO, MANTICORE_REF, MANTICORE_SRC,
 #           MANTICORE_VERSION (a specific release), MANTICORE_FROM_SOURCE=1,
@@ -302,14 +303,16 @@ fi
 
 # ---- 5. install -----------------------------------------------------------
 log "installing into $PREFIX"
-mkdir -p "$PREFIX/bin" "$PREFIX/lib/prelude"
+mkdir -p "$PREFIX/bin" "$PREFIX/lib"
 rm -f "$PREFIX/bin/manticore"   # rm then cp: never overwrite a signed/running binary in place
 cp "$SRC/bin/manticore" "$PREFIX/bin/manticore"
 cp "$SRC"/lib/manticore_stdlib.o "$PREFIX/lib/"
 cp "$SRC"/lib/manticore_stdlib.o.sig "$PREFIX/lib/" 2>/dev/null || true
-# prelude: published from source unconditionally (idempotent), so the installed
-# layout never depends on what the build left under lib/prelude.
-cp "$SRC"/prelude/*.php "$PREFIX/lib/prelude/"
+# prelude + stdlib sources: published from source unconditionally (idempotent), so the
+# installed layout never depends on what the build left under lib/.
+rm -rf "$PREFIX/lib/prelude" "$PREFIX/lib/stdlib"
+cp -R "$SRC/prelude" "$PREFIX/lib/prelude"
+cp -R "$SRC/src/Runtime" "$PREFIX/lib/stdlib"
 mkdir -p "$PREFIX/share"; cp "$SRC/install.sh" "$PREFIX/share/install.sh"; printf 'install.sh source\n' > "$PREFIX/share/.installed-by"
 # ponytail: source builds copy in place, not staged; stage them like the prebuilt path if upgrade ever builds from source
 

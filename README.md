@@ -127,7 +127,8 @@ finds its runtime relative to itself:
 ```
 $MANTICORE_HOME/bin/manticore
 $MANTICORE_HOME/lib/manticore_stdlib.o(.sig)
-$MANTICORE_HOME/lib/prelude/*.php
+$MANTICORE_HOME/lib/prelude/**.php
+$MANTICORE_HOME/lib/stdlib/**.php
 ```
 
 ### Checking your install

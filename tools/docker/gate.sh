@@ -301,8 +301,9 @@ for source in cache "published seed" "pinned release"; do
             fi
         fi
         if [ "$reuse" = "1" ]; then
-            mkdir -p lib/prelude
-            cp prelude/*.php lib/prelude/
+            rm -rf lib/prelude lib/stdlib
+            cp -R prelude lib/prelude
+            cp -R src/Runtime lib/stdlib
             BUILT="$source"
             break
         fi

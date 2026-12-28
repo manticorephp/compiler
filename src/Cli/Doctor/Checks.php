@@ -74,6 +74,8 @@ final class Checks
             'stdlib object' => \Manticore\find_stdlib_object(),
             'stdlib signature' => \Manticore\find_stdlib_sig(),
             'prelude' => \Manticore\find_prelude_src('array_fns.php') === '' ? '' : 'found',
+            'native prelude' => \Manticore\find_prelude_path('native/math.php'),
+            'stdlib sources' => \Compile\Native\StdlibSource::sourceDir(),
         ];
         $res = [];
         foreach ($items as $name => $path) {

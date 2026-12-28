@@ -350,6 +350,16 @@ if [[ $FAST -eq 0 && -x "$OUT" ]]; then cp "$OUT" "bin/.manticore.prev"; fi
 mv "$TMP" "$OUT"
 if [[ $FAST -eq 0 ]]; then echo "ok: $OUT (self-built via manifest, smoke-tested)"; fi
 
+# `lib/prelude/` and `lib/stdlib/` (src/Runtime, which a native compile reads as source) are part of the
+# SHIPPED layout, not of the dev tree: the compiler in a checkout reads `<exe>/../prelude` and
+# `<exe>/../src/Runtime`, so a stale copy under lib/ is invisible here and only surfaces once something
+# takes lib/ away with it — a CI compiler cache, tools/install_smoke.sh, a release tarball. Publish on
+# every build (--native included) so it never goes stale.
+rm -rf lib/prelude lib/stdlib
+mkdir -p lib
+cp -R prelude lib/prelude
+cp -R src/Runtime lib/stdlib
+
 if [[ $FAST -eq 1 ]]; then
     echo "ok: $OUT (--fast, -O1, apps only). lib/*.o untouched — this binary links"
     echo "    the stdlib bin/manticore built. Promote with a plain \`bin/build\`."
@@ -383,15 +393,6 @@ if [[ ! -s "$SIG" ]] || ! grep -q '"functions":\[{' "$SIG"; then
     exit 1
 fi
 echo "ok: lib/manticore_stdlib.o (built by $OUT)"
-
-# `lib/prelude/` is part of the SHIPPED layout, not of the dev tree: the
-# compiler in a checkout reads `<exe>/../prelude` (the source), so a stale
-# copy under lib/ is invisible here and only surfaces once something takes
-# lib/ away with it — a CI compiler cache, tools/install_smoke.sh, a release
-# tarball built warm. bin/build publishes it on every build so it never goes
-# stale.
-mkdir -p lib/prelude
-cp prelude/*.php lib/prelude/
 
 # The library stubs, from the NEW compiler and the NEW .sig. When they differ from
 # the copy pass 1 embedded (the stdlib's signatures changed, the generator changed,

@@ -156,15 +156,15 @@ final class StdlibSource
         return $lib;
     }
 
-    /** The stdlib source directory: `MANTICORE_STDLIB`, else `src/Runtime` beside the compiler; '' when absent. */
-    private static function sourceDir(): string
+    /** The stdlib source directory: `MANTICORE_STDLIB`, else `src/Runtime` beside the compiler, else the installed `lib/stdlib`; '' when absent. */
+    public static function sourceDir(): string
     {
         $env = \getenv('MANTICORE_STDLIB');
         if (\is_string($env) && $env !== '') {
             return $env;
         }
         $self = \Manticore\self_dir();
-        foreach ([$self . '/../src/Runtime', $self . '/Runtime'] as $cand) {
+        foreach ([$self . '/../src/Runtime', $self . '/Runtime', $self . '/../lib/stdlib', $self . '/lib/stdlib'] as $cand) {
             if ($self !== '' && \is_dir($cand)) {
                 return $cand;
             }
