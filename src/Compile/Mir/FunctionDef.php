@@ -57,6 +57,10 @@ final class FunctionDef
      */
     public bool $isGenerator = false;
 
+    /** A generator declared `function &gen()`: it yields by reference
+     *  ({@see Passes\LowerFromAst::yieldRefs}). Its call returns a Generator, so {@see $returnsByRef} is false. */
+    public bool $yieldsByRef = false;
+
     // ── FFI carriers — DELIBERATELY LAST, and every one non-nullable ──────────
     //
     // Two rules, both paid for. (1) A field added MID-CLASS shifts the byte

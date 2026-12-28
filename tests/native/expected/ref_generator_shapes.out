@@ -1,0 +1,59 @@
+1[one 1]
+1[one 50]
+1[each 1]2[each 2]
+1[each 11]2[each 12]
+a1.5[a 1.5]b2.5[b 2.5]
+[a 3][b 5]
+x1 y1 y!2 
+[p_][q_]
+1 2 
+3 2
+3
+int(4)
+string(3) "str"
+[4 str]
+[w w]
+pre=>0 0=>5 [r 5]0=>7 1=>8 0=>1 [each 1]1=>2 [each 2]
+0=>1 [each 1]1=>2 [each 2]
+02
+1[each 1]2[each 2]
+0:3 [3]1:4 [4][0][0]7
+7
+70
+s[s]t[t][s?][t?]
+1
+k1[1]lz[z][-1][-2]
+10 [each 1]21 [each 2]bool(false)
+NULL
+55
+0=1;[each 1]1=2;[each 2]
+0=5;[5]1=6;[6]
+1;[each 1]2;[each 2]
+1;
+n=1 u=u m=1 x=1 {"n":1,"u":"u","m":{"x":1}}
+{"n":11,"u":"u1","m":{"x":"111"}}
+12q{"0":"1!","1":"2!","z":"q!"}
+51215[11,12]
+588890 flat
+1
+int(3)
+int(1)
+string(1) "b"
+NULL
+float(2.5)
+int(0)
+NULL
+int(1)
+NULL
+int(2)
+int(5)
+int(3)
+string(2) "ab"
+1got A 1
+got B
+12 34 3
+n
+7
+a1zz
+fin mod
+10 20 10 3 10

@@ -362,16 +362,6 @@ final class RefPlan
             if (!$n->bindRef) {
                 $this->genBound($n->valueVar);
             }
-        } elseif ($n instanceof \Compile\Mir\Yield_ && $this->fd->returnsByRef && $n->value instanceof LoadLocal && !\str_starts_with($n->value->name, '__yf_')) {
-            // a by-ref generator yields a REF cell of the variable's box: a box of a cell
-            $name = $n->value->name;
-            $this->addressed[$name] = true;
-            $this->mainAliased[$name] = true;
-            $this->refCellSrc[$name] = true;
-            if (!isset($this->byRefParam[$name])) {
-                $this->cellBound[$name] = true;
-                $this->binding[$name] = Type::cell();
-            }
         } elseif ($n instanceof Foreach_ && $n->byRef && $n->bindRef) {
             // bound per element: the body's `$v = &$a[$k]` (LowerFromAst::bindRefTakenForeachVars) does the binding
         } elseif ($n instanceof Foreach_ && $n->byRef) {

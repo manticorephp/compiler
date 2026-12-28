@@ -239,6 +239,7 @@ trait LowerFns
             returnsByRef: !$isGen && (bool)($decl->returnsByRef ?? false),
         );
         $fn->isGenerator = $isGen;
+        $fn->yieldsByRef = $isGen && (bool)($decl->returnsByRef ?? false);
         $fn->usesFuncArgs = $usesFuncArgs;
         $fn->returnArrayHinted = $this->isBareArrayReturnHint($decl->returnType);
         $fn->returnNullHinted = $this->isNullableHint($decl->returnType);
@@ -649,6 +650,7 @@ trait LowerFns
             returnsByRef: !$isGenerator && $returnsByRef,
         );
         $clFn->isGenerator = $isGenerator;
+        $clFn->yieldsByRef = $isGenerator && $returnsByRef;
         $clFn->usesFuncArgs = $usesFuncArgs;
         $hasArrayReturnHint = $this->isBareArrayReturnHint($retHint);
         $clFn->returnArrayHinted = $forwardsErasedArray || $hasArrayReturnHint;

@@ -827,10 +827,6 @@ final class Program
         /** @var \Compile\Mir\Node[] $stack */
         $stack = [];
         foreach ($fns as $fd) {
-            if ($fd->isGenerator && $fd->returnsByRef) {
-                // a by-ref generator yields REF cells
-                return true;
-            }
             $stack[] = $fd->body;
         }
         while ($stack !== []) {

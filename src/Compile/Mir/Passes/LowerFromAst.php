@@ -2070,11 +2070,63 @@ final class LowerFromAst implements Pass
     private function bindRefTakenForeachVars(Module $module): void
     {
         foreach ($module->functions as $fd) {
+            if ($fd->yieldsByRef && \Manticore\CompileArgs::$backend === 'native') { $this->yieldRefs($fd); }
             /** @var array<string, true> $taken */
             $taken = [];
             self::collectRefTakenNames($fd->body, $taken);
             $this->rebindRefTakenForeach($fd->body, $taken, $fd);
         }
+    }
+
+    /**
+     * A by-ref generator yields a REF cell of the variable, element or property it names (anything else, its value). A
+     * by-value `foreach` whose value or key is yielded so binds a name of its own and assigns: the consumer writes the
+     * variable through the reference, so it is a cell, never the raw element.
+     */
+    private function yieldRefs(\Compile\Mir\FunctionDef $fd): void
+    {
+        /** @var array<string, true> $names */
+        $names = [];
+        $this->wrapYields($fd->body, $names);
+        if ($names !== []) { $this->assignYieldedForeachVars($fd->body, $names); }
+    }
+
+    /** @param array<string, true> $names the locals yielded by reference */
+    private function wrapYields(Node $n, array &$names): void
+    {
+        foreach (Walk::children($n) as $c) { $this->wrapYields($c, $names); }
+        if (!($n instanceof \Compile\Mir\Yield_) || $n->value === null) { return; }
+        $v = $n->value;
+        if ($v instanceof LoadLocal) {
+            if ($v->name === 'this' || \str_starts_with($v->name, '__yf_')) { return; }
+            $names[$v->name] = true;
+        } elseif (!($v instanceof ArrayAccess_) && !($v instanceof \Compile\Mir\PropertyAccess_) && !($v instanceof \Compile\Mir\StaticProp_)) {
+            return;
+        }
+        $n->value = new \Compile\Mir\RefCell_($v, Type::cell());
+        $this->module->hasRefCells = true;
+    }
+
+    /** @param array<string, true> $names */
+    private function assignYieldedForeachVars(Node $n, array $names): void
+    {
+        foreach (Walk::children($n) as $c) { $this->assignYieldedForeachVars($c, $names); }
+        if (!($n instanceof \Compile\Mir\Foreach_) || $n->byRef) { return; }
+        /** @var Node[] $binds */
+        $binds = [];
+        if (isset($names[$n->valueVar])) {
+            $t = '__yr_v' . (string)$this->destrCounter;
+            $binds[] = new StoreLocal($n->valueVar, new LoadLocal($t, Type::unknown()), Type::unknown());
+            $n->valueVar = $t;
+        }
+        if ($n->keyVar !== null && isset($names[$n->keyVar])) {
+            $t = '__yr_k' . (string)$this->destrCounter;
+            $binds[] = new StoreLocal($n->keyVar, new LoadLocal($t, Type::unknown()), Type::unknown());
+            $n->keyVar = $t;
+        }
+        if ($binds === []) { return; }
+        $this->destrCounter = $this->destrCounter + 1;
+        $n->body->stmts = \array_merge($binds, $n->body->stmts);
     }
 
     /**
@@ -3764,6 +3816,7 @@ final class LowerFromAst implements Pass
             returnsByRef: !$isGen && (bool)($m->returnsByRef ?? false),
         );
         $mfn->isGenerator = $isGen;
+        $mfn->yieldsByRef = $isGen && (bool)($m->returnsByRef ?? false);
         $mfn->usesFuncArgs = $usesFuncArgs;
         $mfn->returnArrayHinted = $this->isBareArrayReturnHint($mrh);
         $mfn->returnNullHinted = $this->isNullableHint($mrh);

@@ -5637,8 +5637,8 @@ trait LowerObjects
         $this->start($body);
         if (!$fe->byRef && self::genRewind($fe) === '__nat_fe') {
             // a generator `valid()` just found suspended at a yield (rewind started it): Generator::current() without the
-            // call — its current word, +1 (prelude/native/generators.php; a by-value generator's word is a plain cell)
-            $c = $this->cellMark($this->ldw($iter, self::gw(3)));
+            // call — its current word, +1 (prelude/native/generators.php; a by-ref generator's REF cell: its box's value)
+            $c = $this->cellElemRead($this->ldw($iter, self::gw(3)));
             $this->cellRetain($c);
             $this->iterStore($fe->valueVar, $this->iterBind($it, 'current', $c, $fe->valueVar), $fe->ownDropValue);
         } elseif (!$fe->byRef) {
