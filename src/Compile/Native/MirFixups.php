@@ -41,6 +41,7 @@ final class MirFixups
         $fe = 0;
         /** @var ?ClassTable $ct */
         $ct = null;
+        Lower::cellArrayRefs($m);
         self::noValueReturns($m);
         self::erasedFuncArgs($m);
         ClassTable::$throwableStr = false;

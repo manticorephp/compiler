@@ -398,6 +398,52 @@ trait LowerClosures
         return !\in_array(\strtolower($c), ['generator', 'closure', 'ffi\\ptr', 'fiber', 'weakreference', 'weakmap'], true);
     }
 
+    /** @var array<string, bool> `function:param` of the by-ref `array` parameters {@see cellArrayRefs} made cells */
+    public static array $cellArrayRef = [];
+
+    /**
+     * `function f(array &$t) { $e = &$t; $e = &$e[$k]; }`: one box holds `$t` and what `$e` walks to, so the parameter is
+     * a cell (after the last inference, which types a by-ref `array` parameter an array). The caller checks the `array` hint
+     * ({@see LowerRefs::refArg}). ponytail: a by-ref closure capture keeps its class (refused when an alias disagrees).
+     */
+    public static function cellArrayRefs(Module $m): void
+    {
+        self::$cellArrayRef = [];
+        foreach ($m->functions as $fd) {
+            if (\str_starts_with($fd->name, '__closure_')) {
+                continue;
+            }
+            foreach ($fd->params as $p) {
+                if ($p->byRef && $p->arrayHinted && $p->type->isArray() && self::cellAliased($fd->body, $p->name)) {
+                    $p->type = Type::cell();
+                    self::$cellArrayRef[$fd->name . ':' . $p->name] = true;
+                }
+            }
+        }
+    }
+
+    /** Does an alias (`$e = &$name`, transitively) share `$name`'s box with a name the front end typed a cell? */
+    private static function cellAliased(Node $body, string $name): bool
+    {
+        $names = RefPlan::aliasNames($body, $name);
+        if (\count($names) < 2) {
+            return false;
+        }
+        /** @var Node[] $stack */
+        $stack = [$body];
+        while ($stack !== []) {
+            $n = \array_pop($stack);
+            if ($n instanceof LoadLocal ? $n->type->kind === Type::KIND_CELL && isset($names[$n->name])
+                : $n instanceof \Compile\Mir\RefAddr_ && $n->lvalue->type->kind === Type::KIND_CELL && isset($names[$n->target])) {
+                return true;
+            }
+            foreach ($n->children() as $c) {
+                $stack[] = $c;
+            }
+        }
+        return false;
+    }
+
     public static function eraseUnknownParams(Module $m): bool
     {
         $capN = self::captureCounts($m);
@@ -3134,6 +3180,7 @@ trait LowerClosures
         $mc->ownLive = $n->ownLive;
         $mc->srcArgc = $n->srcArgc;
         $mc->argsUnbound = $n->argsUnbound;
+        $mc->packedFixed = $n->packedFixed;
         $this->anyVis = true;
         $r = $this->cellMethodCall($mc);
         $this->anyVis = false;

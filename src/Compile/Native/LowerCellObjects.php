@@ -777,6 +777,7 @@ trait LowerCellObjects
      */
     private function cellRecvArgs(FunctionDef $fd, MethodCall_ $n, int $skip = 1): ?array
     {
+        $args = $this->boundArgs($fd, $skip, $n);
         $req = 0;
         $np = \count($fd->params) - $skip;
         foreach ($fd->params as $i => $p) {
@@ -784,8 +785,8 @@ trait LowerCellObjects
                 $req = $i - $skip + 1;
             }
         }
-        if (\count($n->args) < $req) {
-            $pre = 'Too few arguments to function ' . $this->fnDisplay($fd) . '(), ' . (string)\count($n->args) . ' passed';
+        if (\count($args) < $req) {
+            $pre = 'Too few arguments to function ' . $this->fnDisplay($fd) . '(), ' . (string)\count($args) . ' passed';
             $post = ' and ' . ($req === $np ? 'exactly' : 'at least') . ' ' . (string)$req . ' expected';
             if ($this->inCellHelper && isset($this->localKind['__at'])) {
                 // a shared helper: the site's position is its last parameter
@@ -799,19 +800,7 @@ trait LowerCellObjects
         /** @var Node[] $out */
         $out = [];
         $variadic = $np > 0 && $fd->params[\count($fd->params) - 1]->variadic;
-        // the front end packs the trailing arguments when it can name the method ($argsUnbound false, a full list)
-        if ($variadic && ($n->argsUnbound || \count($n->args) < $np)) {
-            // the site knew no callee (an erased receiver): its trailing arguments become the variadic pack
-            $packed = $this->packRaw($fd, $skip, $n->args);
-            if ($packed !== $n->args) {
-                $pm = new MethodCall_($n->object, $n->method, $packed, $n->type);
-                $pm->line = $n->line;
-                $pm->argsUnbound = false;
-                $n = $pm;
-                $variadic = false;
-            }
-        }
-        foreach ($n->args as $i => $a) {
+        foreach ($args as $i => $a) {
             $p = $fd->params[$i + $skip] ?? null;
             if ($p === null && !$variadic) {
                 // a surplus argument: func_get_args() reads it, else it is evaluated and dropped ({@see callMethod})

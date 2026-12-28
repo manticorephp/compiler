@@ -2077,8 +2077,8 @@ final class MethodCall_ extends Node
     public array $ownLive = [];
 
     /**
-     * The trailing args were packed by the method's NAME (an erased receiver): how many written positionals precede
-     * the pack, -1 when not packed that way. `__call` takes the arguments as written.
+     * The trailing args were packed against one variadic signature: how many written positionals precede the pack, -1 when
+     * the args are as written. A target of another signature (`__call`, another class's method of the name) unpacks them.
      */
     public int $packedFixed = -1;
 

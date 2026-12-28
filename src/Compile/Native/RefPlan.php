@@ -151,8 +151,43 @@ final class RefPlan
     }
 
     /**
+     * `$name` and every name an alias (`$a = &$b`) of `$body` binds to its box, transitively.
+     * @return array<string, bool>
+     */
+    public static function aliasNames(Node $body, string $name): array
+    {
+        /** @var array<string, string[]> $to */
+        $to = [];
+        /** @var Node[] $stack */
+        $stack = [$body];
+        while ($stack !== []) {
+            $n = \array_pop($stack);
+            if ($n instanceof RefAlias_) {
+                $to[$n->target][] = $n->source;
+                $to[$n->source][] = $n->target;
+            }
+            foreach ($n->children() as $c) {
+                $stack[] = $c;
+            }
+        }
+        /** @var array<string, bool> $seen */
+        $seen = [$name => true];
+        /** @var string[] $todo */
+        $todo = [$name];
+        while ($todo !== []) {
+            foreach ($to[\array_pop($todo)] ?? [] as $o) {
+                if (!isset($seen[$o])) {
+                    $seen[$o] = true;
+                    $todo[] = $o;
+                }
+            }
+        }
+        return $seen;
+    }
+
+    /**
      * Does `$fd` keep by-ref param `$p` beyond the call, so its callers must hand a box? The front end's `refKept`
-     * (stored as a REF cell, captured, …), or a by-ref function returning it by reference (`return $p;`, plan M6.7:
+     * (stored as a REF cell, captured, …), or a by-ref function returning it by reference (`return $p;` or an alias of it, plan M6.7:
      * computed here, no MIR change). A generator keeps every by-ref param: its frame outlives the call.
      */
     public static function keeps(FunctionDef $fd, \Compile\Mir\Param $p): bool
@@ -163,11 +198,12 @@ final class RefPlan
         if (!$p->byRef || !self::retBox($fd)) {
             return false;
         }
+        $names = self::aliasNames($fd->body, $p->name);
         /** @var Node[] $stack */
         $stack = [$fd->body];
         while ($stack !== []) {
             $n = \array_pop($stack);
-            if ($n instanceof \Compile\Mir\Return_ && $n->value instanceof LoadLocal && $n->value->name === $p->name) {
+            if ($n instanceof \Compile\Mir\Return_ && $n->value instanceof LoadLocal && isset($names[$n->value->name])) {
                 return true;
             }
             if ($n instanceof Closure_) {
@@ -418,6 +454,10 @@ final class RefPlan
                 if ($root instanceof LoadLocal && $root === $a) {
                     $this->addressed[$root->name] = true;
                     $this->mainAliased[$root->name] = true;
+                    if (isset(Lower::$cellArrayRef[$fd->name . ':' . $p->name])) {
+                        // a cell natively, whatever class the local has: the box they share holds one
+                        $this->refCellLit[$root->name] = true;
+                    }
                 }
                 continue;
             }

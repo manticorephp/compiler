@@ -1832,13 +1832,61 @@ trait LowerObjects
             return $args;
         }
         $vp = $fd->params[\count($fd->params) - 1];
-        $el = $vp->type->element ?? Type::cell();
+        $pt = $vp->type->isArray() && $vp->type->element !== null && self::kind($vp->type->element) !== '' ? $vp->type : Type::vec(Type::cell());
+        $el = $pt->element ?? Type::cell();
+        foreach (\array_slice($args, $np - 1) as $a) {
+            if (self::kind($a->type) !== self::kind($el) || (self::kind($el) === 'o' && $a->type->class !== $el->class)) {
+                // a value of another type: a pack of cells, each checked and converted by the argument conversion
+                $pt = Type::vec(Type::cell());
+            }
+        }
+        $cells = self::kind($pt->element ?? Type::cell()) === 'c';
         /** @var \Compile\Mir\ArrayElement_[] $els */
         $els = [];
         foreach (\array_slice($args, $np - 1) as $a) {
-            $els[] = new \Compile\Mir\ArrayElement_(null, self::kind($el) === 'c' && self::kind($a->type) !== 'c' ? new \Compile\Mir\Box_($a, Type::cell()) : $a);
+            $els[] = new \Compile\Mir\ArrayElement_(null, $cells && self::kind($a->type) !== 'c' ? new \Compile\Mir\Box_($a, Type::cell()) : $a);
         }
-        return \array_merge(\array_slice($args, 0, $np - 1), [new \Compile\Mir\ArrayLit($els, $vp->type->isArray() ? $vp->type : Type::vec(Type::cell()))]);
+        return \array_merge(\array_slice($args, 0, $np - 1), [new \Compile\Mir\ArrayLit($els, $pt)]);
+    }
+
+    /**
+     * The arguments of `$n` as target `$fd` takes them: the front end packed them against one variadic signature
+     * ({@see MethodCall_::$packedFixed}) or left them as written, and a target of another class may be variadic from another
+     * position, or not at all.
+     * @return Node[]
+     */
+    private function boundArgs(FunctionDef $fd, int $skip, MethodCall_ $n): array
+    {
+        $np = \count($fd->params) - $skip;
+        $variadic = $np > 0 && $fd->params[\count($fd->params) - 1]->variadic;
+        $args = $n->args;
+        if ($n->packedFixed >= 0) {
+            // omitted fixed parameters are filled, so the pack is always the last of `np`
+            if ($variadic && \count($args) === $np) {
+                return $args;
+            }
+            $args = [];
+            foreach (self::callArgElements($n) as $e) {
+                if ($e->key !== null || $e->value->kind === Node::KIND_SPREAD) {
+                    return $n->args;
+                }
+                $args[] = $e->value;
+            }
+        } elseif (!$n->argsUnbound) {
+            if ($n->srcArgc < 0) {
+                // built by the backend for this very target
+                return $args;
+            }
+            // as written, plus the defaults of the non-variadic signature the site is typed with: not this target's
+            while ($variadic && \count($args) > $n->srcArgc) {
+                $z = $args[\count($args) - 1];
+                if (!self::pureConstExpr($z) && !($z instanceof \Compile\Mir\ArrayLit && $z->elements === [])) {
+                    break;   // a spread's element, not a default
+                }
+                \array_pop($args);
+            }
+        }
+        return $this->packRaw($fd, $skip, $args);
     }
 
     /**
@@ -2654,6 +2702,7 @@ trait LowerObjects
             $mc->ownLive = $n->ownLive;
             $mc->srcArgc = $n->srcArgc;
             $mc->argsUnbound = $n->argsUnbound;
+            $mc->packedFixed = $n->packedFixed;
             $this->emit(new LirOp('mov', $d, [$this->cellMethodCall($mc)]));
             $this->br($join);
             $this->start($join);
@@ -2748,6 +2797,7 @@ trait LowerObjects
                     $bx->ownLive = $n->ownLive;
                     $bx->srcArgc = $n->srcArgc;
                     $bx->argsUnbound = $n->argsUnbound;
+                    $bx->packedFixed = $n->packedFixed;
                     return $this->cellMethodCall($bx);
                 }
                 if (self::enumNamed($k) !== null) {
@@ -2788,6 +2838,26 @@ trait LowerObjects
             $k = self::kind($n->type);
             return $k === 'f' ? $this->fconst(0.0) : ($k === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : $this->kInt(0));
         }
+        $args = $n->args;
+        if (\count($byFn) > 1) {
+            /** @var array<int, FunctionDef> $packAt where each target's variadic starts (-1: none) → one such target */
+            $packAt = [];
+            foreach ($byFn as $fn => $_) {
+                $tfd = $this->callee((string)$fn);
+                $np = \count($tfd->params);
+                $packAt[$np > 0 && $tfd->params[$np - 1]->variadic ? $np - 1 - (self::takesThis($tfd) ? 1 : 0) : -1] = $tfd;
+            }
+            if (\count($packAt) > 1) {
+                // targets that take the trailing arguments differently (`info($m, array $c)` beside `info(...$a)`): the cell
+                // receiver's class switch binds them per class
+                $bx = $n->rebuilt(new \Compile\Mir\Box_($n->object, Type::cell()), $n->args, $n->type);
+                $bx->ownLive = $n->ownLive;
+                return $this->cellMethodCall($bx);
+            }
+            foreach ($packAt as $tfd) {
+                $args = $this->boundArgs($tfd, self::takesThis($tfd) ? 1 : 0, $n);
+            }
+        }
         $r = $this->expr($n->object);
         $this->nullGuard($n->object, $r, 'Call to a member function ' . $n->method . '() on null');
         if (!$this->holdIfFresh($n->object, $r)) {
@@ -2810,7 +2880,8 @@ trait LowerObjects
         if (\count($byFn) === 1) {
             $one = (string)\array_key_first($byFn);
             $this->faArgc = $n->srcArgc;
-            $d = $this->callMethod($one, $r, $n->args, $n->ownLive, $n->line, $raw);
+            $fd1 = $this->callee($one);
+            $d = $this->callMethod($one, $r, $this->boundArgs($fd1, self::takesThis($fd1) ? 1 : 0, $n), $n->ownLive, $n->line, $raw);
             if (!$raw) {
                 $d = $this->genResult($one, $n, $d);
             }
@@ -2820,7 +2891,7 @@ trait LowerObjects
             }
         } else {
             $this->faArgc = $n->srcArgc;
-            $d = $this->dispatch($byFn, $r, $n->args, $n->method, $n->ownLive, $n->line, self::kind($n->type) === 'c', $raw);
+            $d = $this->dispatch($byFn, $r, $args, $n->method, $n->ownLive, $n->line, self::kind($n->type) === 'c', $raw);
             $fd0 = $this->callees[(string)\array_key_first($byFn)] ?? null;
             $same = $fd0 !== null && !$raw;
             foreach ($byFn as $fn => $_) {

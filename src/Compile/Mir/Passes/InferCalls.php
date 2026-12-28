@@ -897,7 +897,6 @@ trait InferCalls
         if (!$node->argsUnbound) { return; }
         $target = $this->fnByName[$fn] ?? null;
         if ($target === null) { return; }
-        $node->argsUnbound = false;
         $ps = $target->params;
         $np = \count($ps);
         if ($np < 2 || $ps[0]->name !== 'this' || !$ps[$np - 1]->variadic || $ps[$np - 1]->byRef) { return; }
@@ -916,6 +915,9 @@ trait InferCalls
         $this->inferNode($pack);
         $args[] = $pack;
         $node->args = $args;
+        // only now: past a non-variadic target the arguments are still as written, and an arm of another class may pack them
+        $node->argsUnbound = false;
+        $node->packedFixed = $k;
     }
 
     private function inferMethodCall(MethodCall_ $node): Type

@@ -581,6 +581,19 @@ trait InferNodes
         $this->refElemBases = [];
         if ($this->hasRefStoredElems || $this->bodyHas($fn, Node::KIND_REF_ADDR) || $this->bodyHas($fn, Node::KIND_REF_CELL)) {
             $this->collectRefElemBases($fn->body);
+            // `$e = &$t; $e = &$e[$k];`: the element is promoted in the array every alias shares
+            $grew = $this->refElemBases !== [];
+            while ($grew) {
+                $grew = false;
+                foreach ($this->aliasTargets as $i => $at) {
+                    $as = $this->aliasSources[$i];
+                    if (isset($this->refElemBases[$at]) !== isset($this->refElemBases[$as])) {
+                        $this->refElemBases[$at] = true;
+                        $this->refElemBases[$as] = true;
+                        $grew = true;
+                    }
+                }
+            }
         }
         foreach ($this->refElemBases as $name => $unused) {
             unset($this->recordLocals[$name]);

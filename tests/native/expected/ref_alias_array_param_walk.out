@@ -1,0 +1,26 @@
+x1
+{"a":"x1"}
+x1
+{"a":5,"c":2}
+{"a":5,"c":2,"z":1}
+{"a":5,"z":1}
+by_ref(): Argument #1 ($m) must be of type array, int given, c
+array(5) {
+  ["foo"]=>
+  string(2) "t2"
+  ["a"]=>
+  array(1) {
+    ["b"]=>
+    array(1) {
+      ["c"]=>
+      string(1) "x"
+    }
+  }
+  ["foo.bar"]=>
+  string(2) "t1"
+  ["z"]=>
+  string(1) "q"
+  ["z.w"]=>
+  string(1) "r"
+}
+flat
