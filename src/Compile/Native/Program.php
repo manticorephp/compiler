@@ -79,6 +79,7 @@ final class Program
             self::optBench($bench);
         }
         ObjectRuntime::$poison = \getenv('NBE_POOL_POISON') === '1';
+        ObjectRuntime::$pool = \getenv('NBE_OBJ_POOL') !== '0';
         self::$check = \getenv('NBE_CHECK') === '1';
         ClassTable::widenNarrowSlots($module);
         ClassTable::grantInitMaps($module);
