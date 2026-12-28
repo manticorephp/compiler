@@ -1089,7 +1089,7 @@ final class ArrayRuntime
         $b->ret($b->call(self::HINSERT, [$a, $i, $v]));
     }
 
-    /** Hashed int insert: update on a hit; a key at/above next_int is known absent and appends directly. */
+    /** Hashed int insert: update on a hit; a key at/above next_int is known absent and appends directly (PHP_INT_MAX is always looked up: next_int cannot pass it). */
     private function hinsert(LirBuilder $b): void
     {
         $a = $b->param();
@@ -1097,7 +1097,7 @@ final class ArrayRuntime
         $v = $b->param();
         $look = $b->block();
         $push = $b->block();
-        $b->cbr('ge', $i, $b->ld($a, MemoryAbi::ARRAY_NEXT_INT_OFFSET), false, $push, $look);
+        $b->cbr('gt', $b->addi($i, 1), $b->ld($a, MemoryAbi::ARRAY_NEXT_INT_OFFSET), false, $push, $look);
         $b->at($look);
         $j = $b->call(self::FIND_INT, [$a, $i]);
         $upd = $b->block();
@@ -1170,7 +1170,14 @@ final class ArrayRuntime
         $b->at($ik);
         $cand = $b->addi($key, 1);
         $raise = $b->block();
-        $b->cbr('gt', $cand, $b->ld($a, MemoryAbi::ARRAY_NEXT_INT_OFFSET), false, $raise, $ix);
+        $low = $b->block();
+        $sat = $b->block();
+        $b->cbr('gt', $cand, $b->ld($a, MemoryAbi::ARRAY_NEXT_INT_OFFSET), false, $raise, $low);
+        $b->at($low);
+        $b->cbr('eq', $key, $b->k(\PHP_INT_MAX), false, $sat, $ix);
+        $b->at($sat);
+        $b->mov($cand, $key);
+        $b->br($raise);
         $b->at($raise);
         $b->st($cand, $a, MemoryAbi::ARRAY_NEXT_INT_OFFSET);
         $b->at($ix);
@@ -1195,9 +1202,7 @@ final class ArrayRuntime
         $b->at($pk);
         $b->ret($b->call(self::SET, [$a, $b->ld($a, MemoryAbi::ARRAY_LENGTH_OFFSET), $v]));
         $b->at($hs);
-        $ni = $b->ld($a, MemoryAbi::ARRAY_NEXT_INT_OFFSET);
-        $b->st($b->addi($ni, 1), $a, MemoryAbi::ARRAY_NEXT_INT_OFFSET);
-        $b->ret($b->call(self::HINSERT, [$a, $ni, $v]));
+        $b->ret($b->call(self::HINSERT, [$a, $b->ld($a, MemoryAbi::ARRAY_NEXT_INT_OFFSET), $v]));
     }
 
     /** PACKED → HASHED: entry k = {INT, k, v}; len / next_int / rc / hint carried; same arena-ness. */
