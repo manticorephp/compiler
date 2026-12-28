@@ -1,0 +1,32 @@
+same hash: 2
+  0 first => 2
+  1 third => 3
+bool(true)
+bool(false)
+int(3)
+UnexpectedValueException: Object not found
+after unset: 1
+  0 third => 3
+added again: 2
+  0 third => 3
+  1 second => 4
+changed hash: 3
+  0 third => 5
+  1 second => 4
+  2 third => 5
+int(2)
+addAll: 2
+  0 first => 'px'
+  1 plain z => 'pz'
+int(1)
+removeAll: 1
+  0 first => 'px'
+int(1)
+removeAllExcept: 1
+  0 first => 1
+1 2
+no override: 2
+  0 first => 3
+  1 second => 2
+no override, after unset: 1
+  0 second => 2
