@@ -2816,7 +2816,8 @@ final class Lower
             if ($v instanceof Cast && self::freshArr($v)) {
                 // `(array) f()`: the call's +1 passes through the cast to the caller
                 $rk = Ownership::RET_NONE;
-            } elseif ($rk === Ownership::RET_NONE && self::heldOffsetRead($v)) {
+            } elseif ($rk === Ownership::RET_NONE && (self::heldOffsetRead($v) || ($v instanceof LoadLocal && $this->isRef($v->name)))) {
+                // (a referenced local whose elements the front end left untyped: its box keeps a count, given back on the way out)
                 $rk = Ownership::RET_TYPED;
             }
             if ($rk === Ownership::RET_TYPED || $rk === Ownership::RET_OBJ || $rk === Ownership::RET_ERASED) {

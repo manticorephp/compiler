@@ -4012,6 +4012,7 @@ trait InferScans
             if ($prm->byRef && !$prm->variadic) { $refs[$prm->name] = $i; }
         }
         if ($refs === []) { return $facts; }
+        if ($this->bodyHas($fn, Node::KIND_REF_ALIAS)) { $refs = $this->aliasedRefs($fn->body, $refs); }
         $origin = $this->elemOrigins($fn);
         foreach ($this->bodyNodesOf($fn, 'byref') as $bn) {
             $this->collectForeignTokens($bn, $refs, $origin, $paramIdx, $paramVariadic, $facts, false);
@@ -4026,6 +4027,32 @@ trait InferScans
             }
         }
         return $facts;
+    }
+
+    /**
+     * `$refs` and every name `$body` aliases to one of them (`$e = &$arr;`, transitively), under the same param index.
+     * @param array<string, int> $refs
+     * @return array<string, int>
+     */
+    private function aliasedRefs(Node $body, array $refs): array
+    {
+        /** @var RefAlias_[] $aliases */
+        $aliases = [];
+        /** @var Node[] $st */
+        $st = [$body];
+        while ($st !== []) {
+            $n = \array_pop($st);
+            if ($n instanceof RefAlias_) { $aliases[] = $n; }
+            foreach (Walk::children($n) as $c) { $st[] = $c; }
+        }
+        $grew = true;
+        while ($grew) {
+            $grew = false;
+            foreach ($aliases as $al) {
+                if (isset($refs[$al->source]) && !isset($refs[$al->target])) { $refs[$al->target] = $refs[$al->source]; $grew = true; }
+            }
+        }
+        return $refs;
     }
 
     /**

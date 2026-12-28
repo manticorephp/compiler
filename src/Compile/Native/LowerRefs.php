@@ -628,6 +628,11 @@ trait LowerRefs
                 } elseif ($b === '' && $a !== '') {
                     $this->localKind[$pr[1]] = $a;
                     $grew = true;
+                } elseif ($a !== $b && ($a === 'c' || $b === 'c') && isset($this->paramBoxes[$pr[$a === 'c' ? 1 : 0]])) {
+                    // a by-value param aliased to a cell name (`$e = &$m; $e = &$e[$k];`): its box holds a cell
+                    $this->rp->binding[$pr[$a === 'c' ? 1 : 0]] = Type::cell();
+                    $this->localKind[$pr[$a === 'c' ? 1 : 0]] = 'c';
+                    $grew = true;
                 } elseif ($a !== $b && $b === 'c' && $this->widensToCell($pr[0], $a)) {
                     // a typed local aliased to a cell one: a cell local (its typed stores box, its typed reads unbox)
                     $this->localKind[$pr[0]] = 'c';
@@ -2146,6 +2151,31 @@ trait LowerRefs
 
     private function refArg(Param $p, Node $a, ?FunctionDef $ctx = null, int $pi = 0, int $line = 0): int
     {
+        $addr = $this->refArgAddr($p, $a, $ctx, $pi, $line);
+        if ($ctx === null || self::kind($a->type) !== 'c' || !isset(self::$cellArrayRef[$ctx->name . ':' . $p->name])) {
+            return $addr;
+        }
+        // an `array` parameter natively a cell ({@see LowerClosures::cellAliased}): php's TypeError for another value
+        $c = $this->cellElemRead($this->ldw($addr, 0));
+        $ok = $this->f->newBlock();
+        $bad = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT)], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_ARRAY) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $ok->id, $bad->id));
+        $nul = $p->nullHinted || $p->default instanceof \Compile\Mir\NullConst;
+        if ($nul) {
+            $this->start($bad);
+            $bad = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$c, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $ok->id, $bad->id));
+        }
+        $saved = $this->enterCold($bad);
+        $this->raiseVal('TypeError', $this->fnDisplay($ctx) . '(): Argument #' . (string)($pi + 1) . ' ($' . $p->name . ') must be of type ' . ($nul ? '?' : '') . 'array, ', $c,
+            ' given' . (!$ctx->isPrelude && $this->fd->file !== '' && $line > 0 ? ', called in ' . $this->fd->file . ' on line ' . (string)$line : ''));
+        $this->cur = $saved;
+        $this->start($ok);
+        return $addr;
+    }
+
+    private function refArgAddr(Param $p, Node $a, ?FunctionDef $ctx, int $pi, int $line): int
+    {
         $pk = self::kind($p->type);
         $a = $this->hoistRefKeys($a);
         $root = $a;
@@ -2313,6 +2343,11 @@ trait LowerRefs
                 // a temporary (`f(g())` of `function f(&$x)`; php: a Notice, bound by value): a fresh box owning its value
                 return $this->tempBox($a, $pk, $rel, self::kind($a->type));
             }
+            if ($levels === [] && $pk !== '' && $pk !== 'c' && self::kind($a->type) === 'c' && !($a instanceof \Compile\Mir\StaticProp_) && !($a instanceof StoreLocal)) {
+                // a cell temporary (`$op->parse($p, $e, $this->token())`, an arm of another class's `parse(…, array &$refs)`): its
+                // fresh box converted through a scratch, php's TypeError when its value does not fit
+                return $this->refConvert($this->tempBox($a, 'c', (string)RefRuntime::relFor('cell'), 'c'), $p, $ctx, $pi, $line);
+            }
             if ($a instanceof StoreLocal && $levels === [] && $ctx !== null) {
                 // `f($t = g())` into a by-ref param: the assignment runs, then php's Error (an assignment is no variable)
                 $this->expr($a);
@@ -2367,6 +2402,15 @@ trait LowerRefs
             $sk = $this->localKind[$name];
             if ($sk === 'c' && $pk !== 'c') {
                 return $this->refConvert($this->boxAt($name), $p, $ctx, $pi, $line);
+            }
+            if ($pk === 'c' && \in_array($sk, ['i', 'f', 's', 'a', 'o'], true)) {
+                // a typed reference (`?array &$read` narrowed to an array) into a cell by-ref param: as a typed local, a temp box
+                // of its value, read back through the reference after the call
+                [$c, $raw] = $this->boxNode($a);
+                $this->cellCoOwn($a, $c, $raw);
+                $box = $this->call(RefRuntime::NEW, [$c], 'i');
+                $this->postPush(self::BOX_BACK . $name, -1, false, $box, $a->type);
+                return $box;
             }
             if ($sk !== $pk) {
                 $this->reject('by-ref argument $' . $name . ' of another value class than $' . $p->name, $a->type->toString());
@@ -2999,7 +3043,7 @@ trait LowerRefs
             if (\str_starts_with($name, self::BOX_BACK)) {
                 // ({@see refArg}: a typed local through a temp box) its value back, the box given back
                 $ll = new LoadLocal(\substr($name, \strlen(self::BOX_BACK)), $this->postPt[$i]);
-                $this->dynWriteBack([[$ll, $this->postSrc[$i], -1]], !$normal);
+                $this->dynWriteBack([[$ll, $this->postSrc[$i], $this->isRef($ll->name) ? -2 : -1]], !$normal);
                 $this->call((string)RefRuntime::relFor('cell'), [$this->postSrc[$i]], '');
                 continue;
             }
