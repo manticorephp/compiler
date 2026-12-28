@@ -3156,11 +3156,7 @@ trait LowerArrays
             $this->reject('foreach key $' . $name, $t->toString());
         }
         if ($this->isRef($name) && $lk === 'c') {
-            // a key variable a dynamic call may take by reference lives in a box: the key (+1) replaces what it holds
-            $v = $this->call(ArrayRuntime::KEY_CELL_AT, [$arr, $i], 'c');
-            $old = $this->cellMark($this->ldw($this->boxAt($name), 0));
-            $this->refPut($name, $v);
-            $this->cellDrop($old);
+            $this->foreachKeyRef($name, $arr, $i);
             return;
         }
         $this->ownOp($fe->ownDropKey);
@@ -3181,6 +3177,26 @@ trait LowerArrays
         $this->start($hk);
         $this->emit(new LirOp('ld', $l, [$e], MemoryAbi::ARRAY_ENTRY_KEY_OFFSET - MemoryAbi::ARRAY_ENTRY_VALUE_OFFSET));
         $this->start($done);
+    }
+
+    /**
+     * A foreach key variable a callee may take by reference (a dynamic call, `bindParam(1, $id)`) lives in a box, which
+     * owns what it holds: the key replaces that with a +1 of its own. `KEY_CELL_AT` answers a string key borrowed from the
+     * array, a wide int in a fresh counted box.
+     */
+    private function foreachKeyRef(string $name, int $arr, int $i): void
+    {
+        $v = $this->call(ArrayRuntime::KEY_CELL_AT, [$arr, $i], 'c');
+        $str = $this->f->newBlock();
+        $own = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$this->aluK('asri', $v, MemoryAbi::CELL_TAG_SHIFT)], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_PTR) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $str->id, $own->id));
+        $this->start($str);
+        $this->cellRetain($v);
+        $this->br($own);
+        $this->start($own);
+        $old = $this->cellMark($this->ldw($this->boxAt($name), 0));
+        $this->refPut($name, $v);
+        $this->cellDrop($old);
     }
 
     /** `foreachBodyMutatesBase`: a by-value loop over a local whose body writes that local's elements. */
