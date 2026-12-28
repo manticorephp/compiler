@@ -2332,7 +2332,10 @@ final class InferTypes implements Pass
         return $p !== null && $p->byRef;
     }
 
-    /** `fn#idx` names a by-value docblock element claim ({@see \Compile\Mir\Param::$docElemClaim}) on the native backend. */
+    /**
+     * `fn#idx` names a by-value docblock element claim ({@see \Compile\Mir\Param::$docElemClaim}) on the native backend. Not a
+     * claim of objects: php runs the body on whatever the array holds (`array<string, Type> $types` handed type names).
+     */
     private function nativeClaimStands(string $key): bool
     {
         if (\Manticore\CompileArgs::$backend !== 'native') { return false; }
@@ -2340,7 +2343,10 @@ final class InferTypes implements Pass
         if ($cut === false) { return false; }
         $fn = $this->fnByName[\substr($key, 0, $cut)] ?? null;
         $p = $fn === null ? null : ($fn->params[(int)\substr($key, $cut + 1)] ?? null);
-        return $p !== null && $p->docElemClaim && !$p->byRef && !$p->variadic;
+        if ($p === null || !$p->docElemClaim || $p->byRef || $p->variadic) { return false; }
+        $el = $p->type;
+        while ($el->isArray() && $el->element !== null) { $el = $el->element; }
+        return $el->kind !== Type::KIND_OBJ;
     }
 
     private function declaringFn(string $class, string $method): string
