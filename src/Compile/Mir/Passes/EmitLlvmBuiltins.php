@@ -7642,7 +7642,8 @@ trait EmitLlvmBuiltins
         return [$out, $n];
     }
 
-    /** `__mc_clo_view($closure)`: the env's view literal ({@see closureViewWord}), `''` when it has none. */
+    /** `__mc_clo_view($closure)`: the env's view literal ({@see closureViewWord}), `''` when it has none.
+     *  @param Node[] $args */
     private function biMcCloView(array $args): string
     {
         $out = $this->emitPtrArg($args[0], true);
