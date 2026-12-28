@@ -6,8 +6,8 @@ use Compile\MemoryAbi;
 
 /**
  * The cycle collector (docs/design/native/cycles.md), generated as LIR on demand: synchronous trial deletion
- * (Bacon–Rajan) over objects, arrays and REF boxes entered as transparent edges when their only holder is the slot
- * the walk came from. State lives in the {@see MemoryAbi} object rc word (colour, buffered bit, root slot).
+ * (Bacon–Rajan) over objects and shared arrays; an array or a REF box whose only holder is the slot the walk came
+ * from is a transparent edge. State lives in the {@see MemoryAbi} object rc word (colour, buffered bit, root slot).
  * A class's edges are the rows its descriptor's word at {@see ClassTable::ccAt} points at: `[n, has_dtor,
  * (offset, code)…]` with the codes below — exactly the slots its drop releases.
  */
@@ -35,6 +35,7 @@ final class CycleRuntime
     private const OBJ = '__nrt_cc_obj';
     private const CELL = '__nrt_cc_cell';
     private const ARR = '__nrt_cc_arr';
+    private const ELEMS = '__nrt_cc_elems';
     private const BOX = '__nrt_cc_box';
     private const PUSH = '__nrt_cc_push';
     private const DRAIN = '__nrt_cc_drain';
@@ -60,6 +61,8 @@ final class CycleRuntime
     private const S1 = 'nrt_cc_s1';
     private const S2 = 'nrt_cc_s2';
     private const GARB = 'nrt_cc_g';
+    /** the shared arrays a pass coloured: their colours are cleared before it returns */
+    private const SHARED = 'nrt_cc_sh';
     /** State words: 0 active, 1 due, 2 disabled, 3 threshold above the default, 4 pending exception, 5 runs, 6 collected. */
     private const ST = 'nrt_cc_st';
     public const ST_OFF = 2;
@@ -76,6 +79,8 @@ final class CycleRuntime
     private const PURPLE = MemoryAbi::COLOR_PURPLE;
     private const DEAD = MemoryAbi::COLOR_DEAD;
     private const GREEN = MemoryAbi::COLOR_GREEN;
+    /** A shared array's black (0 is an array no pass reached). */
+    private const ARR_BLACK = MemoryAbi::COLOR_PURPLE;
 
     public function __construct(private Runtime $rt)
     {
@@ -94,7 +99,7 @@ final class CycleRuntime
 
     public function gen(LirBuilder $b, string $name): void
     {
-        foreach ([self::ROOTS, self::WORK, self::S1, self::S2, self::GARB] as $l) {
+        foreach ([self::ROOTS, self::WORK, self::S1, self::S2, self::GARB, self::SHARED] as $l) {
             $this->rt->bss[$l] = 24;
         }
         $this->rt->bss[self::ST] = 64;
@@ -114,6 +119,7 @@ final class CycleRuntime
             self::OBJ => $this->obj($b),
             self::CELL => $this->cell($b),
             self::ARR => $this->arr($b),
+            self::ELEMS => $this->elems($b),
             self::BOX => $this->box($b),
             self::PUSH => $this->push($b),
             self::DRAIN => $this->drain($b),
@@ -334,11 +340,18 @@ final class CycleRuntime
 
     // ── the walk ──────────────────────────────────────────────────────
 
-    /** `kids(p, act)`: apply `act` to every edge of object `p` its descriptor's row table names. */
+    /** `kids(p, act)`: apply `act` to every edge of object `p` its descriptor's row table names (of a shared array: its elements). */
     private function kids(LirBuilder $b): void
     {
         $p = $b->param();
         $act = $b->param();
+        $arr = $b->block();
+        $obj = $b->block();
+        $b->cbr('eq', $b->ld($p, MemoryAbi::RC_TAG_OFFSET), $b->k(MemoryAbi::ARRAY_TAG_MAGIC), false, $arr, $obj);
+        $b->at($arr);
+        $b->call(self::ELEMS, [$p, $act], false);
+        $b->ret();
+        $b->at($obj);
         $tab = $b->ld($b->ld($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), ClassTable::ccAt());
         self::retIf($b, 'eq', $tab, 0);
         $n = $b->ld($tab, 0);
@@ -557,14 +570,84 @@ final class CycleRuntime
         $b->ret();
     }
 
-    /** `arr(a, act)`: a heap buffer held once: each element its hint makes counted (as `__nrt_a_dtor` walks it). */
+    /**
+     * `arr(a, act)`, one counted edge to a heap buffer of counted elements. Held once, its elements are the holder's
+     * own edges. Shared (COW), it is a node like an object ({@see obj}): the rc word above the count carries its
+     * colour for the length of a pass ({@see SHARED}), and its elements are walked once.
+     */
     private function arr(LirBuilder $b): void
     {
         $a = $b->param();
         $act = $b->param();
         self::retIf($b, 'eq', $a, 0);
         self::retIf($b, 'ne', $b->ld($a, MemoryAbi::RC_TAG_OFFSET), $b->k(MemoryAbi::ARRAY_TAG_MAGIC), false);
-        self::retIf($b, 'ne', $b->ld($a, MemoryAbi::ARRAY_RC_OFFSET), 1);
+        $hint = $b->op('and', $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET), $b->k(MemoryAbi::ARRAY_ELEM_HINT_MASK));
+        self::retIf($b, 'lt', $hint, MemoryAbi::ARRAY_ELEM_HINT_OBJ);
+        self::retIf($b, 'gt', $hint, MemoryAbi::ARRAY_ELEM_HINT_CELL);
+        $w = $b->ld($a, MemoryAbi::ARRAY_RC_OFFSET);
+        $once = $b->block();
+        $many = $b->block();
+        $b->cbr('eq', $w, 1, true, $once, $many);
+        $b->at($once);
+        $b->call(self::ELEMS, [$a, $act], false);
+        $b->ret();
+        $b->at($many);
+        self::retIf($b, 'le', $w, 0);
+        self::retIf($b, 'ge', $w, $b->k(MemoryAbi::IMMORTAL_ARRAY_RC >> 1), false);
+        $col = self::col($b, $w);
+        $mark = $b->block();
+        $rest = $b->block();
+        $b->cbr('eq', $act, 0, true, $mark, $rest);
+        // MarkGray
+        $b->at($mark);
+        $w0 = self::rcAdd($b, $w, -1);
+        $new = $b->block();
+        $seen = $b->block();
+        $b->cbr('eq', $col, 0, true, $new, $seen);
+        $b->at($seen);
+        $b->st($w0, $a, MemoryAbi::ARRAY_RC_OFFSET);
+        $b->ret();
+        $b->at($new);
+        $b->st(self::setCol($b, $w0, self::GRAY), $a, MemoryAbi::ARRAY_RC_OFFSET);
+        $b->call(self::PUSH, [$b->adr(self::SHARED), $a], false);
+        $b->call(self::PUSH, [$b->adr(self::S1), $a], false);
+        $b->ret();
+        $b->at($rest);
+        self::retIf($b, 'eq', $col, 0);
+        $scan = $b->block();
+        $back = $b->block();
+        $b->cbr('eq', $act, 1, true, $scan, $back);
+        // Scan
+        $b->at($scan);
+        self::retIf($b, 'ne', $col, self::GRAY);
+        $b->call(self::PUSH, [$b->adr(self::S1), $a], false);
+        $b->ret();
+        // ScanBlack and CollectWhite: the count comes back
+        $b->at($back);
+        $w1 = self::rcAdd($b, $w, 1);
+        $blk = $b->block();
+        $wht = $b->block();
+        $b->cbr('eq', $act, 2, true, $blk, $wht);
+        foreach ([[$blk, 'ne', self::ARR_BLACK, self::ARR_BLACK, self::S2], [$wht, 'eq', self::WHITE, self::DEAD, self::S1]] as [$at, $cond, $c, $to, $stack]) {
+            $b->at($at);
+            $walk = $b->block();
+            $keep = $b->block();
+            $b->cbr($cond, $col, $c, true, $walk, $keep);
+            $b->at($keep);
+            $b->st($w1, $a, MemoryAbi::ARRAY_RC_OFFSET);
+            $b->ret();
+            $b->at($walk);
+            $b->st(self::setCol($b, $w1, $to), $a, MemoryAbi::ARRAY_RC_OFFSET);
+            $b->call(self::PUSH, [$b->adr($stack), $a], false);
+            $b->ret();
+        }
+    }
+
+    /** `elems(a, act)`: an edge per element of buffer `a` its hint makes counted (as `__nrt_a_dtor` walks it). */
+    private function elems(LirBuilder $b): void
+    {
+        $a = $b->param();
+        $act = $b->param();
         $flags = $b->ld($a, MemoryAbi::ARRAY_FLAGS_OFFSET);
         $hint = $b->op('and', $flags, $b->k(MemoryAbi::ARRAY_ELEM_HINT_MASK));
         $fn = $b->f->newVreg();
@@ -675,7 +758,22 @@ final class CycleRuntime
         $n1 = $b->addi($n, -1);
         $b->st($n1, $s1, 8);
         $x = self::elem($b, $s1, $n1);
-        $w = $b->ld($x, self::RCW);
+        // where the node's word is and its black: an object's, a shared array's
+        $at = $b->f->newVreg();
+        $bk = $b->f->newVreg();
+        $isA = $b->block();
+        $isO = $b->block();
+        $have = $b->block();
+        $b->cbr('eq', $b->ld($x, MemoryAbi::RC_TAG_OFFSET), $b->k(MemoryAbi::ARRAY_TAG_MAGIC), false, $isA, $isO);
+        $b->at($isA);
+        $b->mov($at, $b->addi($x, MemoryAbi::ARRAY_RC_OFFSET));
+        $b->mov($bk, $b->k(self::ARR_BLACK << MemoryAbi::COLOR_SHIFT));
+        $b->br($have);
+        $b->at($isO);
+        $b->mov($at, $b->addi($x, self::RCW));
+        $b->mov($bk, $b->k(self::BLACK << MemoryAbi::COLOR_SHIFT));
+        $b->at($have);
+        $w = $b->ld($at, 0);
         $gray = $b->block();
         $b->cbr('eq', self::col($b, $w), self::GRAY, true, $gray, $test);
         $b->at($gray);
@@ -683,7 +781,7 @@ final class CycleRuntime
         $wht = $b->block();
         $b->cbr('gt', self::rcOf($b, $w), 0, true, $blk, $wht);
         $b->at($blk);
-        $b->st(self::setCol($b, $w, self::BLACK), $x, self::RCW);
+        $b->st($b->op('orr', $b->op('and', $w, $b->k(MemoryAbi::COLOR_CLEAR_MASK)), $bk), $at, 0);
         $b->call(self::PUSH, [$s2, $x], false);
         $b->call(self::DRAIN, [$s2, $b->k(2)], false);
         $b->br($test);
@@ -691,7 +789,7 @@ final class CycleRuntime
         if (Program::$check) {
             $this->rt->checkIf($b, 'lt', self::rcOf($b, $w), $b->k(0), 'cycle collector: a count went below 0 (walk and drop disagree)');
         }
-        $b->st(self::setCol($b, $w, self::WHITE), $x, self::RCW);
+        $b->st(self::setCol($b, $w, self::WHITE), $at, 0);
         $b->call(self::KIDS, [$x, $b->k(1)], false);
         $b->br($test);
         $b->at($done);
@@ -747,6 +845,22 @@ final class CycleRuntime
             $b->at($done);
         }
         $b->st($b->k(0), $work, 8);
+        // the shared arrays' counts are whole again: their colours go before anything else reads the word
+        $sh = $b->adr(self::SHARED);
+        $sn = $b->ld($sh, 8);
+        $j = $b->k(0);
+        $st = $b->block();
+        $sb = $b->block();
+        $sd = $b->block();
+        $b->at($st);
+        $b->cbr('lt', $j, $sn, false, $sb, $sd);
+        $b->at($sb);
+        $sa = self::elem($b, $sh, $j);
+        $b->st($b->op('and', $b->ld($sa, MemoryAbi::ARRAY_RC_OFFSET), $b->k(MemoryAbi::RC_MASK)), $sa, MemoryAbi::ARRAY_RC_OFFSET);
+        $b->addi($j, 1, $j);
+        $b->br($st);
+        $b->at($sd);
+        $b->st($b->k(0), $sh, 8);
         $b->ret();
     }
 
