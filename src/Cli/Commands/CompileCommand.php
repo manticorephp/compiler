@@ -56,6 +56,7 @@ final class CompileCommand extends Command
             \Manticore\dprint("compile: failed to parse args (rc=64)");
             return 64;
         }
+        \Manticore\apply_default_backend();
         $analyze = !$args->flag("no-analyze") && !\Manticore\CompileArgs::$checkOnly;
         $this->noCache = $args->flag('no-cache');
         $strict = \Manticore\CompileArgs::$strictAnalyze;

@@ -1635,7 +1635,10 @@ final class LowerFromAst implements Pass
                 // the prelude may be shadowed by a later unit, so each side is checked on its own
                 $once = ($isPrelude ? 'p:' : 'u:') . \strtolower(\ltrim($stmt->decl->name, '\\'));
                 if (isset($loweredFns[$once])) {
-                    $this->declFail('Cannot redeclare function ' . \ltrim($stmt->decl->name, '\\') . '()', $stmt->decl->span);
+                    // native: the stdlib unit's body comes first and a program's twin of it (`src/` itself) loses
+                    if (!isset(self::$internalFns['f:' . \strtolower(\ltrim($stmt->decl->name, '\\'))])) {
+                        $this->declFail('Cannot redeclare function ' . \ltrim($stmt->decl->name, '\\') . '()', $stmt->decl->span);
+                    }
                     continue;
                 }
                 $loweredFns[$once] = true;

@@ -67,6 +67,7 @@ final class BuildCommand extends Command
         // Throwable::getFile() and every "… in <file> on line N" diagnostic. A
         // manifest path is not a source file, so clear it.
         \Manticore\CompileArgs::$files = [];
+        \Manticore\apply_default_backend();
         $nPos = \count($args->positional);
         $manifestPath = $nPos > 0 ? $args->positional[$nPos - 1] : "manticore.json";
         $libsOnly = $args->flag("libs-only");

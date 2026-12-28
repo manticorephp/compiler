@@ -2881,6 +2881,20 @@ final class CompileArgs
 }
 
 /**
+ * `compile` / `build` without `--backend` use the native backend; `--backend=llvm` selects LLVM. A library
+ * (`--emit-library`) is LLVM's until the native backend compiles modules separately. The `dump-*` commands keep
+ * the LLVM front end.
+ */
+function apply_default_backend(): void
+{
+    if (CompileArgs::$emitLibrary) {
+        CompileArgs::$backend = '';
+    } elseif (CompileArgs::$backend === '') {
+        CompileArgs::$backend = 'native';
+    }
+}
+
+/**
  * Copy a parsed compile option set (-o, -O, --memory, --backend, ...) onto
  * {@see CompileArgs}. Returns false (after a diagnostic) on a bad -O or --memory value.
  */
@@ -3839,6 +3853,8 @@ function build_compile_module(
     array $paths = []
 ): int {
     CompileArgs::$emitLibrary = $emitLibrary;
+    $backendBefore = CompileArgs::$backend;
+    if ($emitLibrary) { CompileArgs::$backend = ''; }
     \Compile\Progress::counter('files', \count($sources), \count($sources));
     // Ensure the output directory exists — a fresh checkout has no `lib/` (it is
     // a build artifact), and clang/cc cannot create the parent on write. Covers
