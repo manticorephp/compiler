@@ -124,13 +124,7 @@ trait EmitLlvmCalls
     {
         if ($c === 'fwrite') { return 2; }
         if ($c === 'puts') { return 3; }
-        return \in_array($c, [
-            'write', 'read', 'fread', 'fgets', 'popen', 'pclose', 'fork', 'waitpid', 'execv', 'execvp',
-            '_exit', 'kill', 'flock', 'connect', 'accept', 'recv', 'recvfrom', 'recvmsg', 'poll',
-            'usleep', 'nanosleep', 'sigwait', 'getaddrinfo', 'getnameinfo', 'epoll_wait', 'kevent',
-            'curl_easy_perform', 'curl_multi_perform', 'curl_multi_poll',
-            'SSL_accept', 'SSL_connect', 'SSL_read',
-        ], true) ? 1 : 0;
+        return \in_array($c, \Compile\Mir\RuntimeLibrary::OUT_SYNC_SYMS, true) ? 1 : 0;
     }
 
     /**

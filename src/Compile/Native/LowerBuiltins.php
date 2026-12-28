@@ -333,8 +333,7 @@ trait LowerBuiltins
         '__mir_ob_push' => Runtime::OB_PUSH, '__mir_ob_pop' => Runtime::OB_POP, '__mir_ob_level' => Runtime::OB_LEVEL,
         '__mir_ob_len' => Runtime::OB_LEN, '__mir_ob_peek' => Runtime::OB_PEEK, '__mir_ob_take' => Runtime::OB_TAKE,
         '__mir_ob_clean' => Runtime::OB_CLEAN, '__mir_ob_inuse' => Runtime::OB_INUSE, '__mir_ob_incb' => Runtime::OB_INCB,
-        // the echo buffer drains by size, not by a clock: nothing to switch
-        '__mir_ob_implicit' => '',
+        '__mir_ob_implicit' => Runtime::OB_IMPLICIT,
     ];
     /** How many arguments each takes. */
     private const OB_ARGC = [
@@ -359,7 +358,7 @@ trait LowerBuiltins
             return $this->kInt(0);
         }
         // peek / take / push / pop / level / len answer a word; the rest are statements
-        if ($name === '__mir_ob_clean' || $name === '__mir_ob_inuse' || $name === '__mir_ob_incb') {
+        if ($name === '__mir_ob_clean' || $name === '__mir_ob_inuse' || $name === '__mir_ob_incb' || $name === '__mir_ob_implicit') {
             $this->call($sym, $v, '');
             return $this->kInt(0);
         }
@@ -2413,8 +2412,9 @@ trait LowerBuiltins
             // an f32 result comes back in the low half of the first float register: read as a double, then widened
             $rt = 'double';
         }
-        if ($sym === 'fwrite' || $sym === 'fputs' || $sym === 'fflush') {
-            // a stdio write (STDOUT, php://stdout, a file): the echo buffer goes out first, so stdout keeps program order
+        if ($sym === 'fwrite' || $sym === 'fputs' || $sym === 'fflush' || $sym === 'puts' || \in_array($sym, \Compile\Mir\RuntimeLibrary::OUT_SYNC_SYMS, true)) {
+            // a stdio write (STDOUT, php://stdout, a file) keeps program order; a blocking or process-spawning call
+            // must not hold printed bytes back: the echo buffer goes out first
             $this->call(Runtime::FLUSH, [], '');
         }
         if ($vfix >= 0) {
@@ -2423,6 +2423,10 @@ trait LowerBuiltins
             $this->emit(new LirOp('call', $d, $vals, $vfix, true, $sym));
         } else {
             $d = $this->call($sym, $vals, $rt === 'void' ? '' : ($rt === 'double' ? 'f' : 'i'));
+        }
+        if ($sym === 'puts') {
+            // libc's own stdout buffer: out before the next echo writes fd 1
+            $this->call('fflush', [$this->kInt(0)], '');
         }
         foreach ($n->args as $i => $a) {
             // C may have written into a string it was handed; an address of C memory (`Ffi\Ptr`, an int) has no header

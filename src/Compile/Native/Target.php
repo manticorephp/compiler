@@ -52,6 +52,12 @@ final class Target
         return self::$linux ? 1 : 6;
     }
 
+    /** 100 ms in the echo tick's clock units: ns, but mach ticks (24 MHz) on Darwin arm64. */
+    public static function out100ms(): int
+    {
+        return self::$linux || self::$x64 ? 100000000 : 2400000;
+    }
+
     /**
      * Does the target's libc lack C symbol `$sym`? Only the OS-specific ones `#[Ffi\\Weak]` bindings name: their callers
      * test the OS first (io_poll's backends, the signal watch), so a call the target cannot link is never reached.
