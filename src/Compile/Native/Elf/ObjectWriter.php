@@ -68,24 +68,29 @@ final class ObjectWriter
         $drOff = [];
         /** @var int[] $drAdd */
         $drAdd = [];
+        /** @var array<int, int> $zero offset → bytes */
+        $zero = [];
         foreach ($pdOff as $name => $base) {
             foreach ($relocs[$name] ?? [] as $at => $target) {
                 $drSec[] = self::DATARELRO;
                 $drTarget[] = $target;
                 $drOff[] = $base + $at;
                 $drAdd[] = self::word($pd, $base + $at);
-                $pd = \substr_replace($pd, "\0\0\0\0\0\0\0\0", $base + $at, 8);
+                $zero[$base + $at] = 8;
             }
         }
+        $pd = self::zeroAt($pd, $zero);
+        $zero = [];
         foreach ($rwOff as $name => $base) {
             foreach ($relocs[$name] ?? [] as $at => $target) {
                 $drSec[] = self::DATA;
                 $drTarget[] = $target;
                 $drOff[] = $base + $at;
                 $drAdd[] = self::word($rw, $base + $at);
-                $rw = \substr_replace($rw, "\0\0\0\0\0\0\0\0", $base + $at, 8);
+                $zero[$base + $at] = 8;
             }
         }
+        $rw = self::zeroAt($rw, $zero);
 
         // debug and unwind sections, after the fixed five: [name, type, flags, bytes, align, relocs]
         /** @var array<int, array{string, int, int, string, int}> $extra */
@@ -202,14 +207,15 @@ final class ObjectWriter
         /** @var array<int, string> $relaExtra section index → RELA entries */
         $relaExtra = [];
         foreach ($extraRel as $sec => $rows) {
-            $bytes = $extra[$sec - 6][3];
+            /** @var array<int, int> $zero */
+            $zero = [];
             $e = '';
             foreach ($rows as [$at, $kind, $target, $add]) {
                 $type = $kind === -1 ? (Target::$x64 ? 2 : 261) : ($kind === 8 ? Target::elfAbs64() : (Target::$x64 ? 10 : 258));
                 $e .= Text::le64($at) . Text::le64(($secSym[$target] << 32) | $type) . Text::le64($add);
-                $bytes = \substr_replace($bytes, \str_repeat("\0", $kind === 8 ? 8 : 4), $at, $kind === 8 ? 8 : 4);
+                $zero[$at] = $kind === 8 ? 8 : 4;
             }
-            $extra[$sec - 6][3] = $bytes;
+            $extra[$sec - 6][3] = self::zeroAt($extra[$sec - 6][3], $zero);
             $relaExtra[$sec] = $e;
         }
 
@@ -318,6 +324,22 @@ final class ObjectWriter
             $pos += $size;
         }
         $shdrs .= \pack('VVPPPPVVPP', $name, $type, $flags, 0, $off, $size, $link, $info, $align, $ent);
+    }
+
+    /**
+     * `$s` with `$zero[offset]` bytes zeroed at each offset, in one pass (a copy of the section per relocation took minutes on src/).
+     * @param array<int, int> $zero
+     */
+    private static function zeroAt(string $s, array $zero): string
+    {
+        \ksort($zero);
+        $out = '';
+        $p = 0;
+        foreach ($zero as $at => $n) {
+            $out .= \substr($s, $p, $at - $p) . \str_repeat("\0", $n);
+            $p = $at + $n;
+        }
+        return $out . \substr($s, $p);
     }
 
     private static function word(string $s, int $at): int
