@@ -3417,6 +3417,10 @@ final class Lower
             // an object against a string: php's `__toString` cast, in the cell helpers
             return $this->cellCmp($n, $dst, $t1, $t2);
         }
+        if (\in_array($n->op, ['==', '!=', '<>', '===', '!=='], true) && (($lk === 'o' && $rk === 'a') || ($lk === 'a' && $rk === 'o'))) {
+            // an object against an array: never equal, in the cell helpers
+            return $this->cellCmp($n, $dst, $t1, $t2);
+        }
         if ($lk === 'o' || $rk === 'o') {
             return $this->objCmp($n, $dst, $t1, $t2);
         }

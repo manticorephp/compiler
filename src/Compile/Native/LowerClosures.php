@@ -211,6 +211,25 @@ trait LowerClosures
     }
 
     /**
+     * Byte offset of a closure descriptor's fake-closure word ({@see \Compile\Mir\FunctionDef::$fccIdentity}, hashed; 0 = a
+     * real closure; bit 0 = the first capture is the bound receiver): two of one word and receiver are `==`.
+     */
+    public static function fccAt(): int
+    {
+        return ClassTable::ccAt() + 8;
+    }
+
+    private static function fccWord(string $id): int
+    {
+        if ($id === '') {
+            return 0;
+        }
+        // (48 bits of the digest over a non-zero low nibble: never 0, bit 0 free for the flag)
+        $h = (int)\hexdec(\substr(\sha1($id), 0, 12));
+        return ($h << 4) | 2 | (\str_starts_with($id, 'm:') ? 1 : 0);
+    }
+
+    /**
      * Closure functions some bind / bindTo / call may rebind to an object outside their `$this` class tree
      * ({@see reboundScan}): every member access on their `$this` dispatches on the run-time class (the cell-receiver
      * arms) and their rebind fn takes any object.
@@ -3799,7 +3818,8 @@ trait LowerClosures
             }
             $size = MemoryAbi::OBJECT_HEADER_SIZE + 8 * \count($caps);
             $this->ptrData[$sym] = \pack('P', $this->ct->closureId) . \str_repeat("\0", ClassTable::descriptorSize() - 8)
-                . \pack('P', ObjectRuntime::poolClass($size)) . \pack('P', 0) . \pack('P', 0) . \pack('P', 0) . \pack('P', 0);
+                . \pack('P', ObjectRuntime::poolClass($size)) . \pack('P', 0) . \pack('P', 0) . \pack('P', 0) . \pack('P', 0)
+                . \pack('P', self::fccWord(($this->callees['__closure_' . (string)$id] ?? null)?->fccIdentity ?? ''));
             /** @var array<int, string> $rel */
             $rel = [];
             if ($b !== null) {

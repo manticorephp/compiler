@@ -3243,7 +3243,8 @@ trait LowerCells
         $b->ret($two);
         $b->at($cls);
         if ($this->usedClosures !== []) {
-            // closures: the same object is equal, two others are not (php's uncomparable)
+            // closures: the same object is equal, as are two first-class callables of one function and receiver
+            // (php's fake closures); any two others are not (php's uncomparable)
             $clo = $b->block();
             $notClo = $b->block();
             $b->cbr('eq', $cx, $b->k($this->ct->closureId), false, $clo, $notClo);
@@ -3254,6 +3255,24 @@ trait LowerCells
             $b->at($id);
             $b->ret($same);
             $b->at($other);
+            $fake = $b->block();
+            $sameId = $b->block();
+            $recv = $b->block();
+            $uncmp = $b->block();
+            $wx = $b->ld($b->ld($x, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), self::fccAt());
+            $b->cbr('ne', $wx, 0, true, $fake, $uncmp);
+            $b->at($fake);
+            $b->cbr('eq', $wx, $b->ld($b->ld($y, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), self::fccAt()), false, $sameId, $uncmp);
+            $b->at($sameId);
+            $one = $b->f->newVreg();
+            $b->emit(new LirOp('andi', $one, [$wx], 1));
+            $b->cbr('eq', $one, 0, true, $id, $recv);
+            $b->at($recv);
+            // (the receiver is an object word at one site, a cell of it at another)
+            $rx = $b->op('and', $b->ld($x, MemoryAbi::OBJECT_HEADER_SIZE), $b->k(MemoryAbi::CELL_PAYLOAD_MASK));
+            $ry = $b->op('and', $b->ld($y, MemoryAbi::OBJECT_HEADER_SIZE), $b->k(MemoryAbi::CELL_PAYLOAD_MASK));
+            $b->cbr('eq', $rx, $ry, false, $id, $uncmp);
+            $b->at($uncmp);
             $two2 = $b->f->newVreg();
             $b->emit(new LirOp('lsli', $two2, [$order], 1));
             $b->ret($two2);

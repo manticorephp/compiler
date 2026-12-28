@@ -1336,13 +1336,23 @@ trait LowerObjects
     private function objCmpValue(\Compile\Mir\Cmp $n, string $dst, int $t1, int $t2): int
     {
         $op = $n->op;
-        if (!isset(self::CELL_CONDS[$op]) || self::kind($n->left->type) !== 'o' || self::kind($n->right->type) !== 'o'
-            || $this->freshObj($n->left) || $this->freshObj($n->right)) {
+        if (!isset(self::CELL_CONDS[$op]) || self::kind($n->left->type) !== 'o' || self::kind($n->right->type) !== 'o') {
             $this->reject('cmp ' . $op, $n->left->type->toString() . ', ' . $n->right->type->toString());
         }
         $mode = $op === '==' || $op === '!=' || $op === '<>' ? ArrayRuntime::CMP_EQ : ArrayRuntime::CMP_ORDER;
+        $mark = \count($this->tmpV);
+        /** @var int[] $fresh */
+        $fresh = [];
         $a = $this->expr($n->left);
+        if ($this->freshObj($n->left)) {
+            $this->pushTmp($a, 'o');
+            $fresh[] = $a;
+        }
         $b = $this->expr($n->right);
+        if ($this->freshObj($n->right)) {
+            $this->pushTmp($b, 'o');
+            $fresh[] = $b;
+        }
         $this->rt->needsOcmp = true;
         $this->raiseUsed['Error'] = true;
         $ident = $this->f->newBlock();
@@ -1369,6 +1379,10 @@ trait LowerObjects
         $this->checkExc($this->stmtLive);
         $this->emit(new LirOp('mov', $c, [$oc]));
         $this->start($join);
+        $this->truncTmp($mark);
+        foreach ($fresh as $v) {
+            $this->objRelease($v);
+        }
         $res = $this->f->newVreg();
         if ($mode === ArrayRuntime::CMP_EQ) {
             $this->emit(new LirOp('cset', $res, [$c], 0, true, '', $op === '==' ? 'ne' : 'eq'));
@@ -1407,16 +1421,33 @@ trait LowerObjects
         if (!$eq && !$ne && !$nullR && self::kind($l->type) === 'o' && self::kind($r->type) === 'o') {
             return $this->objCmpValue($n, $dst, $t1, $t2);
         }
-        if ((!$eq && !$ne) || self::kind($l->type) !== 'o' || (!$nullR && self::kind($r->type) !== 'o')
-            || $this->freshObj($l) || $this->freshObj($r)) {
+        if ((!$eq && !$ne) || self::kind($l->type) !== 'o' || (!$nullR && self::kind($r->type) !== 'o')) {
             $this->reject('cmp ' . $op, $n->left->type->toString() . ', ' . $n->right->type->toString());
         }
-        /** @var int[] $srcs */
-        $srcs = [$this->expr($l)];
-        if (!$nullR) {
-            $srcs[] = $this->expr($r);
-        }
         $cond = $eq ? 'eq' : 'ne';
+        $mark = \count($this->tmpV);
+        /** @var int[] $fresh */
+        $fresh = [];
+        /** @var int[] $srcs */
+        $srcs = [];
+        foreach ($nullR ? [$l] : [$l, $r] as $side) {
+            $v = $this->expr($side);
+            $srcs[] = $v;
+            if ($this->freshObj($side)) {
+                $this->pushTmp($v, 'o');
+                $fresh[] = $v;
+            }
+        }
+        if ($fresh !== []) {
+            // a fresh operand (`$o->m(...) === $f`) is released once compared
+            $res = $this->f->newVreg();
+            $this->emit(new LirOp('cset', $res, $srcs, 0, $nullR, '', $cond));
+            $this->truncTmp($mark);
+            foreach ($fresh as $v) {
+                $this->objRelease($v);
+            }
+            return $this->branchOn($res, $dst, $t1, $t2);
+        }
         if ($dst === '') {
             $this->emit(new LirOp('cbr', -1, $srcs, 0, $nullR, '', $cond, $t1, $t2));
             return -1;
