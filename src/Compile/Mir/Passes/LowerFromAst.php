@@ -4904,7 +4904,9 @@ final class LowerFromAst implements Pass
             // stored value — the pipe / direct-call paths handle those).
             [$mir, $loads] = $this->fccParamsAndArgs(null);
             $body = new Call($this->resolveCallName($fnName), $loads, Type::unknown());
-            return $this->buildClosureNode($mir, [], [], [], $body, Type::unknown());
+            $node = $this->buildClosureNode($mir, [], [], [], $body, Type::unknown());
+            $this->tagFcc('f:' . \strtolower($this->resolveCallName($fnName)));
+            return $node;
         }
         $callArgs = [];
         foreach ($decl->params as $p) {
@@ -4913,7 +4915,54 @@ final class LowerFromAst implements Pass
         $ret = $this->lowerTypeHint($decl->returnType);
         $call = new Call($target, $callArgs, $ret);
         $body = new Block([new Return_($call, Type::void())], Type::void());
-        return $this->finishClosure([], $decl->params, $body, $decl->returnType);
+        $node = $this->finishClosure([], $decl->params, $body, $decl->returnType);
+        $this->tagFcc('f:' . \strtolower($target));
+        return $node;
+    }
+
+    /**
+     * `Closure::fromCallable([$recv, 'm'])` over an untyped local: an
+     * OBJECT receiver builds the same method shim `$recv->m(...)` does — php's
+     * fake closure, `==` to it — and a class-name string takes the runtime
+     * wrapper. The receiver is evaluated once. Null for any other argument.
+     */
+    private function fromCallableArrayLit(\Parser\Ast\Expr $arg): ?Node
+    {
+        if ($arg->kind !== 'ArrayLit') { return null; }
+        $els = $this->arrayLitElements($arg);
+        if (\count($els) !== 2) { return null; }
+        $recvE = $this->elemValue($els[0]);
+        $methE = $this->elemValue($els[1]);
+        if ($methE->kind !== 'StringLiteral' || $recvE->kind !== 'Variable') { return null; }
+        $recvN = $this->lowerExpr($recvE);
+        // A typed receiver whose method lowering could not resolve (`__call`)
+        // keeps the runtime wrapper's by-name dispatch.
+        if (($recvN->type->class ?? '') !== '') { return null; }
+        $m = $this->strLitValue($methE);
+        $tmp = '__fcr_' . (string)$this->destrCounter;
+        $this->destrCounter = $this->destrCounter + 1;
+        $cond = new Call('is_object', [new StoreLocal($tmp, $recvN, $recvN->type)], Type::bool_());
+        $fake = $this->synthMethodClosure(new LoadLocal($tmp, $recvN->type), $m);
+        $this->needsClosureFrom = true;
+        $arr = $this->lowerExpr(\Parser\Ast\Expr::arrayLit([
+            new \Parser\Ast\ArrayElement(null, \Parser\Ast\Expr::variable($tmp, $arg->span)),
+            new \Parser\Ast\ArrayElement(null, $methE),
+        ], $arg->span));
+        $rt = new Call('__mc_closure_from', [$arr], Type::closure());
+        // The shim passes through the same identity call, so both arms are
+        // `closure`: an `obj<__closure_N>` arm joined the ternary to unknown,
+        // and `==` on an unknown word compares carriers.
+        return new Ternary($cond, new Call('__mc_closure_from', [$fake], Type::closure()), $rt, Type::closure());
+    }
+
+    /**
+     * Mark the closure just built as php's FAKE closure (first-class callable /
+     * Closure::fromCallable) of `$id`: two of them are `==` when the ids and the
+     * captured receiver agree ({@see FunctionDef::$fccIdentity}).
+     */
+    private function tagFcc(string $id): void
+    {
+        $this->module->functions[\count($this->module->functions) - 1]->fccIdentity = $id;
     }
 
     /**
@@ -4972,6 +5021,7 @@ final class LowerFromAst implements Pass
             $this->methodDeclaresErasedArray($class, $method));
         $this->module->functions[\count($this->module->functions) - 1]->fccTarget = $method;
         $this->module->functions[\count($this->module->functions) - 1]->fccTargetClass = $class;
+        $this->tagFcc('s:' . \strtolower(\ltrim($class, '\\')) . '::' . \strtolower($method));
         return $node;
     }
 
@@ -5011,6 +5061,7 @@ final class LowerFromAst implements Pass
             $node = $this->buildClosureNode($mir, ['__frecv'], [$recv->type], [$recv], $body, Type::unknown());
             $this->module->functions[\count($this->module->functions) - 1]->fccMethod = $method;
             $this->module->functions[\count($this->module->functions) - 1]->fccTarget = $method;
+            $this->tagFcc('m:' . \strtolower($method));
             return $node;
         }
         [$mir, $loads] = $this->fccParamsAndArgs($declParams, $cls);
@@ -5019,6 +5070,7 @@ final class LowerFromAst implements Pass
             $cls !== '' && $this->methodDeclaresErasedArray($cls, $method), $declParams);
         $this->module->functions[\count($this->module->functions) - 1]->fccTarget = $method;
         $this->module->functions[\count($this->module->functions) - 1]->fccTargetClass = $cls;
+        $this->tagFcc('m:' . \strtolower($method));
         return $node;
     }
 
@@ -10289,6 +10341,8 @@ final class LowerFromAst implements Pass
             && \count($expr->args) === 1) {
             $conv = $this->coerceCallableArg(Type::closure(), $expr->args[0]);
             if ($conv !== null) { return $conv; }
+            $fake = $this->fromCallableArrayLit($expr->args[0]);
+            if ($fake !== null) { return $fake; }
             // A RUNTIME callable (an array or a name in an erased slot) passed
             // through stayed an array: `instanceof \Closure` and is_callable of a
             // protected `[$this, 'm']` answered false outside its class (symfony

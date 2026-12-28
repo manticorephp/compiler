@@ -1763,7 +1763,7 @@ final class Lower
         $a = $this->expr($n);
         $d = $this->f->newVreg();
         $this->emit(new LirOp('cset', $d, [$this->call(ArrayRuntime::COUNT, [$a], 'i')], 0, true, '', 'ne'));
-        if (self::freshArr($n)) {
+        if ($this->freshArr($n)) {
             $this->arrRelease($a);
         }
         return $d;
@@ -2514,7 +2514,7 @@ final class Lower
         $v = $this->expr($n);
         if ($n->type->kind === Type::KIND_STRING && !($n instanceof StoreLocal) && $this->freshStr($n)) {
             $this->release($v);
-        } elseif (self::freshArr($n)) {
+        } elseif ($this->freshArr($n)) {
             $this->arrRelease($v);
         } elseif (!($n instanceof StoreLocal) && !($n instanceof StoreProperty) && !($n instanceof \Compile\Mir\StoreStaticProp_)
             && $this->freshObj($n)) {
@@ -2793,7 +2793,7 @@ final class Lower
             $a = $this->expr($v);
             $r = $this->typedConv($a, $this->fd->returnType, $this->convPre($this->fd->returnType, 'Return value'), $this->lit(' returned'));
             $this->checkExc($this->stmtLive);
-            if (self::freshArr($v)) {
+            if ($this->freshArr($v)) {
                 $this->arrRelease($a);
             }
             $this->holdForDrops($r, 'a');
@@ -2813,7 +2813,7 @@ final class Lower
             $r = $this->retCopy($r);
             $moved = $n->ownMove && $v instanceof LoadLocal ? $v->name : '';
             $rk = $this->own->returnRetain($v, $this->fd->returnType, false, Ownership::erasedArrayReturn($this->fd), $moved !== '' && isset($this->ownLocals[$moved]));
-            if ($v instanceof Cast && self::freshArr($v)) {
+            if ($v instanceof Cast && $this->freshArr($v)) {
                 // `(array) f()`: the call's +1 passes through the cast to the caller
                 $rk = Ownership::RET_NONE;
             } elseif ($rk === Ownership::RET_NONE && (self::heldOffsetRead($v) || ($v instanceof LoadLocal && $this->isRef($v->name)))) {
@@ -2829,7 +2829,7 @@ final class Lower
             if ($en !== null) {
                 // an enum array (ordinals under an INT hint) out of a cell-element return: the case singletons, or a caller
                 // reads the ordinals as ints. The conversion consumes a count: a borrow takes one first
-                if ($rk === Ownership::RET_NONE && !self::freshArr($v) && !($moved !== '' && isset($this->ownLocals[$moved]))) {
+                if ($rk === Ownership::RET_NONE && !$this->freshArr($v) && !($moved !== '' && isset($this->ownLocals[$moved]))) {
                     $this->call(ArrayRuntime::RETAIN, [$r], '');
                 }
                 $this->usedEnums[$en->name] = true;
@@ -2838,7 +2838,7 @@ final class Lower
                 // a typed buffer out of a cell-element return (`mixed[]` answering a `vec[int]` pack): its elements boxed,
                 // separated first when shared — a caller reads the words as cells
                 $c = $this->call(ArrayRuntime::COPY, [$r], 'a');
-                if ($rk !== Ownership::RET_NONE || self::freshArr($v) || ($moved !== '' && isset($this->ownLocals[$moved]))) {
+                if ($rk !== Ownership::RET_NONE || $this->freshArr($v) || ($moved !== '' && isset($this->ownLocals[$moved]))) {
                     // the source's count is ours (retained above, a fresh value, a moved local): the copy replaces it.
                     // A borrow (`return $o->typedProp` — `needsCellify` answers RET_NONE: the copy is the +1) is not
                     $this->arrRelease($r);
@@ -3393,10 +3393,8 @@ final class Lower
             // slot as the null buffer, the empty array's word. ponytail: `[] === null` is true here; a nullable array
             // representation distinct from `[]` lifts it
             $p = self::isNull($n->right) ? $n->left : $n->right;
-            if (self::freshArr($p)) {
-                $this->reject('array temp compared with null', '');
-            }
             $a = $this->expr($p);
+            $this->holdFreshArr($p, $a);
             $cond = $n->op === '===' ? 'eq' : 'ne';
             if ($dst === '') {
                 $this->emit(new LirOp('cbr', -1, [$a], 0, true, '', $cond, $t1, $t2));
@@ -3417,6 +3415,10 @@ final class Lower
         }
         if (($lk === 'o' && $rk === 's') || ($lk === 's' && $rk === 'o') || ($lk === 's' && $rk === 's')) {
             // an object against a string: php's `__toString` cast, in the cell helpers
+            return $this->cellCmp($n, $dst, $t1, $t2);
+        }
+        if (\in_array($n->op, ['==', '!=', '<>', '===', '!=='], true) && (($lk === 'o' && $rk === 'a') || ($lk === 'a' && $rk === 'o'))) {
+            // an object against an array: never equal, in the cell helpers
             return $this->cellCmp($n, $dst, $t1, $t2);
         }
         if ($lk === 'o' || $rk === 'o') {

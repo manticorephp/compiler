@@ -283,7 +283,7 @@ trait LowerExceptions
     private function holdIfFresh(Node $n, int $v): bool
     {
         $k = self::kind($n->type);
-        if (($k === 's' && $this->freshStr($n)) || ($k === 'a' && self::freshArr($n)) || ($k === 'o' && $this->freshObj($n))) {
+        if (($k === 's' && $this->freshStr($n)) || ($k === 'a' && $this->freshArr($n)) || ($k === 'o' && $this->freshObj($n))) {
             $this->pushTmp($v, $k);
             return true;
         }

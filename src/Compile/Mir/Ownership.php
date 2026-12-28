@@ -959,6 +959,10 @@ final class Ownership
         // The weak registry's way back to an object retains what it boxes
         // ({@see Passes\EmitLlvmBuiltins::biObjFromAddr}).
         if ($fn === '__mc_obj_from_addr') { return true; }
+        // The reflective calls run a PHP body through its code pointer: +1 by
+        // the return convention. Read as a borrow, the value a discarded one
+        // answers (`ReflectionProperty::isInitialized` probes the getter) leaked.
+        if ($fn === '__mc_refl_call0' || $fn === '__mc_refl_call1' || $fn === '__mc_refl_invoke') { return true; }
         // The CLASS C builtins ({@see Passes\EmitLlvmBuiltins::emitArrPtrArg}): the
         // result IS an element or a key of the argument, and the emitter now
         // retains it ({@see Passes\EmitLlvmBuiltins::cellEndpointRetain}) so the

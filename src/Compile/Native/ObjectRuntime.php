@@ -91,6 +91,8 @@ final class ObjectRuntime
     public const ENUM_RC = 1 << 30;
     /** NBE_POOL_POISON=1: freed objects are poisoned and quarantined instead of reused at once (use-after-free). */
     public static bool $poison = false;
+    /** NBE_OBJ_POOL=0: every object its own libc block (macOS `leaks` cannot see into a pool chunk). */
+    public static bool $pool = true;
 
     public function __construct(private Runtime $rt)
     {
@@ -108,7 +110,7 @@ final class ObjectRuntime
     public static function poolClass(int $size): int
     {
         $n = $size + 8;
-        return $n <= MemoryAbi::POOL_MAX_SMALL ? \intdiv($n + MemoryAbi::POOL_GRAIN - 1, MemoryAbi::POOL_GRAIN) : 0;
+        return self::$pool && $n <= MemoryAbi::POOL_MAX_SMALL ? \intdiv($n + MemoryAbi::POOL_GRAIN - 1, MemoryAbi::POOL_GRAIN) : 0;
     }
 
     /** The allocator a `new` of an instance of `$size` bytes calls: `(desc)` for a pooled one, `(size, desc)` for {@see NEW}. */

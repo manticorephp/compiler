@@ -1311,7 +1311,7 @@ final class OwnershipFlow implements Pass
             $this->skipLoad[\spl_object_id($v)] = true;
             return;
         }
-        if (!$boxed && $this->isSelfAppend($sl)) {
+        if (!$boxed && self::isSelfAppend($sl)) {
             $lat->storeMode[$id] = OwnLattice::SELF_APPEND;
             $this->noteOwnKey($name, $key);
             return;
@@ -1325,6 +1325,19 @@ final class OwnershipFlow implements Pass
             return;
         }
         $c = $this->own->classifyStored($v);
+        // Natively a cell local's store always takes its own count of a borrowed
+        // value, boxed from a raw payload or a cell already ({@see
+        // \Compile\Native\LowerCells::storeCell}); a literal the arena backs is
+        // the one borrow it boxes as is, and so is the block of a `yield from`
+        // (its value is the inner generator's return word).
+        if ($c !== Ownership::NONE && $boxed && $v->type->kind !== Type::KIND_UNKNOWN
+            && !CondOwn::isConditional($v) && $v->kind !== Node::KIND_ARRAY_LIT && $v->kind !== Node::KIND_NEW_OBJ && $v->kind !== Node::KIND_CONCAT
+            && ($v->type->kind !== Type::KIND_CELL || ($v->kind !== Node::KIND_BLOCK && $this->own->cellBoxRetains($v)))
+            && \Manticore\CompileArgs::$backend === 'native') {
+            $lat->storeState[$id] = $key;
+            $this->noteOwnKey($name, $key);
+            return;
+        }
         // TWIN-DRIFT (empty-class union conditional): the store side says
         // owned, but the emitter's arm retain follows the TEMP side — own only
         // what both sides agree was retained.
@@ -1371,7 +1384,7 @@ final class OwnershipFlow implements Pass
 
     /** `$s = $s . …` on a string slot — the emitter's in-place append, which
      *  CONSUMES the old reference. */
-    private function isSelfAppend(StoreLocal $sl): bool
+    public static function isSelfAppend(StoreLocal $sl): bool
     {
         $v = $sl->value;
         if ($v->kind !== Node::KIND_CONCAT || $v->type->kind !== Type::KIND_STRING) { return false; }

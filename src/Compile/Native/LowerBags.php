@@ -412,7 +412,7 @@ trait LowerBags
             $this->reject('cast to object', '');
         }
         $a = $this->expr($op);
-        if (!self::freshArr($op)) {
+        if (!$this->freshArr($op)) {
             $this->call(ArrayRuntime::RETAIN, [$a], '');
         }
         $this->late[self::TOBAG] = true;

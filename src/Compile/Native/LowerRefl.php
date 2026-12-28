@@ -211,7 +211,7 @@ trait LowerRefl
         $this->emit(new LirOp('calli', $r, [$this->ldw($e, 16), $this->kInt(0), $a], 0, false, ''));
         $this->checkExc($this->stmtLive);
         $this->truncTmp($mark);
-        if (self::freshArr($arr) && $arr->elements !== []) {
+        if ($this->freshArr($arr) && $arr->elements !== []) {
             $this->arrRelease($a);
         }
         // (the trampoline answers a cell; the resolver an object cell or its pointer, as its return type says)
@@ -223,7 +223,7 @@ trait LowerRefl
         $this->emit(new LirOp('call', $o, [$name, $a, $this->lit($scope), $this->adrSym($sym), $k0], 0, false, self::symbol(self::NEW_DYN)));
         $this->checkExc($this->stmtLive);
         $this->truncTmp($mark);
-        if (self::freshArr($arr) && $arr->elements !== []) {
+        if ($this->freshArr($arr) && $arr->elements !== []) {
             $this->arrRelease($a);
         }
         $this->br($join);

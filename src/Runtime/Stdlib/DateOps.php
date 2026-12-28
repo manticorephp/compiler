@@ -283,7 +283,12 @@ function __mc_dt_from_format(string $format, string $value): int
             if ($len === 0) { return \__mc_dt_fail(); }
             $epoch = (int)\substr($value, $vp, $sign + $len); $vp = $vp + $sign + $len; continue;
         }
-        if ($c === 'P' || $c === 'O' || $c === 'p') {
+        if ($c === 'P' || $c === 'O' || $c === 'p' || (($c === 'T' || $c === 'e') && ($vp >= $vn || $value[$vp] !== $c))) {
+            // …or the zone's name: `D, d M Y H:i:s O` (RFC 2822) of an HTTP date, `… GMT`
+            $nm = \strtoupper(\substr($value, $vp, 3));
+            if (($nm === 'GMT' || $nm === 'UTC') && ($vp + 3 >= $vn || !\ctype_alnum($value[$vp + 3]))) {
+                $zoff = 0; $haveZone = 1; $vp = $vp + 3; continue;
+            }
             // php reads a `Z` (UTC, ISO 8601) wherever an offset is expected.
             if ($vp < $vn && ($value[$vp] === 'Z' || $value[$vp] === 'z')) {
                 $zoff = 0; $haveZone = 1; $vp = $vp + 1; continue;
