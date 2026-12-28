@@ -1454,7 +1454,7 @@ trait LowerClosures
         $user = \array_slice($fd->params, $skip);
         // a variadic parameter takes the arguments past the fixed ones, packed ({@see packRest})
         $rest = $user !== [] && $user[\count($user) - 1]->variadic ? \array_pop($user) : null;
-        if ($rest !== null && ($rest->byRef || self::kind($rest->type) !== 'a' || (!self::cellElems($rest->type) && !self::typedElems($rest->type)))) {
+        if ($rest !== null && ($rest->byRef || self::kind($rest->type) !== 'a' || (!self::cellElems($rest->type) && !self::typedElems($rest->type) && self::enumArrayParam($rest->type) === null))) {
             // ponytail: a by-ref parameter needs the call site to bind a reference at run time (M6)
             return null;
         }

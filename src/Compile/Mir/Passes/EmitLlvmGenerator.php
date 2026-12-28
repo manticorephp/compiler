@@ -592,6 +592,12 @@ trait EmitLlvmGenerator
      */
     private function collectGenLocals(Node $n, array &$locals): void
     {
+        // A name bound by reference has no StoreLocal: without a frame slot its alloca dies
+        // at the yield, or the foreach that binds it finds no slot at all.
+        if ($n->kind === Node::KIND_REF_ADDR || $n->kind === Node::KIND_REF_BIND || $n->kind === Node::KIND_REF_ALIAS) {
+            if (!isset($locals[$n->target])) { $locals[$n->target] = \count($locals); }
+            if ($n->kind === Node::KIND_REF_ALIAS && !isset($locals[$n->source])) { $locals[$n->source] = \count($locals); }
+        }
         if ($n->kind === Node::KIND_STORE_LOCAL) {
             $name = $n->name;
             if (!isset($locals[$name])) { $locals[$name] = \count($locals); }

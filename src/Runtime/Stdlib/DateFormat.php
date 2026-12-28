@@ -182,8 +182,8 @@ function __mc_date_fmt(string $fmt, int $ts, int $us, int $zid, string $zname, i
         if ($c === 72) { $out = $out . \__mc_d2($h); continue; }
         if ($c === 105) { $out = $out . \__mc_d2($mi); continue; }
         if ($c === 115) { $out = $out . \__mc_d2($s); continue; }
-        if ($c === 117) { $out = $out . \str_pad((string)$us, 6, '0', \STR_PAD_LEFT); continue; }
-        if ($c === 118) { $out = $out . \str_pad((string)\intdiv($us, 1000), 3, '0', \STR_PAD_LEFT); continue; }
+        if ($c === 117) { $out = $out . \substr((string)(1000000 + $us), 1); continue; }
+        if ($c === 118) { $out = $out . \substr((string)(1000 + \intdiv($us, 1000)), 1); continue; }
         if ($c === 66) {
             // Swatch internet time: always Biel Mean Time (UTC+1), never local.
             $bmt = \__mc_fmod($ts + 3600, 86400);

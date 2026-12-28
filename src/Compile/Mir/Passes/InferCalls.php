@@ -469,6 +469,7 @@ trait InferCalls
         if ($n === '__mc_array_reindex' && \count($args) === 1) { return Type::void(); }
         // List bulk-copy builtins (prelude/array_fns.php): in place on their first
         // argument.
+        if ($n === '__mc_str_keys_into') { return Type::bool_(); }
         if (($n === '__mc_list_range_into' && \count($args) === 5) || ($n === '__mc_list_cat_into' && \count($args) === 2)) { return Type::void(); }
         if ($n === 'range' && InlineClosures::rangeIntShape($args)) { return Type::vec(Type::int_()); }
         if ($n === '__mc_sort_native' && \count($args) === 1) { return Type::bool_(); }

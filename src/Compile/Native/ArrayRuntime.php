@@ -90,6 +90,7 @@ final class ArrayRuntime
      *  `inner` the nested claim of an ARR kind or 0), else the cell tag of the first that does not. Read-only. */
     public const CLAIM = '__nrt_a_claim';
     public const UNION = '__nrt_a_union';
+    public const STR_KEYS = '__nrt_a_str_keys';
     public const SPREAD_C = '__nrt_a_spread_c';
     /** `(l, r, mode)`: mode 0 `==` (0/1), 1 `===` (0/1), 2 `<=>` (-1 / 0 / 1, 2 uncomparable) between two arrays. */
     public const CMP = '__nrt_a_cmp';
@@ -248,6 +249,8 @@ final class ArrayRuntime
             $this->implodeN($b);
         } elseif ($name === self::KEY_MSG || $name === self::KEY_MSG_S || $name === self::KEY_MSG_C || $name === self::SOFF_MSG_C) {
             $this->keyMsg($b, $name);
+        } elseif ($name === self::STR_KEYS) {
+            $this->strKeys($b);
         } elseif ($name === self::UNION) {
             $this->union($b);
         } elseif ($name === self::SPREAD_C) {
@@ -2811,6 +2814,44 @@ final class ArrayRuntime
         $b->at($done);
     }
 
+    /** 1 when `a` holds string keys only and no int index was ever taken: php's array_merge keeps it as it is. */
+    private function strKeys(LirBuilder $b): void
+    {
+        $a = $b->param();
+        $no = $b->block();
+        $some = $b->block();
+        $hs = $b->block();
+        $clean = $b->block();
+        $b->cbr('eq', $a, 0, true, $no, $some);
+        $b->at($some);
+        $b->cbr('ne', self::hashed($b, $a), 0, true, $hs, $no);
+        $b->at($hs);
+        $b->cbr('eq', $b->ld($a, MemoryAbi::ARRAY_NEXT_INT_OFFSET), 0, true, $clean, $no);
+        $b->at($clean);
+        $len = $b->ld($a, MemoryAbi::ARRAY_LENGTH_OFFSET);
+        $i = $b->k(0);
+        $loop = $b->block();
+        $body = $b->block();
+        $live = $b->block();
+        $next = $b->block();
+        $yes = $b->block();
+        $b->at($loop);
+        $b->cbr('ge', $i, $len, false, $yes, $body);
+        $b->at($body);
+        // a tombstone (kind < 0) is skipped
+        $kind = $b->ld(self::entry($b, $a, $i), self::H);
+        $b->cbr('lt', $kind, 0, true, $next, $live);
+        $b->at($live);
+        $b->cbr('eq', $kind, MemoryAbi::ARRAY_KIND_STRING, true, $next, $no);
+        $b->at($next);
+        $b->addi($i, 1, $i);
+        $b->br($loop);
+        $b->at($yes);
+        $b->ret($b->k(1));
+        $b->at($no);
+        $b->ret($b->k(0));
+    }
+
     /**
      * `l + r` for two arrays of ONE element hint (Lower refuses other shapes): a copy of `l`, then every key of
      * `r` that `l` lacks, in `r`'s order, its element retained by the hint. An empty `l` takes `r`'s hint.
@@ -2837,21 +2878,48 @@ final class ArrayRuntime
         $b->at($loop);
         $b->cbr('ge', $i, $len, false, $fin, $body);
         $b->at($body);
-        $k = $b->call(self::KEY_CELL_AT, [$r, $i]);
-        $has = $b->call(self::HAS_C, [$res, $k]);
-        $add = $b->block();
-        $next = $b->block();
-        $b->cbr('ne', $has, 0, true, $next, $add);
-        $b->at($add);
-        $w = self::elemAt($b, $r, $i, $rh);
-        if (Program::$refCells) {
-            $w = $b->call(self::ELEM_DUP, [$w, $rflags]);
-        } else {
+        $take = function () use ($b, $r, $i, $rh, $rflags): int {
+            $w = self::elemAt($b, $r, $i, $rh);
+            if (Program::$refCells) {
+                return $b->call(self::ELEM_DUP, [$w, $rflags]);
+            }
             $b->call(self::ELEM_RETAIN, [$w, $rflags], false);
-        }
-        $b->mov($res, $b->call(self::SET_C, [$res, $k, $w]));
-        $b->at($next);
+            return $w;
+        };
+        $next = $b->block();
+        // a string key of a hashed `r` into a hashed result: one lookup, then appended as it is stored
+        $cell = $b->block();
+        $hs = $b->block();
+        $str = $b->block();
+        $miss = $b->block();
+        $b->cbr('ne', $rh, 0, true, $hs, $cell);
+        $b->at($hs);
+        $e = self::entry($b, $r, $i);
+        $b->cbr('eq', $b->ld($e, self::H), MemoryAbi::ARRAY_KIND_STRING, true, $str, $cell);
+        $b->at($str);
+        $resHashed = $b->block();
+        $b->cbr('eq', $res, 0, true, $cell, $resHashed);
+        $b->at($resHashed);
+        $look = $b->block();
+        $b->cbr('ne', self::hashed($b, $res), 0, true, $look, $cell);
+        $b->at($look);
+        $sk = $b->ld($e, self::H + self::K_OFF);
+        $b->cbr('ne', $b->call(self::HAS_S, [$res, $sk]), 0, true, $next, $miss);
+        $b->at($miss);
+        $w = $take();
+        $b->call(Runtime::RETAIN, [$sk], false);
+        $b->mov($res, $b->call(self::PUSH, [$res, $b->k(MemoryAbi::ARRAY_KIND_STRING), $sk, $w]));
+        $b->br($next);
+        $b->at($cell);
+        $k = $b->call(self::KEY_CELL_AT, [$r, $i]);
+        $add = $b->block();
+        $drop = $b->block();
+        $b->cbr('ne', $b->call(self::HAS_C, [$res, $k]), 0, true, $drop, $add);
+        $b->at($add);
+        $b->mov($res, $b->call(self::SET_C, [$res, $k, $take()]));
+        $b->at($drop);
         $this->dropKey($b, $k);
+        $b->at($next);
         $b->addi($i, 1, $i);
         $b->br($loop);
         $b->at($fin);

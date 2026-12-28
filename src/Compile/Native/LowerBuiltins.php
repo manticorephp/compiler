@@ -494,6 +494,28 @@ trait LowerBuiltins
             }
             return $this->kInt(0);
         }
+        if ($name === '__mc_str_keys_into' && $argc === 2) {
+            // `$out` becomes the string-keyed `$arr` itself (copied on its first write), when both have one element
+            // shape. In the builtin, not as `$out = $arr` in PHP: the other backend answers false and must not be
+            // typed by an assignment it never runs
+            [$out, $src] = $a;
+            if (!($out instanceof \Compile\Mir\LoadLocal) || !($src instanceof \Compile\Mir\LoadLocal)
+                || !$out->type->isArray() || !$src->type->isArray() || self::unionShape($out) !== self::unionShape($src)) {
+                return $this->kInt(0);
+            }
+            $v = $this->expr($src);
+            $hit = $this->call(ArrayRuntime::STR_KEYS, [$v], 'i');
+            $take = $this->f->newBlock();
+            $join = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$hit], 0, true, '', 'ne', $take->id, $join->id));
+            $this->start($take);
+            $this->call(ArrayRuntime::RETAIN, [$v], '');
+            $this->arrRelease($this->expr($out));
+            $this->writeBack($out, $v);
+            $this->br($join);
+            $this->start($join);
+            return $hit;
+        }
         if (($name === '__mc_list_range_into' || $name === '__mc_list_cat_into')) {
             // only behind `__mc_fast_list` / `__mc_fast_cat`, which answer false here
             $this->emit(new LirOp('trap'));

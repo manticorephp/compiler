@@ -2478,8 +2478,7 @@ trait EmitLlvmCalls
         $out .= '  ' . $cvSlot . " = alloca i64\n";
         $out .= '  store i64 ' . $raw . ', ptr ' . $cvSlot . "\n";
         $this->locals->slots[$cvName] = $cvSlot;
-        $mc2 = new \Compile\Mir\MethodCall_(new \Compile\Mir\LoadLocal($cvName, $mc->object->type), $mc->method, $mc->args, Type::cell());
-        $mc2->srcArgc = $mc->srcArgc;
+        $mc2 = $mc->rebuilt(new \Compile\Mir\LoadLocal($cvName, $mc->object->type), $mc->args, Type::cell());
         $this->inErasedInvokeArm = true;
         $out .= $this->emitNode($mc2);
         $this->inErasedInvokeArm = false;
