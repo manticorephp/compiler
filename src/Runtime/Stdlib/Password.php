@@ -97,10 +97,11 @@ function __mc_bf_init(): array
 function __mc_bcrypt_raw(string $key, string $salt, int $cost, bool $bug): string
 {
     $init = \__mc_bf_init();
-    $P = [];
-    for ($i = 0; $i < 18; $i = $i + 1) { $P[] = $init[$i]; }
-    $S = [];
-    for ($i = 0; $i < 1024; $i = $i + 1) { $S[] = $init[18 + $i]; }
+    // P (18 words) then the four S-boxes, one i64 slot per word, in one raw block: the cost loop reads it billions of times
+    $state = \Runtime\Unsafe\str_alloc(1042 * 8);
+    $P = \Runtime\Unsafe\addr($state);
+    $S = \Runtime\Unsafe\offset($P, 18 * 8);
+    for ($i = 0; $i < 1042; $i = $i + 1) { \Runtime\Unsafe\store_i64($P, $i << 3, $init[$i]); }
 
     $kb = $key . "\0";
     $kl = \strlen($kb);
@@ -132,7 +133,7 @@ function __mc_bcrypt_raw(string $key, string $salt, int $cost, bool $bug): strin
         elseif (($step & 1) === 1) { $k = $kw; $s = $zero; }
         else { $k = $skw; $s = $zero; }
 
-        for ($i = 0; $i < 18; $i = $i + 1) { $P[$i] = $P[$i] ^ $k[$i]; }
+        for ($i = 0; $i < 18; $i = $i + 1) { \Runtime\Unsafe\store_i64($P, $i << 3, \Runtime\Unsafe\load_i64($P, $i << 3) ^ $k[$i]); }
         $L = 0;
         $R = 0;
         $si = 0;
@@ -140,23 +141,23 @@ function __mc_bcrypt_raw(string $key, string $salt, int $cost, bool $bug): strin
             $L = $L ^ $s[$si];
             $R = $R ^ $s[$si + 1];
             $si = ($si + 2) & 3;
-            $L = $L ^ $P[0];
+            $L = $L ^ \Runtime\Unsafe\load_i64($P);
             for ($r = 1; $r < 17; $r = $r + 2) {
-                $R = $R ^ ((((($S[$L >> 24] + $S[256 + (($L >> 16) & 255)]) ^ $S[512 + (($L >> 8) & 255)])
-                    + $S[768 + ($L & 255)]) & 0xFFFFFFFF) ^ $P[$r]);
-                $L = $L ^ ((((($S[$R >> 24] + $S[256 + (($R >> 16) & 255)]) ^ $S[512 + (($R >> 8) & 255)])
-                    + $S[768 + ($R & 255)]) & 0xFFFFFFFF) ^ $P[$r + 1]);
+                $R = $R ^ (((((\Runtime\Unsafe\load_i64($S, ($L >> 24) << 3) + \Runtime\Unsafe\load_i64($S, (256 + (($L >> 16) & 255)) << 3)) ^ \Runtime\Unsafe\load_i64($S, (512 + (($L >> 8) & 255)) << 3))
+                    + \Runtime\Unsafe\load_i64($S, (768 + ($L & 255)) << 3)) & 0xFFFFFFFF) ^ \Runtime\Unsafe\load_i64($P, $r << 3));
+                $L = $L ^ (((((\Runtime\Unsafe\load_i64($S, ($R >> 24) << 3) + \Runtime\Unsafe\load_i64($S, (256 + (($R >> 16) & 255)) << 3)) ^ \Runtime\Unsafe\load_i64($S, (512 + (($R >> 8) & 255)) << 3))
+                    + \Runtime\Unsafe\load_i64($S, (768 + ($R & 255)) << 3)) & 0xFFFFFFFF) ^ \Runtime\Unsafe\load_i64($P, ($r + 1) << 3));
             }
-            $t = $R ^ $P[17];
+            $t = $R ^ \Runtime\Unsafe\load_i64($P, 17 << 3);
             $R = $L;
             $L = $t;
             if ($n < 9) {
-                $P[2 * $n] = $L;
-                $P[2 * $n + 1] = $R;
+                \Runtime\Unsafe\store_i64($P, $n << 4, $L);
+                \Runtime\Unsafe\store_i64($P, ($n << 4) + 8, $R);
             } else {
                 $q = 2 * ($n - 9);
-                $S[$q] = $L;
-                $S[$q + 1] = $R;
+                \Runtime\Unsafe\store_i64($S, $q << 3, $L);
+                \Runtime\Unsafe\store_i64($S, ($q << 3) + 8, $R);
             }
         }
     }
@@ -164,15 +165,15 @@ function __mc_bcrypt_raw(string $key, string $salt, int $cost, bool $bug): strin
     $c = [0x4f727068, 0x65616e42, 0x65686f6c, 0x64657253, 0x63727944, 0x6f756274];
     for ($rep = 0; $rep < 64; $rep = $rep + 1) {
         for ($p = 0; $p < 6; $p = $p + 2) {
-            $L = $c[$p] ^ $P[0];
+            $L = $c[$p] ^ \Runtime\Unsafe\load_i64($P);
             $R = $c[$p + 1];
             for ($r = 1; $r < 17; $r = $r + 2) {
-                $R = $R ^ ((((($S[$L >> 24] + $S[256 + (($L >> 16) & 255)]) ^ $S[512 + (($L >> 8) & 255)])
-                    + $S[768 + ($L & 255)]) & 0xFFFFFFFF) ^ $P[$r]);
-                $L = $L ^ ((((($S[$R >> 24] + $S[256 + (($R >> 16) & 255)]) ^ $S[512 + (($R >> 8) & 255)])
-                    + $S[768 + ($R & 255)]) & 0xFFFFFFFF) ^ $P[$r + 1]);
+                $R = $R ^ (((((\Runtime\Unsafe\load_i64($S, ($L >> 24) << 3) + \Runtime\Unsafe\load_i64($S, (256 + (($L >> 16) & 255)) << 3)) ^ \Runtime\Unsafe\load_i64($S, (512 + (($L >> 8) & 255)) << 3))
+                    + \Runtime\Unsafe\load_i64($S, (768 + ($L & 255)) << 3)) & 0xFFFFFFFF) ^ \Runtime\Unsafe\load_i64($P, $r << 3));
+                $L = $L ^ (((((\Runtime\Unsafe\load_i64($S, ($R >> 24) << 3) + \Runtime\Unsafe\load_i64($S, (256 + (($R >> 16) & 255)) << 3)) ^ \Runtime\Unsafe\load_i64($S, (512 + (($R >> 8) & 255)) << 3))
+                    + \Runtime\Unsafe\load_i64($S, (768 + ($R & 255)) << 3)) & 0xFFFFFFFF) ^ \Runtime\Unsafe\load_i64($P, ($r + 1) << 3));
             }
-            $c[$p] = $R ^ $P[17];
+            $c[$p] = $R ^ \Runtime\Unsafe\load_i64($P, 17 << 3);
             $c[$p + 1] = $L;
         }
     }
