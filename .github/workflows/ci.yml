@@ -162,7 +162,7 @@ jobs:
 
   macos-build:
     name: macos-build
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -225,7 +225,7 @@ jobs:
 
   macos:
     name: macos-arm64 (${{ matrix.shard }}/4)
-    runs-on: macos-15
+    runs-on: macos-26
     needs: macos-build
     timeout-minutes: 120
     strategy:
