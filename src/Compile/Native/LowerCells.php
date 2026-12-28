@@ -3092,6 +3092,14 @@ trait LowerCells
             $this->expr($arm);
             return;
         }
+        while ($arm instanceof \Compile\Mir\Block && $arm->stmts !== []) {
+            // `self::$c[$k] ??= f() + g()`: the arm's value, and who owns it, is its last node's
+            $last = \count($arm->stmts) - 1;
+            for ($i = 0; $i < $last; $i++) {
+                $this->stmt($arm->stmts[$i]);
+            }
+            $arm = $arm->stmts[$last];
+        }
         [$c, $raw] = $this->boxNode($arm);
         $this->cellArmOf($arm, $c, $raw, $d);
     }
