@@ -1,0 +1,18 @@
+0: array 0, array 0, -
+2: array 0, array 0, -
+  k1
+4: array 1, array 1, C
+  all
+7: null, null, -
+  all
+array 0 array set
+array 1 array set
+  2
+array 1 null unset
+  3
+e array 0 set
+n null unset
+v array 1 set
+0 array 
+1 null
+2 array x
