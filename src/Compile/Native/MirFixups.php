@@ -1078,10 +1078,25 @@ final class MirFixups
         $fields = [];
         /** @var array<int, bool> $memOps loads a memory op names (spl_object_id): no read of the value */
         $memOps = [];
+        /** @var array<string, bool> $kept locals whose whole value is stored, returned or captured: the holder was typed
+         *  with the shape's element, so the buffer must really have it */
+        $kept = [];
         /** @var Node[] $st */
         $st = [$fd->body];
         while ($st !== []) {
             $x = \array_pop($st);
+            $k = $x->kind;
+            if ($k === Node::KIND_ARRAY_LIT || $k === Node::KIND_STORE_LOCAL || $k === Node::KIND_STORE_ELEMENT
+                || $k === Node::KIND_STORE_PROPERTY || $k === Node::KIND_STORE_STATIC_PROP || $k === Node::KIND_RETURN
+                || $k === Node::KIND_CLOSURE) {
+                $holders = $x->children();
+                if ($x instanceof \Compile\Mir\ArrayLit) {
+                    foreach ($x->elements as $el) { $holders[] = $el->value; }
+                }
+                foreach ($holders as $c) {
+                    if ($c instanceof LoadLocal) { $kept[$c->name] = true; }
+                }
+            }
             if ($x instanceof StoreLocal) {
                 $written[$x->name] = true;
             } elseif ($x instanceof \Compile\Mir\Unset_) {
@@ -1166,6 +1181,7 @@ final class MirFixups
                 if (!$bad) {
                     // a shape: any read but a foreach walk (its value var keeps the field-blind element)
                     $shape = $orig[$nm]->isShape();
+                    $bad = $shape && isset($kept[$nm]);
                     foreach ($loads[$nm] ?? [] as $l) {
                         if (isset($memOps[\spl_object_id($l)])) {
                             continue;
