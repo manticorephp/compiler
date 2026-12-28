@@ -59,6 +59,7 @@ final class UndefinedFunctionScan
         '__mc_refl_caps_name',
         '__mc_refl_class_attrs',
         '__mc_refl_class_nattrs',
+        '__mc_clo_view',
         '__mc_refl_clo_cap',
         '__mc_refl_clo_find',
         '__mc_refl_clo_this',

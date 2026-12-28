@@ -793,6 +793,7 @@ final class EmitLlvm implements EmitVisitor
         $this->locals = new LocalSlots();
         $this->lib = new RuntimeLibrary();
         $this->classes = $module->classes;
+        $this->collectClosureViews($module);
         $this->methodHoldersIdx = [];
         $this->methodHoldersClassCount = -1;
         $this->classImplementsCache = [];
@@ -1057,15 +1058,9 @@ final class EmitLlvm implements EmitVisitor
         $this->moduleIsLibrary = $module->isLibraryModule;
         $this->grantInitMaps($module);
         \Compile\Mir\DynPropBags::grant($module);
-        $anyInitMap = false;
-        foreach ($this->classes as $cd) {
-            if ($cd->initMapOffset >= 0) { $anyInitMap = true; break; }
-        }
-        if ($anyInitMap) {
-            foreach ($module->functions as $fn) {
-                if ($fn->isExtern || $this->initReadsExempt($fn->name)) { continue; }
-                $this->markInitReads($fn->body);
-            }
+        foreach ($module->functions as $fn) {
+            if ($fn->isExtern || $this->initReadsExempt($fn->name)) { continue; }
+            $this->markInitReads($fn->body);
         }
         $statT = \Compile\Stats::begin('  property scan');
         foreach ($module->functions as $fn) {

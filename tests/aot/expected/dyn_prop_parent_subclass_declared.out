@@ -1,4 +1,32 @@
 int(7)
 string(8) "magic:zz"
-NULL
+Undefined property: Plain::$zz
+int(7)
+Undefined property: Plain::$zz
+Undefined property: Plain::$zz
+int(4)
+int(5)
+bool(false)
+bool(false)
+bool(true)
+bool(true)
+Undefined property: Lone::$zz
+Undefined property: Lone::$zz
+Undefined property: Plain::$zz
+Undefined property: Plain::$zz
+int(1)
+bool(false)
+bool(true)
+int(2)
+bool(false)
+bool(true)
+Undefined property: Lone::$zz
+Undefined property: Lone::$zz
+int(1)
+bool(false)
+bool(true)
+int(2)
+bool(false)
+bool(true)
+Undefined property: Plain::$x
 int(7)

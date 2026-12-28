@@ -1972,6 +1972,9 @@ final class DynProp_ extends Node
      *  (or, protected, its hierarchy) — php's visibility rule is per call site. */
     public string $scope = '';
 
+    /** A plain read ({@see PropertyAccess_::$initCheck}). Appended: layout. */
+    public bool $initCheck = false;
+
     public function accept(EmitVisitor $v): string
     {
         return $v->visitDynProp($this);
