@@ -157,6 +157,12 @@ final class VivifyRefArgs implements Pass
     /** @var array<string, bool> every local the current function reads */
     private array $reads = [];
 
+    /** @var array<string, true> locals written so far, in source order, in the current function */
+    private array $written = [];
+
+    /** @var array<string, true> locals handed to a by-reference parameter before any write of them */
+    private array $early = [];
+
     /** @var array<string, true> locals php auto-vivifies as an ARRAY (`$x[] = v`) */
     private array $autoviv = [];
 
@@ -772,6 +778,9 @@ final class VivifyRefArgs implements Pass
         $this->holds = [];
         $this->slotHolds = [];
         $this->reads = [];
+        $this->written = [];
+        $this->early = [];
+        foreach ($fn->params as $p) { $this->written[$p->name] = true; }
         $this->walk($fn->body);
         if ($this->slotHolds !== []) {
             // a by-ref foreach variable is rebound to each element slot: it is a reference already
@@ -807,7 +816,10 @@ final class VivifyRefArgs implements Pass
                 // is a null, so a real value is never retyped out from under
                 // its own stores.
                 $this->retypeNullInits($fn->body, $name, $declared);
-                continue;
+                if (!isset($this->early[$name])) { continue; }
+                // `fill($m); read $m;` on one path, `$m = …` on another: no store reaches that read, so the
+                // local is php's null there and needs the entry init, a cell (the callee and the stores differ)
+                $declared = Type::cell();
             }
             $init = new StoreLocal($name, new NullConst(Type::null_()), $declared);
             $init->declaredType = $declared;
@@ -1077,7 +1089,18 @@ final class VivifyRefArgs implements Pass
                 $this->holdAnyStoring($iv->args);
             }
         }
+        if ($n instanceof \Compile\Mir\Foreach_) {
+            $this->written[$n->valueVar] = true;
+            if ($n->keyVar !== null) { $this->written[$n->keyVar] = true; }
+        } elseif ($n instanceof \Compile\Mir\TryCatch_) {
+            foreach ($n->catches as $c) { if ($c->var !== null) { $this->written[$c->var] = true; } }
+        } elseif ($n instanceof \Compile\Mir\StaticLocalDecl_) {
+            $this->written[$n->name] = true;
+        } elseif ($n instanceof \Compile\Mir\RefAlias_ || $n instanceof \Compile\Mir\RefBind_ || $n instanceof \Compile\Mir\RefAddr_) {
+            $this->written[$n->target] = true;
+        }
         foreach (Walk::children($n) as $c) { $this->walk($c); }
+        if ($k === Node::KIND_STORE_LOCAL) { $this->written[$this->asStoreLocal($n)->name] = true; }
     }
 
     /**
@@ -1130,6 +1153,7 @@ final class VivifyRefArgs implements Pass
             if ($a->kind !== Node::KIND_LOAD_LOCAL) { continue; }
             $ll = $this->asLoadLocal($a);
             if ($ll->name !== 'this' && $this->storesAt($fnName, $pi, $method)) { $this->holds[$ll->name] = true; }
+            if (!isset($this->written[$ll->name])) { $this->early[$ll->name] = true; }
             if (isset($this->candidates[$ll->name])) { continue; }
             // an undefined variable is null, which such a parameter refuses (TypeError): a cell slot, so the
             // call site's own check sees the null instead of a zero of the parameter's type
