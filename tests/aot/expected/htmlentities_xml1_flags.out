@@ -1,0 +1,18 @@
+compat: é © € '&quot;&lt;&gt;&amp; 😀
+compat, html 4.01: &eacute; &copy; &euro; '&quot;&lt;&gt;&amp; 😀
+compat, xhtml: &eacute; &copy; &euro; '&quot;&lt;&gt;&amp; 😀
+quotes: é © € &apos;&quot;&lt;&gt;&amp; 😀
+quotes, html 4.01: &eacute; &copy; &euro; &#039;&quot;&lt;&gt;&amp; 😀
+quotes, xhtml: &eacute; &copy; &euro; &#039;&quot;&lt;&gt;&amp; 😀
+noquotes: é © € '"&lt;&gt;&amp; 😀
+noquotes, html 4.01: &eacute; &copy; &euro; '"&lt;&gt;&amp; 😀
+noquotes, xhtml: &eacute; &copy; &euro; '"&lt;&gt;&amp; 😀
+&amp;eacute; &apos; &amp; &#39;
+&amp;eacute; &apos; &amp; &lt; &gt; &quot; &#39; &amp;foo;
+&eacute; &apos; &amp; &lt; &gt; &quot; &#39; &amp;foo;
+&eacute; &amp;apos; &amp; &lt; &gt; &quot; &#39; &amp;foo;
+string(0) ""
+string(7) "�&lt;"
+string(4) "&lt;"
+string(5) "plain"
+string(2) "é"

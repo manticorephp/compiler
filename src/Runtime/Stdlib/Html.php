@@ -548,7 +548,7 @@ function __mc_hs_entity(string $ch, int $flags): string
     if ($ch === "<") { return "&lt;"; }
     if ($ch === ">") { return "&gt;"; }
     if ($ch === "\"") { return ($flags & 2) !== 0 ? "&quot;" : "\""; }
-    if ($ch === "'") { return ($flags & 1) !== 0 ? "&#039;" : "'"; }
+    if ($ch === "'") { return ($flags & 1) === 0 ? "'" : (($flags & 48) === 16 ? "&apos;" : "&#039;"); }
     return $ch;
 }
 
@@ -653,7 +653,7 @@ function htmlspecialchars_decode(string $string, int $flags = 3): string
  * UTF-8 (php's default since 5.4), validated as htmlspecialchars validates it:
  * an invalid sequence is dropped (ENT_IGNORE), becomes U+FFFD (ENT_SUBSTITUTE)
  * or empties the whole result. Under any other encoding the high bytes pass
- * through and only the ASCII specials are escaped.
+ * through and only the ASCII specials are escaped, as they are under ENT_XML1.
  */
 function htmlentities(string $string, int $flags = 11, string $encoding = "UTF-8", bool $double_encode = true): string
 {
@@ -672,6 +672,7 @@ function htmlentities(string $string, int $flags = 11, string $encoding = "UTF-8
     $n = \strlen($string);
     $utf8 = $encoding === 'UTF-8' || $encoding === '' || \strcasecmp($encoding, 'UTF-8') === 0
         || \strcasecmp($encoding, 'UTF8') === 0;
+    $xml = ($flags & 48) === 16;   // ENT_XML1: XML names only the five specials
     $out = "";
     $from = 0;   // first byte not yet appended
     $i = 0;
@@ -699,7 +700,7 @@ function htmlentities(string $string, int $flags = 11, string $encoding = "UTF-8
                 continue;
             }
             $ch = \substr($string, $i, $len);
-            if (isset($tab[$ch])) { $rep = "&" . $tab[$ch] . ";"; }
+            if (!$xml && isset($tab[$ch])) { $rep = "&" . $tab[$ch] . ";"; }
         } else {
             if ($b === 38 && !$double_encode && \__mc_hs_entity_end($string, $i, $n, $flags & 48) > 0) {
                 $i = $i + 1;

@@ -2414,26 +2414,55 @@ class SplObjectStorage implements Countable, SeekableIterator, ArrayAccess
     /** @var int[] */
     private array $__order = [];
     private int $__pos = 0;
+    /** @var array<string, int> a subclass's getHash() => the slot of the object stored under it */
+    private array $__slots = [];
+    private int $__nextSlot = 0;
+
+    /**
+     * The key `$object` has in the arrays above: its id, or in a subclass, which may override
+     * getHash(), the slot its hash has. -1 for a hash with no slot, unless `$add` gives it one.
+     */
+    private function __mcSlot(object $object, bool $add = false): int
+    {
+        if (\get_class($this) === 'SplObjectStorage') { return \spl_object_id($object); }
+        $hash = $this->getHash($object);
+        if (isset($this->__slots[$hash])) { return $this->__slots[$hash]; }
+        if (!$add) { return -1; }
+        $slot = $this->__nextSlot;
+        $this->__nextSlot = $slot + 1;
+        $this->__slots[$hash] = $slot;
+        return $slot;
+    }
 
     public function attach(object $object, mixed $info = null): void
     {
-        $id = \spl_object_id($object);
-        if (!isset($this->__objects[$id])) { $this->__order[] = $id; }
-        $this->__objects[$id] = $object;
+        $id = $this->__mcSlot($object, true);
+        // An object that hashes like a stored one only replaces its info, as in php.
+        if (!isset($this->__objects[$id])) {
+            $this->__order[] = $id;
+            $this->__objects[$id] = $object;
+        }
         $this->__infos[$id] = $info;
     }
 
     public function detach(object $object): void
     {
-        $id = \spl_object_id($object);
-        if (!isset($this->__objects[$id])) { return; }
+        if (\get_class($this) === 'SplObjectStorage') {
+            $id = \spl_object_id($object);
+            if (!isset($this->__objects[$id])) { return; }
+        } else {
+            $hash = $this->getHash($object);
+            if (!isset($this->__slots[$hash])) { return; }
+            $id = $this->__slots[$hash];
+            unset($this->__slots[$hash]);
+        }
         unset($this->__objects[$id], $this->__infos[$id]);
         $this->__order = \array_values(\array_filter($this->__order, static fn (int $x): bool => $x !== $id));
     }
 
     public function contains(object $object): bool
     {
-        return isset($this->__objects[\spl_object_id($object)]);
+        return isset($this->__objects[$this->__mcSlot($object)]);
     }
 
     public function addAll(SplObjectStorage $storage): int
@@ -2453,7 +2482,7 @@ class SplObjectStorage implements Countable, SeekableIterator, ArrayAccess
     public function removeAllExcept(SplObjectStorage $storage): int
     {
         foreach ($this->__order as $id) {
-            if (!isset($storage->__objects[$id])) { $this->detach($this->__objects[$id]); }
+            if (!isset($storage->__objects[$storage->__mcSlot($this->__objects[$id])])) { $this->detach($this->__objects[$id]); }
         }
         return \count($this->__order);
     }
@@ -2512,7 +2541,7 @@ class SplObjectStorage implements Countable, SeekableIterator, ArrayAccess
 
     public function offsetGet(mixed $object): mixed
     {
-        $id = \spl_object_id($object);
+        $id = $this->__mcSlot($object);
         if (!isset($this->__objects[$id])) {
             throw new UnexpectedValueException('Object not found');
         }
