@@ -1,0 +1,37 @@
+k3 ab1
+k3 cd1
+k4 xyz1
+n1x3
+n1x1
+4
+n0x4
+n0x2
+6
+p:Q12
+p:Q1
+m:BQ1
+m:AQ1
+k3=ab1
+k3=cd1
+h=v1
+h=u1
+k3=ab1
+k3=cd1
+k3:cd1,ab1 
+k3ab1
+k3cd1
+k3ab1
+k3cd1
+k3ab1
+k3cd1
+k3ab1
+k3cd1
+k3ab1
+k3cd1
+ak3ab1
+ak3cd1
+k3&ab1
+k3&cd1
+k3 ab1,cd1
+n new
+flat

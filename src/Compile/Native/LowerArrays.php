@@ -2341,7 +2341,7 @@ trait LowerArrays
         $w = $this->slotWord($n->value, $slot);
         $inner = $base->type->isArray() ? $base->type->element : null;
         if ($slot === 'a' && $inner !== null && $inner->isArray() && $inner->element !== null && self::kind($n->value->type) === 'a'
-            && self::cellElems($n->value->type) && self::typedElems($inner)) {
+            && self::typedElems($inner) && self::cellsBelow($n->value->type, $inner)) {
             // a cell list into a slot whose arrays hold one class (`array<string, bool[]>`, `T[][]`): converted, as a
             // typed parameter converts it, so a later typed read of the element is not a cell word
             $t = $this->typedConv($w, $inner, $this->convPre($inner), $this->lit(' given'));
@@ -2771,7 +2771,7 @@ trait LowerArrays
             $this->rejectNode($n);
         }
         $r = $this->expr($v);
-        if (self::cellElems($v->type) && self::typedElems($n->type) && isset($this->ownLocals[$n->name]) && !($v instanceof ArrayLit && $v->elements === [])) {
+        if (self::typedElems($n->type) && self::cellsBelow($v->type, $n->type) && isset($this->ownLocals[$n->name]) && !($v instanceof ArrayLit && $v->elements === [])) {
             // a cell-element array into a typed-element local (`/** @var string[] $t */ $t = mixed_array()`): the
             // elements converted into a fresh buffer of the local's class (php's values are typeless; LLVM rebuilds too)
             $t = $this->typedConv($r, $n->type, $this->convPre($n->type), $this->lit(' given'));
@@ -2803,7 +2803,7 @@ trait LowerArrays
             $this->ownOp($n->ownNew);
             return $l;
         }
-        if (self::cellElems($v->type) && self::typedElems($n->type) && !($v instanceof ArrayLit && $v->elements === [])) {
+        if (self::typedElems($n->type) && self::cellsBelow($v->type, $n->type) && !($v instanceof ArrayLit && $v->elements === [])) {
             $this->reject('store of' . $v->type->toString() . ' into the borrowed typed-element local $' . $n->name, $n->type->toString());
         }
         $this->elemReadCoOwn($v, $n->name, $r);

@@ -2787,8 +2787,8 @@ final class Lower
             // `return null` from a `?array` function: the null buffer (ponytail: the empty array's word, `[] === null` ceiling)
             $r = $this->kInt(0);
         } elseif ($k === 'a' && self::kind($v->type) === 'a' && self::typedElems($this->fd->returnType)
-            && ($v->type->element === null || $v->type->element->kind === Type::KIND_UNKNOWN || self::cellElems($v->type))) {
-            // an array of unknown / cell elements out of a typed-element function (`/** @return Node[] */ … return $n->children();`
+            && self::cellsBelow($v->type, $this->fd->returnType)) {
+            // an array of unknown / cell elements (at any level) out of a typed-element function (`/** @return Node[] */ … return $n->children();`
             // over overrides answering typed and cell-element arrays): converted to the declared class, a +1 of its own
             $a = $this->expr($v);
             $r = $this->typedConv($a, $this->fd->returnType, $this->convPre($this->fd->returnType, 'Return value'), $this->lit(' returned'));
@@ -5365,10 +5365,10 @@ final class Lower
         $this->refCheck($post, $top, $n->ownLive);
         $this->truncTmp($mark);
         $this->releaseArgs($n->args, $args);
-        if (!RefPlan::retBox($fd) && $rk === 'a' && self::kind($n->type) === 'a' && self::cellElems($fd->returnType) && self::typedElems($n->type)) {
+        if (!RefPlan::retBox($fd) && $rk === 'a' && self::kind($n->type) === 'a' && self::typedElems($n->type) && self::cellsBelow($fd->returnType, $n->type)) {
             // a callee whose body answers cell elements (stdlib `range(): array`) where the front end typed the call's
             // elements (`vec[int]`, builtinReturnType): converted, as a cell array into a typed local is
-            $t = $this->call(ArrayRuntime::TYPED, [$d, $this->kInt(self::hintOf($n->type->element ?? Type::cell())), $this->convPre($n->type), $this->lit(' given')], 'i');
+            $t = $this->typedConv($d, $n->type, $this->convPre($n->type), $this->lit(' given'));
             $this->checkExc($this->stmtLive);
             $this->arrRelease($d);
             return $t;

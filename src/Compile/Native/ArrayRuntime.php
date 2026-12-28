@@ -2321,6 +2321,12 @@ final class ArrayRuntime
         $b->at($conv);
         $b->call(self::RETAIN, [$a], false);
         $c = $b->call(self::CELLIFY, [$a]);
+        $cells = $b->block();
+        $raw = $b->block();
+        $b->cbr('eq', $hint, MemoryAbi::ARRAY_ELEM_HINT_CELL, true, $cells, $raw);
+        $b->at($cells);
+        $b->ret($c);
+        $b->at($raw);
         $flags = $b->ld($c, MemoryAbi::ARRAY_FLAGS_OFFSET);
         $len = $b->call(self::LIVE_LEN, [$c]);
         $h = self::hashed($b, $c);

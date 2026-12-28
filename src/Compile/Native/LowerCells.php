@@ -1925,8 +1925,9 @@ trait LowerCells
     /**
      * Array `$a` (borrowed) converted to {@see typedElems} type `$t`: {@see ArrayRuntime::TYPED}, or TYPED_DEEP over the
      * level hints of a nested one (`array<string, int[]>`: ARR, INT). +1, or 0 with php's TypeError (`$site` . type . `$suffix`).
+     * `$cells`: the arrays below that `$t` types cell-elemented have their raw elements boxed too.
      */
-    private function typedConv(int $a, Type $t, int $site, int $suffix): int
+    private function typedConv(int $a, Type $t, int $site, int $suffix, bool $cells = false): int
     {
         /** @var int[] $hints */
         $hints = [];
@@ -1934,6 +1935,9 @@ trait LowerCells
             $hints[] = MemoryAbi::ARRAY_ELEM_HINT_ARR;
         }
         $hints[] = self::hintOf($el ?? Type::cell());
+        if ($cells && $el !== null && $el->kind === Type::KIND_ARRAY) {
+            $hints[] = MemoryAbi::ARRAY_ELEM_HINT_CELL;
+        }
         if (\count($hints) === 1) {
             return $this->call(ArrayRuntime::TYPED, [$a, $this->kInt($hints[0]), $site, $suffix], 'i');
         }

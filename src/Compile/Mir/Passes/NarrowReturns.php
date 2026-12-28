@@ -572,7 +572,13 @@ final class NarrowReturns implements Pass
             }
             if (!$keyFix && !$refine
                 && ($result->element === null || $result->element->kind !== Type::KIND_CELL)) {
-                return false;
+                // The cell correction below the top level: `@return array<string, string[]>` over a body whose lists
+                // hold cells (`array_merge($out[$k] ?? [], [$s])`) had callers read the tagged words as strings.
+                $deep = $rt->element === null || $result->element === null ? null
+                    : $this->widenNested($rt->element, $result->element);
+                if ($deep === null) { return false; }
+                $fn->returnType = $rt->withElement($deep);
+                return true;
             }
             if (!$keyFix && !$refine
                 && $rt->element !== null && $rt->element->kind === $result->element->kind) {
@@ -766,6 +772,21 @@ final class NarrowReturns implements Pass
             if ($key === null || !$this->isConcreteElem($key)) { return false; }
         }
         return true;
+    }
+
+    /**
+     * The claimed container `$claim` with its element widened to a cell at the level where the body's `$got` holds
+     * cells, or null when no level contradicts it. Monotone: a widened level is a cell and never moves again.
+     */
+    private function widenNested(Type $claim, Type $got): ?Type
+    {
+        if (!$claim->isArray() || !$got->isArray() || $claim->isShape()) { return null; }
+        $ce = $claim->element;
+        $ge = $got->element;
+        if ($ce === null || $ge === null || $ce->kind === Type::KIND_CELL) { return null; }
+        if ($ge->kind === Type::KIND_CELL) { return $claim->withElement($ge); }
+        $deep = $this->widenNested($ce, $ge);
+        return $deep === null ? null : $claim->withElement($deep);
     }
 
     /** An UNKNOWN anywhere in the element / key chain of an array type. */
