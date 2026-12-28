@@ -36,7 +36,7 @@ function write(
 }
 
 // NBE_MEM_TRACE (Compile\Native\MemTrace): malloc's live bytes. Darwin only; `$zone` 0 = every zone.
-#[Library('c'), Symbol('malloc_zone_statistics')]
+#[Library('c'), Symbol('malloc_zone_statistics'), \Ffi\Weak]
 function malloc_zone_statistics(#[CType('size_t')] int $zone, \Ffi\Ptr $stats): void
 {
 }

@@ -64,7 +64,7 @@ final class Target
      */
     public static function lacks(string $sym): bool
     {
-        return \in_array($sym, self::$linux ? ['kqueue', 'kevent', '__error'] : ['epoll_create1', 'epoll_ctl', 'epoll_wait', 'signalfd', 'sendfile64', '__errno_location'], true);
+        return \in_array($sym, self::$linux ? ['kqueue', 'kevent', '__error', 'malloc_zone_statistics'] : ['epoll_create1', 'epoll_ctl', 'epoll_wait', 'signalfd', 'sendfile64', '__errno_location'], true);
     }
 
     /** getrusage ru_maxrss unit: bytes on Darwin, KiB on Linux. */
