@@ -43,3 +43,47 @@ var_dump($p);
 var_dump($b);
 print_r(get_object_vars($p));
 echo "\n";
+
+// Static cells: the library owns them, the application reads and writes their representation.
+Acme\Registry::touch('x');
+echo Acme\Registry::$hits, ' ', Acme\Registry::$tag, ' ', Acme\Registry::$ratio, ' ';
+var_dump(Acme\Registry::$on, Acme\Registry::$maybe, Acme\Registry::$loose, isset(Acme\Registry::$unset));
+Acme\Registry::$hits = 20;
+Acme\Registry::$unset = 4;
+Acme\Registry::touch('y');
+echo Acme\Registry::$hits, ' ', Acme\SubRegistry::$hits, ' ', Acme\Registry::$unset, "\n";
+echo implode(',', Acme\Registry::$names), "\n";
+
+// A normal property beside a promoted one.
+$m = new Acme\Mixed_(7);
+echo $m->dump(), ' ', $m->first, $m->second, $m->third, $m->fourth, $m->fifth, "\n";
+
+// Property defaults, on the library class and on subclasses declared here.
+class AppDefaults extends Acme\Defaults
+{
+    public int $own = 1;
+}
+
+class AppMore extends Acme\MoreDefaults
+{
+    public $untyped = 'mine';
+}
+
+class AppMixed extends Acme\Mixed_
+{
+}
+
+$d = new Acme\Defaults();
+echo $d->show(), "\n";
+$a = new AppDefaults();
+echo $a->show(), ' ', $a->own, ' ', $a->n, ' ', $a->s, "\n";
+$am = new AppMore();
+echo $am->show(), ' ', $am->more, "\n";
+echo (new AppMixed())->dump(), "\n";
+
+// A redeclaration without a default wins over the library's default.
+class AppBare extends Acme\Defaults
+{
+    public $untyped;
+}
+var_dump((new AppBare())->untyped);
