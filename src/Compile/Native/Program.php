@@ -1380,6 +1380,9 @@ final class Program
         if (!isset(Optimize::$off['ifconv'])) {
             $lf = IfConvert::run($lf);
         }
+        if (!isset(Optimize::$off['fuse'])) {
+            $lf = Fuse::run($lf);
+        }
         $dump = (string)\getenv('NBE_DUMP_LIR');
         if ($dump !== '' && \str_starts_with($dump, $lf->symbol . '=')) {
             // debug: the optimized LIR of one function as selection receives it, for NBE_RA_BENCH (debugging.md)
@@ -2583,7 +2586,7 @@ final class Program
             Optimize::run($lf);
             $dig = \md5($dig . PartCache::encodeLir($lf));
             $t0 = \hrtime(true);
-            $lf = IfConvert::run($lf);
+            $lf = Fuse::run(IfConvert::run($lf));
             $t1 = \hrtime(true);
             self::addUs('ifconv', \intdiv($t1 - $t0, 1000));
             $t0 = $t1;

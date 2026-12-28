@@ -208,6 +208,15 @@ final class AsmText
             case 'ldrbx':
             case 'strbx':
                 return "\t" . \substr($op, 0, 4) . ' w' . $r[0] . ', [' . self::xs($r[1]) . ', ' . $x(2) . ']';
+            case 'addl':
+                return "\tadd " . $x(0) . ', ' . $x(1) . ', ' . $x(2) . ', lsl #' . $in->imm;
+            case 'ldrx':
+            case 'strx':
+            case 'ldrdx':
+            case 'strdx':
+                return "\t" . \substr($op, 0, 3) . ' ' . (\strlen($op) === 5 ? 'd' . $r[0] : $x(0)) . ', [' . self::xs($r[1]) . ', ' . $x(2) . ($in->imm === 3 ? ', lsl #3]' : ']');
+            case 'ubfx':
+                return "\tubfx " . $x(0) . ', ' . $x(1) . ', #' . ($in->imm & 63) . ', #' . ($in->imm >> 8);
             case 'ldrd':
             case 'strd':
                 return "\t" . \substr($op, 0, 3) . ' d' . $r[0] . ', [' . self::xs($r[1]) . ', #' . $in->imm . ']';

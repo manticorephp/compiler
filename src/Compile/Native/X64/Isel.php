@@ -637,6 +637,19 @@ final class Isel
             $this->writeBack($op->dst, $d);
             return;
         }
+        if ($o === 'addl' || $o === 'ldx' || $o === 'ldfx') {
+            $a = $this->src($op->srcs[0], self::RAX);
+            $x = $this->src($op->srcs[1], self::RDX);
+            $d = $this->dstReg($op->dst);
+            $this->i($o === 'addl' ? 'leax' : ($o === 'ldx' ? 'ldx' : 'ldsdx'), [$d, $a, $x], $op->imm);
+            $this->writeBack($op->dst, $d);
+            return;
+        }
+        if ($o === 'stx' || $o === 'stfx') {
+            $v = $this->src($op->srcs[0], $o === 'stx' ? self::RAX : 0);
+            $this->i($o === 'stx' ? 'stx' : 'stsdx', [$v, $this->src($op->srcs[1], self::R11), $this->src($op->srcs[2], self::RDX)], $op->imm);
+            return;
+        }
         if ($o === 'stb') {
             if (\count($op->srcs) === 3) {
                 $a = $this->indexed($this->src($op->srcs[1], self::R11), $op->srcs[2]);

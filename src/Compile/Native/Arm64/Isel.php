@@ -677,6 +677,24 @@ final class Isel
             $this->writeBack($op->dst, $d);
             return;
         }
+        if ($o === 'addl' || $o === 'ldx' || $o === 'ldfx' || $o === 'bfx') {
+            // (made by Fuse for this target: no displacement, a load's shift is 0 or 3)
+            $a = $this->src($op->srcs[0], 16);
+            $x = $o === 'bfx' ? -1 : $this->src($op->srcs[1], 17);
+            $d = $this->dstReg($op->dst);
+            if ($o === 'bfx') {
+                $this->i('ubfx', [$d, $a], $op->imm);
+            } else {
+                $this->i($o === 'addl' ? 'addl' : ($o === 'ldx' ? 'ldrx' : 'ldrdx'), [$d, $a, $x], $op->imm);
+            }
+            $this->writeBack($op->dst, $d);
+            return;
+        }
+        if ($o === 'stx' || $o === 'stfx') {
+            $v = $this->src($op->srcs[0], $o === 'stx' ? 16 : 0);
+            $this->i($o === 'stx' ? 'strx' : 'strdx', [$v, $this->src($op->srcs[1], 17), $this->src($op->srcs[2], 8)], $op->imm);
+            return;
+        }
         if ($o === 'stb') {
             if (\count($op->srcs) === 3) {
                 $this->i('strbx', [$this->src($op->srcs[0], 16), $this->src($op->srcs[1], 17), $this->src($op->srcs[2], 8)]);

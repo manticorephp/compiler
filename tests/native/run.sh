@@ -122,6 +122,7 @@ dyn=0
 if [ -z "$filter" ] && [ -z "$linux" ] && [ -z "$arch" ] && [ "${NBE_SCALING:-1}" != 0 ]; then
   MC="$mc" bash "$root/tests/native/dyn_size.sh" || dyn=1
   MC="$mc" bash "$root/tests/native/arm_size.sh" || dyn=1
+  MC="$mc" bash "$root/tests/native/loop_addr_size.sh" || dyn=1
   MC="$mc" bash "$root/tests/native/dyn_share_size.sh" || dyn=1
   MC="$mc" bash "$root/tests/native/dyn_prelude_size.sh" || dyn=1
   MC="$mc" bash "$root/tests/native/dyn_lazy_size.sh" || dyn=1

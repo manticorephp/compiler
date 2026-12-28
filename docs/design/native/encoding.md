@@ -94,6 +94,9 @@ Complete op table (`r`: x registers unless noted; `s` = `xs` prints `sp` for 31,
 | `scvtf` / `fcvtzs` | [d, n] mixed | | int to double / double to int (toward zero, saturating) | `9E620000` `9E780000` |
 | `fcmp` / `fcmpz` | [n, m] / [n] (d) | | `fcmp dn, dm` / `fcmp dn, #0.0` | `1E602000` `1E602008` |
 | `ldrb` `strb` | [t, n] | imm12 | `ldrb/strb wt, [xn, #imm]` (byte, zero-extended) | `39400000` `39000000` |
+| `ldrx` `strx` `ldrdx` `strdx` | [t, n, m] | shift 0 or 3 | `ldr/str xt, [xn, xm{, lsl #3}]`, `dt` for the `d` pair (`Fuse`) | `F8606800` `F8206800` `FC606800` `FC206800` |
+| `addl` | [d, n, m] | shift | `add xd, xn, xm, lsl #imm` (`Fuse`) | `8B000000` |
+| `ubfx` | [d, n] | lsb \| width << 8 | `ubfx xd, xn, #lsb, #width` (`Fuse`) | `D3400000` |
 | `ldrd` `strd` | [t (d), n] | multiple of 8, 0..32760 | `ldr/str dt, [xn, #imm]` | `FD400000` `FD000000` |
 | `brk` | | imm16 | `brk #imm` | `D4200000` |
 

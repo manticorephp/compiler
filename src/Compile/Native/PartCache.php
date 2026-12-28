@@ -177,7 +177,7 @@ final class PartCache
         'umulh' => 'umulh', 'msub' => 'msub', 'shr' => 'shr', 'smod2' => 'smod2', 'shl' => 'shl', 'sar' => 'sar',
         'div' => 'div', 'mod' => 'mod', 'neg' => 'neg', 'not' => 'not', 'bnot' => 'bnot', 'cset' => 'cset', 'sel' => 'sel', 'eqany' => 'eqany',
         'veqw' => 'veqw', 'vfindb' => 'vfindb', 'vhighb' => 'vhighb', 'vcntb' => 'vcntb', 'vsetb' => 'vsetb', 'vrepb' => 'vrepb', 'vflipb' => 'vflipb', 'vrev16b' => 'vrev16b', 'vtbl64b' => 'vtbl64b',
-        'vtbl128b' => 'vtbl128b', 'crc32' => 'crc32',
+        'vtbl128b' => 'vtbl128b', 'crc32' => 'crc32', 'addl' => 'addl', 'ldx' => 'ldx', 'stx' => 'stx', 'ldfx' => 'ldfx', 'stfx' => 'stfx', 'bfx' => 'bfx',
         'fconst' => 'fconst', 'fadd' => 'fadd', 'fsub' => 'fsub', 'fmul' => 'fmul', 'fdiv' => 'fdiv',
         'fneg' => 'fneg', 'fabs' => 'fabs', 'fsqrt' => 'fsqrt', 'frintm' => 'frintm', 'frintp' => 'frintp',
         'i2f' => 'i2f', 'f2i' => 'f2i', 'bitsf' => 'bitsf', 'fbits' => 'fbits', 'ld' => 'ld', 'st' => 'st',

@@ -15,7 +15,7 @@ use Compile\Native\Reloc;
 final class Encoder implements CodeEncoder
 {
     /** the op names the encoder's switch dispatches on, as small ints (a switch over strings compares loosely, case by case) */
-    private const OPS = ['mov' => 1, 'movi' => 2, 'zero' => 3, 'imul' => 4, 'cqo' => 5, 'setcc' => 6, 'movzxb' => 7, 'cmov' => 8, 'btc' => 9, 'btr' => 10, 'calli' => 11, 'ret' => 12, 'ud2' => 13, 'push' => 14, 'pop' => 15, 'ld' => 16, 'st' => 17, 'lea' => 18, 'ldb' => 19, 'stb' => 20, 'ldsd' => 21, 'stsd' => 22, 'cvtsi2sd' => 23, 'cvttsd2si' => 24, 'movq_xr' => 25, 'movq_rx' => 26, 'roundsd' => 27, 'pmovmskb' => 28, 'pshufd' => 29, 'movdqu_ld' => 30, 'movdqu_st' => 31, 'bsf' => 32, 'pshuflw' => 33, 'pshufhw' => 34, 'psrlwi' => 35, 'psllwi' => 36];
+    private const OPS = ['mov' => 1, 'movi' => 2, 'zero' => 3, 'imul' => 4, 'cqo' => 5, 'setcc' => 6, 'movzxb' => 7, 'cmov' => 8, 'btc' => 9, 'btr' => 10, 'calli' => 11, 'ret' => 12, 'ud2' => 13, 'push' => 14, 'pop' => 15, 'ld' => 16, 'st' => 17, 'lea' => 18, 'ldb' => 19, 'stb' => 20, 'ldsd' => 21, 'stsd' => 22, 'cvtsi2sd' => 23, 'cvttsd2si' => 24, 'movq_xr' => 25, 'movq_rx' => 26, 'roundsd' => 27, 'pmovmskb' => 28, 'pshufd' => 29, 'movdqu_ld' => 30, 'movdqu_st' => 31, 'bsf' => 32, 'pshuflw' => 33, 'pshufhw' => 34, 'psrlwi' => 35, 'psllwi' => 36, 'ldx' => 37, 'stx' => 38, 'leax' => 39, 'ldsdx' => 40, 'stsdx' => 41];
     /** @var list<int> relocations of the last {@see encode}: byte offset, target symbol, type (parallel lists) */
     private array $relocOff = [];
     /** @var list<string> */
@@ -171,6 +171,26 @@ final class Encoder implements CodeEncoder
         return $s . \chr(0x80 | $r | ($rm & 7)) . $sib . \pack('V', $disp & 0xFFFFFFFF);
     }
 
+    /** `reg` and `[r1 + r2 * 2^s + disp]` (`$imm` = s | disp << 4); r2 is never rsp. @param int[] $r */
+    private static function sib(string $pre, bool $w, string $opc, array $r, int $imm): string
+    {
+        $disp = $imm >> 4;
+        if ($disp < -2147483648 || $disp > 2147483647) {
+            throw new \LogicException("displacement out of range: $disp");
+        }
+        $rex = 0x40 | ($w ? 8 : 0) | (($r[0] >> 3) << 2) | (($r[2] >> 3) << 1) | ($r[1] >> 3);
+        $s = $pre . ($rex !== 0x40 ? \chr($rex) : '') . $opc;
+        $reg = ($r[0] & 7) << 3;
+        $sib = \chr((($imm & 3) << 6) | (($r[2] & 7) << 3) | ($r[1] & 7));
+        if ($disp === 0 && ($r[1] & 7) !== 5) {
+            return $s . \chr($reg | 4) . $sib;
+        }
+        if ($disp >= -128 && $disp <= 127) {
+            return $s . \chr(0x44 | $reg) . $sib . \chr($disp & 0xFF);
+        }
+        return $s . \chr(0x84 | $reg) . $sib . \pack('V', $disp & 0xFFFFFFFF);
+    }
+
     private static function inst(Inst $in): string
     {
         $r = $in->r;
@@ -284,6 +304,16 @@ final class Encoder implements CodeEncoder
                 return self::e("\xF2", false, "\x0F\x70", $r[0], $r[1]) . \chr($imm & 0xFF);
             case 34:
                 return self::e("\xF3", false, "\x0F\x70", $r[0], $r[1]) . \chr($imm & 0xFF);
+            case 37:
+                return self::sib('', true, "\x8B", $r, $imm);
+            case 38:
+                return self::sib('', true, "\x89", $r, $imm);
+            case 39:
+                return self::sib('', true, "\x8D", $r, $imm);
+            case 40:
+                return self::sib("\xF2", false, "\x0F\x10", $r, $imm);
+            case 41:
+                return self::sib("\xF2", false, "\x0F\x11", $r, $imm);
             case 35:
             case 36:
                 // psrlw / psllw xmm, imm8 (66 0F 71 /2, /6)

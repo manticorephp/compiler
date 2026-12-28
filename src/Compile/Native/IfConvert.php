@@ -73,7 +73,7 @@ final class IfConvert
     }
 
     /** `$f` with blocks of its own (the ops, never written in place, are shared). */
-    private static function copy(LirFunc $f): LirFunc
+    public static function copy(LirFunc $f): LirFunc
     {
         $g = new LirFunc($f->name, $f->symbol);
         foreach ($f->blocks as $b) {

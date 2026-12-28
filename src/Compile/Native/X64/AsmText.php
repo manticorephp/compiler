@@ -75,6 +75,13 @@ final class AsmText
         return $size . ' ptr [' . self::R64[$base] . $d . ']';
     }
 
+    /** `[base + index * scale + disp]` ({@see Encoder::sib}) @param int[] $r */
+    private static function sib(array $r, int $imm): string
+    {
+        $d = $imm >> 4;
+        return 'qword ptr [' . self::R64[$r[1]] . ' + ' . self::R64[$r[2]] . ' * ' . (string)(1 << ($imm & 3)) . ($d < 0 ? ' - ' . (string)(-$d) : ' + ' . (string)$d) . ']';
+    }
+
     private function inst(Inst $in): string
     {
         $r = $in->r;
@@ -126,6 +133,16 @@ final class AsmText
                 return "\tmov " . self::mem('qword', $r[1], $in->imm) . ', ' . self::R64[$r[0]];
             case 'lea':
                 return "\tlea " . self::R64[$r[0]] . ', ' . self::mem('qword', $r[1], $in->imm);
+            case 'ldx':
+                return "\tmov " . self::R64[$r[0]] . ', ' . self::sib($r, $in->imm);
+            case 'stx':
+                return "\tmov " . self::sib($r, $in->imm) . ', ' . self::R64[$r[0]];
+            case 'leax':
+                return "\tlea " . self::R64[$r[0]] . ', ' . self::sib($r, $in->imm);
+            case 'ldsdx':
+                return "\tmovsd xmm" . $r[0] . ', ' . self::sib($r, $in->imm);
+            case 'stsdx':
+                return "\tmovsd " . self::sib($r, $in->imm) . ', xmm' . $r[0];
             case 'learip':
                 return "\tlea " . self::R64[$r[0]] . ', [rip + ' . $this->ad->sym($in->sym) . ']';
             case 'ldb':
