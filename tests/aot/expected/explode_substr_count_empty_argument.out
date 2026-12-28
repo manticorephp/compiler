@@ -1,0 +1,13 @@
+2
+2
+explode(): Argument #1 ($separator) must not be empty, use str_split() to split a string into characters
+substr_count(): Argument #2 ($needle) must not be empty
+2
+1
+2
+1
+ValueError
+explode(): Argument #1 ($separator) must not be empty, use str_split() to split a string into characters
+ValueError
+substr_count(): Argument #2 ($needle) must not be empty
+01
