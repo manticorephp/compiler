@@ -52,11 +52,10 @@ relocation is emitted either; the writer would need `ADR_GOT_PAGE` / `LD64_GOT_L
 | `.s` directives | `.section __TEXT,__text`, `.zerofill`, `.subsections_via_symbols` | `.text`, `.section .rodata`, `.data.rel.ro,"aw"`, `.bss` + `.zero`, `.type f,%function`, `.size`, `.note.GNU-stack` | `AsmText::renderElf` |
 | local labels | `L0_5` | `.L0_5` | `AsmText` |
 | variadic args (`dprintf` in the uncaught handler, `snprintf` in `StdRuntime::fmt`: the variadic libc calls) | on the stack | registers (AAPCS64) | `Target::variadicOnStack()` in `Isel::call` |
-| `getrusage` `ru_maxrss` | bytes | KiB | `Runtime::PEAK` multiplies by 1024 |
 | `int` result of libc (`memcmp`) | w0 happens to arrive sign-extended | upper half of x0 is zero | every `int`-returning libc call goes through `LirBuilder::callInt32` (sign-extends w0 on both OSes; AAPCS64 leaves the upper half unspecified) |
 | errno | not used by the runtime | not used | none (`__error` vs `__errno_location` never appears) |
 
-libc calls the runtime makes: `malloc calloc realloc free memcpy memset memcmp write dprintf exit getrusage`.
+libc calls the runtime makes: `malloc calloc realloc free memcpy memset memcmp write dprintf exit`.
 No Darwin-only call exists.
 
 `x18` is the platform register on Darwin and free on Linux; the allocator never hands it out on either (it is

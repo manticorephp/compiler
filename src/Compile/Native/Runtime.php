@@ -10,7 +10,7 @@ use Compile\MemoryAbi;
  * string alloc / refcount / concat / append, int and float formatting, the
  * stdout buffer. Strings use the MemoryAbi header exactly, so the runtime can
  * later move into PHP (the prelude) compiled by this backend. Calls out only to
- * libc (malloc, realloc, free, memcpy, write, snprintf, getrusage).
+ * libc (malloc, realloc, free, memcpy, write, snprintf).
  */
 final class Runtime
 {
@@ -40,7 +40,6 @@ final class Runtime
     public const FLUSH = '__nrt_flush';
     public const WRITE_ALL = '__nrt_write_all';
     public const REPEAT = '__nrt_str_repeat';
-    public const PEAK = '__nrt_peak';
     public const UNCAUGHT = '__nrt_uncaught';
     /** NBE_CHECK: `(msg)` prints `NBE CHECK: <msg>`, the frames above it ({@see CrashTrace::WALK}), and aborts ({@see Program::$check}). */
     public const CHECK_FAIL = '__nrt_check_fail';
@@ -432,16 +431,6 @@ final class Runtime
             $this->writeAll($b);
         } elseif ($name === self::REPEAT) {
             $this->repeat($b);
-        } elseif ($name === self::PEAK) {
-            // ru_maxrss after ru_utime + ru_stime (two 16-byte timevals): bytes on Darwin, KiB on Linux.
-            $buf = $b->call('malloc', [$b->k(144)]);
-            $b->call('getrusage', [$b->k(0), $buf], false);
-            $r = $b->ld($buf, 32);
-            if (Target::maxrssScale() !== 1) {
-                $r = $b->op('mul', $r, $b->k(Target::maxrssScale()));
-            }
-            $b->call('free', [$buf], false);
-            $b->ret($r);
         } elseif ($name === self::UNCAUGHT) {
             $this->uncaught($b);
         } elseif ($name === self::XH_CALL) {

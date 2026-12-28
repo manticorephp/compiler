@@ -97,7 +97,7 @@ final class Lower
 
     /** @var array<string, bool> codegen builtins the native backend lowers itself (their stdlib twins are not compiled) */
     public const BUILTIN_SET = ['Manticore\\wrapping_add' => true, 'Manticore\\wrapping_sub' => true, 'Manticore\\wrapping_mul' => true, 'strlen' => true, 'str_repeat' => true, 'abs' => true, 'sqrt' => true,
-        'floor' => true, 'ceil' => true, 'memory_get_peak_usage' => true, 'count' => true, 'sizeof' => true, 'in_array' => true,
+        'floor' => true, 'ceil' => true, 'count' => true, 'sizeof' => true, 'in_array' => true,
         'array_key_exists' => true, 'implode' => true, 'array_sum' => true, 'intdiv' => true, '__mc_int_div' => true, 'is_int' => true, 'is_float' => true,
         'is_string' => true, 'is_bool' => true, 'is_null' => true, 'is_array' => true, 'get_class' => true, '__mir_return_value_type' => true, 'is_object' => true,
         'ord' => true, 'chr' => true, 'substr' => true, '__ryu_msp' => true, 'intval' => true,
@@ -5546,9 +5546,6 @@ final class Lower
         }
         if ($name === 'set_exception_handler' || $name === 'restore_exception_handler') {
             return $this->exceptionHandler($n);
-        }
-        if ($name === 'memory_get_peak_usage' && $argc <= 1) {
-            return $this->call(Runtime::PEAK, [], 'i');
         }
         if ($argc === 1 && ($name === 'sqrt' || $name === 'floor' || $name === 'ceil')
             || ($name === 'abs' && $argc === 1 && self::kind($a[0]->type) === 'f')) {

@@ -178,7 +178,6 @@ variadic libc call"; `StdRuntime::fmt` is another. Variadic *user* FFI calls are
 | object format | Mach-O (`MachO\ObjectWriter`) | ELF64 ET_REL (`Elf\ObjectWriter`) |
 | global symbol | `_name` | `name` |
 | variadic args on arm64 | stack | registers |
-| `getrusage` `ru_maxrss` | bytes | KiB (`Runtime::PEAK` multiplies by `Target::maxrssScale()` = 1024) |
 | `int` results of libc | upper half of `x0` happens to be sign-extended | upper half zero: every `int` result goes through `callInt32` (sign-extends on both) |
 | `.s` syntax | Apple (`L` labels, `@PAGE`) | GNU as (`.L` labels, `:lo12:`) |
 

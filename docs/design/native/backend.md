@@ -196,14 +196,14 @@ written backwards into the destination) with `itoa` (+ arena twin) built from th
 `ftoa` (+ arena twin) / `out_float` over `Native\FloatRuntime`, `out` / `out_str` /
 `out_int` / `flush` / `write_all` (a 64 KiB stdout buffer in
 `__bss`, flushed when full and by `main` after `__main`; `write(2)`
-loops on short writes), `strtoupper`, `str_repeat`, `peak` (getrusage
-`ru_maxrss`), and the arena: `arena_alloc` (bump in 64 KiB chunks chained and
+loops on short writes), `strtoupper`, `str_repeat`, and the arena:
+`arena_alloc` (bump in 64 KiB chunks chained and
 reused, never freed), `arena_enter` / `arena_leave` (a mark stack in `__bss`),
 `arena_cur` / `arena_used` / `arena_restore`. Every string header field comes
 from `MemoryAbi` (offsets, `STRING_RC_IMMORTAL`, and the literal hash
 `MemoryAbi::stringHash`, now shared with EmitLlvm), so a literal or a runtime
 string has exactly the LLVM path's layout and the helpers can move into PHP
-unchanged. libc calls: malloc, realloc, free, memcpy, memset, write, getrusage; no
+unchanged. libc calls: malloc, realloc, free, memcpy, memset, write; no
 formatter.
 
 ### Strings: fused concat

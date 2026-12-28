@@ -76,12 +76,6 @@ final class Target
         return self::$linux && $sym === 'sendfile64' ? 'sendfile' : $sym;
     }
 
-    /** getrusage ru_maxrss unit: bytes on Darwin, KiB on Linux. */
-    public static function maxrssScale(): int
-    {
-        return self::$linux ? 1024 : 1;
-    }
-
     public static function encoder(): CodeEncoder
     {
         if (self::$x64) {
