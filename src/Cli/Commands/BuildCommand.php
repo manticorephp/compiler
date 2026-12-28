@@ -591,7 +591,10 @@ final class BuildCommand extends Command
                 // Preserve the cache identity before lower_module releases source
                 // contents through its reference parameter.
                 $cacheKey = \Manticore\build_cache_key($sources, $paths, $output, true, [], "", $libStdlib);
+                // a library is always LLVM; an application target after it keeps the requested backend
+                $backend = \Manticore\CompileArgs::$backend;
                 $rc = \Manticore\build_compile_module($sources, $output, true, [], "", $libStdlib, $paths);
+                \Manticore\CompileArgs::$backend = $backend;
                 if ($rc === 0 && !\Manticore\CompileArgs::$checkOnly) { \Manticore\build_cache_store($sources, $paths, $output, true, [], "", $libStdlib, $cacheKey); }
             }
             \Manticore\CompileArgs::$exportTypes = true;

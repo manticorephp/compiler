@@ -2341,7 +2341,7 @@ trait LowerArrays
         $w = $this->slotWord($n->value, $slot);
         $inner = $base->type->isArray() ? $base->type->element : null;
         if ($slot === 'a' && $inner !== null && $inner->isArray() && $inner->element !== null && self::kind($n->value->type) === 'a'
-            && self::cellElems($n->value->type) && self::typedElems($inner)) {
+            && self::typedElems($inner) && self::cellsBelow($n->value->type, $inner)) {
             // a cell list into a slot whose arrays hold one class (`array<string, bool[]>`, `T[][]`): converted, as a
             // typed parameter converts it, so a later typed read of the element is not a cell word
             $t = $this->typedConv($w, $inner, $this->convPre($inner), $this->lit(' given'));
@@ -2771,7 +2771,7 @@ trait LowerArrays
             $this->rejectNode($n);
         }
         $r = $this->expr($v);
-        if (self::cellElems($v->type) && self::typedElems($n->type) && isset($this->ownLocals[$n->name]) && !($v instanceof ArrayLit && $v->elements === [])) {
+        if (self::typedElems($n->type) && self::cellsBelow($v->type, $n->type) && isset($this->ownLocals[$n->name]) && !($v instanceof ArrayLit && $v->elements === [])) {
             // a cell-element array into a typed-element local (`/** @var string[] $t */ $t = mixed_array()`): the
             // elements converted into a fresh buffer of the local's class (php's values are typeless; LLVM rebuilds too)
             $t = $this->typedConv($r, $n->type, $this->convPre($n->type), $this->lit(' given'));
@@ -2803,7 +2803,7 @@ trait LowerArrays
             $this->ownOp($n->ownNew);
             return $l;
         }
-        if (self::cellElems($v->type) && self::typedElems($n->type) && !($v instanceof ArrayLit && $v->elements === [])) {
+        if (self::typedElems($n->type) && self::cellsBelow($v->type, $n->type) && !($v instanceof ArrayLit && $v->elements === [])) {
             $this->reject('store of' . $v->type->toString() . ' into the borrowed typed-element local $' . $n->name, $n->type->toString());
         }
         $this->elemReadCoOwn($v, $n->name, $r);
@@ -3156,11 +3156,7 @@ trait LowerArrays
             $this->reject('foreach key $' . $name, $t->toString());
         }
         if ($this->isRef($name) && $lk === 'c') {
-            // a key variable a dynamic call may take by reference lives in a box: the key (+1) replaces what it holds
-            $v = $this->call(ArrayRuntime::KEY_CELL_AT, [$arr, $i], 'c');
-            $old = $this->cellMark($this->ldw($this->boxAt($name), 0));
-            $this->refPut($name, $v);
-            $this->cellDrop($old);
+            $this->foreachKeyRef($name, $arr, $i);
             return;
         }
         $this->ownOp($fe->ownDropKey);
@@ -3181,6 +3177,26 @@ trait LowerArrays
         $this->start($hk);
         $this->emit(new LirOp('ld', $l, [$e], MemoryAbi::ARRAY_ENTRY_KEY_OFFSET - MemoryAbi::ARRAY_ENTRY_VALUE_OFFSET));
         $this->start($done);
+    }
+
+    /**
+     * A foreach key variable a callee may take by reference (a dynamic call, `bindParam(1, $id)`) lives in a box, which
+     * owns what it holds: the key replaces that with a +1 of its own. `KEY_CELL_AT` answers a string key borrowed from the
+     * array, a wide int in a fresh counted box.
+     */
+    private function foreachKeyRef(string $name, int $arr, int $i): void
+    {
+        $v = $this->call(ArrayRuntime::KEY_CELL_AT, [$arr, $i], 'c');
+        $str = $this->f->newBlock();
+        $own = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$this->aluK('asri', $v, MemoryAbi::CELL_TAG_SHIFT)], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_PTR) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $str->id, $own->id));
+        $this->start($str);
+        $this->cellRetain($v);
+        $this->br($own);
+        $this->start($own);
+        $old = $this->cellMark($this->ldw($this->boxAt($name), 0));
+        $this->refPut($name, $v);
+        $this->cellDrop($old);
     }
 
     /** `foreachBodyMutatesBase`: a by-value loop over a local whose body writes that local's elements. */

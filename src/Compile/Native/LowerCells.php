@@ -468,7 +468,11 @@ trait LowerCells
                 $this->cellRetain($c);
             }
         } elseif ($raw < 0) {
-            // no payload under the box (an enum case's singleton: immortal)
+            // no payload under the box: an enum case's singleton (immortal), or a property only some subclasses declare
+            // (`$n->right` over a `Node`), boxed by the class switch ({@see boxNode}): a borrowed cell
+            if ($v instanceof \Compile\Mir\PropertyAccess_ && !$this->cellOwned($v)) {
+                $this->cellRetain($c);
+            }
         } elseif ($k === Type::KIND_STRING && !$this->own->tempStrOwned($v) && !($v instanceof StringConst)) {
             $this->call(Runtime::RETAIN, [$raw], '');
         } elseif ($k === Type::KIND_ARRAY && !self::freshArr($v)) {
@@ -497,13 +501,14 @@ trait LowerCells
 
     /**
      * A sink box's planned +1 (`box.retain=<flavor>`): on the typed payload under it, or — the boxed value a cell after
-     * all (`MirFixups` re-typed a null-or-array local after the plan was made) — on the cell itself.
+     * all (`MirFixups` re-typed a null-or-array local after the plan was made; a property only some subclasses declare,
+     * boxed by the class switch, {@see boxNode}) — on the cell itself.
      */
     private function boxSinkRetain(Box_ $b, int $c, int $raw): void
     {
         if ($raw >= 0) {
             $this->retainFlavor($b->retain, $raw, $b->value);
-        } elseif ($b->retain !== '' && self::kind(self::under($b->value)->type) === 'c') {
+        } elseif ($b->retain !== '' && (self::kind(self::under($b->value)->type) === 'c' || self::under($b->value) instanceof \Compile\Mir\PropertyAccess_)) {
             $this->cellRetain($c);
         }
     }
@@ -523,7 +528,7 @@ trait LowerCells
             if (!$this->cellFresh($v)) {
                 $this->cellRetain($c);
             }
-        } elseif ($raw >= 0) {
+        } else {
             $this->cellCoOwn($v, $c, $raw);
         }
         return $c;
@@ -1361,12 +1366,8 @@ trait LowerCells
                 // site holds the box to the frame's exit, {@see cellCoalesce})
                 $this->cellRetain($c);
             }
-        } elseif (isset($this->ownLocals[$n->name]) && $raw >= 0) {
+        } elseif (isset($this->ownLocals[$n->name])) {
             $this->cellCoOwn($v, $c, $raw);
-        } elseif (isset($this->ownLocals[$n->name]) && self::under($v) instanceof \Compile\Mir\PropertyAccess_ && !$this->cellOwned($v)) {
-            // a property only some subclasses declare (`$r = $n->right` over a `Node`), boxed by the class switch
-            // ({@see boxNode}): a borrowed cell, no payload under it, which the owned local takes a count of
-            $this->cellRetain($c);
         }
         $this->ownOp($n->ownOld);
         $l = $this->local($n->name);
@@ -1401,9 +1402,9 @@ trait LowerCells
             $this->boxSinkRetain($v, $c, $raw);
         } elseif ($rk === Ownership::RET_CELL_TAG) {
             $this->cellRetain($c);
-        } elseif ($rk === Ownership::RET_CELL_PAYLOAD && $raw >= 0) {
+        } elseif ($rk === Ownership::RET_CELL_PAYLOAD) {
             $this->cellCoOwn($v, $c, $raw);
-        } elseif ($rk !== Ownership::RET_NONE && $rk !== Ownership::RET_CELL_PAYLOAD) {
+        } elseif ($rk !== Ownership::RET_NONE) {
             $this->reject('cell return retain kind ' . (string)$rk, '');
         }
         $this->retWord = $c;
@@ -1924,8 +1925,9 @@ trait LowerCells
     /**
      * Array `$a` (borrowed) converted to {@see typedElems} type `$t`: {@see ArrayRuntime::TYPED}, or TYPED_DEEP over the
      * level hints of a nested one (`array<string, int[]>`: ARR, INT). +1, or 0 with php's TypeError (`$site` . type . `$suffix`).
+     * `$cells`: the arrays below that `$t` types cell-elemented have their raw elements boxed too.
      */
-    private function typedConv(int $a, Type $t, int $site, int $suffix): int
+    private function typedConv(int $a, Type $t, int $site, int $suffix, bool $cells = false): int
     {
         /** @var int[] $hints */
         $hints = [];
@@ -1933,6 +1935,9 @@ trait LowerCells
             $hints[] = MemoryAbi::ARRAY_ELEM_HINT_ARR;
         }
         $hints[] = self::hintOf($el ?? Type::cell());
+        if ($cells && $el !== null && $el->kind === Type::KIND_ARRAY) {
+            $hints[] = MemoryAbi::ARRAY_ELEM_HINT_CELL;
+        }
         if (\count($hints) === 1) {
             return $this->call(ArrayRuntime::TYPED, [$a, $this->kInt($hints[0]), $site, $suffix], 'i');
         }
@@ -3074,7 +3079,7 @@ trait LowerCells
             if (!$this->cellFresh($arm)) {
                 $this->cellRetain($c);
             }
-        } elseif ($raw >= 0) {
+        } else {
             $this->cellCoOwn($arm, $c, $raw);
         }
         $this->emit(new LirOp('mov', $d, [$c]));

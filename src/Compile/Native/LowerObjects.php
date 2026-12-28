@@ -430,7 +430,7 @@ trait LowerObjects
             if ($own) {
                 $this->cellDrop($cv);
             }
-        } elseif ($k === 'a' && self::typedElems($dt) && self::kind(self::under($n->value)->type) === 'a' && self::cellElems(self::under($n->value)->type)
+        } elseif ($k === 'a' && self::typedElems($dt) && self::kind(self::under($n->value)->type) === 'a' && self::cellsBelow(self::under($n->value)->type, $dt)
             && !(self::under($n->value) instanceof \Compile\Mir\ArrayLit && self::under($n->value)->elements === [])) {
             // a cell-element array into a typed-element static (`C::$names = array_keys($m)` into `string[]`): converted into
             // a fresh buffer of the slot's class (the slot's +1), as a typed local is
@@ -1181,13 +1181,10 @@ trait LowerObjects
     /** Does array type `$a` hold cells at a level where `$p` names a class (`array<string, vec[cell]>` into `array<string, bool[]>`)? */
     private static function cellsBelow(Type $a, Type $p): bool
     {
-        if (!$a->isArray() || !$p->isArray() || $a->element === null || $p->element === null) {
+        if (!$a->isArray() || !$p->isArray() || $p->element === null || self::cellElems($p)) {
             return false;
         }
-        if (self::cellElems($a)) {
-            return !self::cellElems($p);
-        }
-        return self::cellsBelow($a->element, $p->element);
+        return $a->element === null || self::cellElems($a) || self::cellsBelow($a->element, $p->element);
     }
 
     /** Give back a receiver {@see holdPropArg} retained. */
@@ -1657,7 +1654,7 @@ trait LowerObjects
         if ($rt !== null && $fk === 'a' && $rt->isArray() && self::cellElems($rt) && $arm->type->isArray() && !self::cellElems($arm->type)) {
             // a typed-element arm of a cell-element conditional: its +1 becomes a boxed copy
             $v = $this->call(ArrayRuntime::CELLIFY, [$v], 'a');
-        } elseif ($rt !== null && $fk === 'a' && !$borrowed && self::typedElems($rt) && $arm->type->isArray() && self::cellElems($arm->type)
+        } elseif ($rt !== null && $fk === 'a' && !$borrowed && self::typedElems($rt) && self::cellsBelow($arm->type, $rt)
             && !($arm instanceof \Compile\Mir\ArrayLit && $arm->elements === [])) {
             // a cell-element arm of a typed-element conditional (an untyped producer): converted, its +1 given back
             $this->raiseUsed['TypeError'] = true;
@@ -2302,6 +2299,17 @@ trait LowerObjects
                 $this->call(ArrayRuntime::RETAIN, [$r], '');
             }
             $v = $this->call($efn, [$r, $this->adrSym('nrt_enum_' . (string)$een->classId)], 'a');
+        } elseif ($pk === 'a' && self::typedElems($pt) && self::kind(self::under($n->value)->type) === 'a' && self::cellsBelow(self::under($n->value)->type, $pt)
+            && !(self::under($n->value) instanceof \Compile\Mir\ArrayLit && self::under($n->value)->elements === [])) {
+            // cells at some level of an array into a typed-element slot (`array<string, string[]>` from an erased producer):
+            // converted into a fresh buffer of the slot's class (the slot's +1), as into a static
+            $val = self::under($n->value);
+            $r = $this->expr($val);
+            $v = $this->typedConv($r, $pt, $this->convPre($pt), $this->lit(' given'));
+            $this->checkExc($this->stmtLive);
+            if (self::freshArr($val)) {
+                $this->arrRelease($r);
+            }
         } else {
             $val = self::under($n->value);
             $v = $this->argFor($pk, $val);

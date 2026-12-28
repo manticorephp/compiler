@@ -3853,7 +3853,6 @@ function build_compile_module(
     array $paths = []
 ): int {
     CompileArgs::$emitLibrary = $emitLibrary;
-    $backendBefore = CompileArgs::$backend;
     if ($emitLibrary) { CompileArgs::$backend = ''; }
     \Compile\Progress::counter('files', \count($sources), \count($sources));
     // Ensure the output directory exists — a fresh checkout has no `lib/` (it is

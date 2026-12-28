@@ -59,6 +59,9 @@ trait LowerRefs
     /** @var int[] a nullable `?array` conversion: vreg of the fresh buffer a null cell went in as (0 when not null; -1 none) */
     private array $postNull = [];
 
+    /** {@see postNull} of an S local that went in converted from an array holding cells below its top level: converted back to its own type. */
+    private const CELLS_BACK = -2;
+
     private function isRef(string $name): bool
     {
         return isset($this->rp->addressed[$name]);
@@ -2487,7 +2490,8 @@ trait LowerRefs
         $back = $levels === [] && $bk === 'a' && $el !== null
             && (($el->kind === Type::KIND_OBJ && self::enumOf($el) === null) || $el->kind === Type::KIND_STRING || $el->kind === Type::KIND_ARRAY
                 || $el->kind === Type::KIND_INT || $el->kind === Type::KIND_FLOAT || $el->kind === Type::KIND_BOOL) ? $a->type : null;
-        if ($levels === [] && $bk === 'a' && !$conv && $a->type->isArray() && self::cellElems($a->type) && self::typedElems($p->type)) {
+        $cells = false;
+        if ($levels === [] && $bk === 'a' && !$conv && self::typedElems($p->type) && self::cellsBelow($a->type, $p->type)) {
             // a cell-element local into a typed-element by-ref param (`uksort($order, …)` bound to a specialization for
             // `Type[]` while the local erased to cells): the callee reads words of its class, so the local's buffer is
             // converted first and boxed back after the call (a cell-element marker in the post list)
@@ -2495,9 +2499,11 @@ trait LowerRefs
             $tv = $this->typedConv($orig, $p->type, $this->convPre($p->type), $this->lit(' given'));
             $this->arrRelease($orig);
             $this->emit(new LirOp('mov', $orig, [$tv]));
-            $back = Type::vec(Type::cell());
+            // (cells below the top level, `array<string, vec[cell]>`: the local's own type, converted level by level)
+            $cells = !self::cellElems($a->type);
+            $back = $cells ? $a->type : Type::vec(Type::cell());
         }
-        $this->postPush($name, $slot, $levels !== [] || $conv, -1, $back);
+        $this->postPush($name, $slot, $levels !== [] || $conv, -1, $back, $cells ? self::CELLS_BACK : -1);
         $fs = $this->fslot($slot);
         $this->emit(new LirOp($bk === 'f' ? 'stf' : 'st', -1, [$this->locals[$name], $fs], 0));
         if ($levels === []) {
@@ -3042,6 +3048,12 @@ trait LowerRefs
                 // ({@see refArg}: a cell-element local that went in converted) boxed back, a fresh buffer of cells
                 $l = $this->locals[$name];
                 $this->emit(new LirOp('mov', $l, [$this->call(ArrayRuntime::CELLIFY, [$l], 'i')]));
+                $this->emit(new LirOp('st', -1, [$l, $fs], 0));
+            } elseif ($this->postNull[$i] === self::CELLS_BACK) {
+                $l = $this->locals[$name];
+                $t = $this->typedConv($l, $pt, $this->convPre($pt), $this->lit(' given'), true);
+                $this->arrRelease($l);
+                $this->emit(new LirOp('mov', $l, [$t]));
                 $this->emit(new LirOp('st', -1, [$l, $fs], 0));
             } elseif ($normal && $pt->isArray() && $pt->element !== null) {
                 $this->cellHintBack($fs, $pt, $this->locals[$name]);
