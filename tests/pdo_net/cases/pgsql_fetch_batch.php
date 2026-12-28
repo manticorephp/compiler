@@ -8,7 +8,7 @@ function t(string $l, callable $f): void {
     catch (Throwable $e) { echo $l, ': ', get_class($e), ' ', $e->getMessage(), ' ', json_encode($e->errorInfo ?? null), "\n"; }
 }
 function one(PDO $db, string $sql): mixed { $s = $db->query($sql); $v = $s->fetchColumn(); $s->closeCursor(); return $v; }
-const Q = "select n, 'v' || n as s, n % 3 = 0 as b, case when n % 5 = 0 then null else n * 1.5 end as f, decode(lpad(to_hex(n % 256), 2, '0'), 'hex') as y from generate_series(1, %d) n";
+const Q = "select n, 'v' || n as s, n %% 3 = 0 as b, case when n %% 5 = 0 then null else n * 1.5 end as f, decode(lpad(to_hex(n %% 256), 2, '0'), 'hex') as y from generate_series(1, %d) n";
 $plain = mk(0);
 $db = mk(1000);
 t('attr', fn() => [$plain->getAttribute(1300), $db->getAttribute(1300)]);

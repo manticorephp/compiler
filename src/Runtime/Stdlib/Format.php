@@ -125,10 +125,9 @@ function __mc_format(string $fmt, array $args): string
                 $j = $j + 1;
             }
         }
-        if ($j >= $n) {
-            $out .= \substr($fmt, $i);
-            break;
-        }
+        // C's `l` modifier is accepted and ignored
+        if ($j < $n && \ord($fmt[$j]) === 108) { $j = $j + 1; }
+        if ($j >= $n) { throw new \ValueError('Missing format specifier at end of string'); }
         $conv = $fmt[$j];
         $cv = \ord($conv);
         $j = $j + 1;
@@ -196,6 +195,8 @@ function __mc_format(string $fmt, array $args): string
             }
         } elseif ($cv === 99) {
             $piece = \__mc_fmt_str('%s', \chr((int)$arg));
+        } elseif ($cv === 37) {
+            $piece = '%'; // `%5%`: takes an argument, no width
         } else {
             // integer conversions
             $cc = 'lld';
@@ -205,10 +206,7 @@ function __mc_format(string $fmt, array $args): string
             elseif ($cv === 111) { $cc = 'llo'; }
             elseif ($cv === 100 || $cv === 105) { $cc = 'lld'; }
             else {
-                // unknown conversion: emit it verbatim, consume no value
-                $out .= '%' . $conv;
-                if ($argnum < 0) { $seq = $seq - 1; }
-                continue;
+                throw new \ValueError('Unknown format specifier "' . $conv . '"');
             }
             $core = $custom
                 ? ('%' . $signPart . $precPart . $cc)

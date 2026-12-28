@@ -6860,7 +6860,7 @@ trait EmitLlvmBuiltins
                     else { break; }
                 }
             }
-            if ($j >= $n) { $trans .= '%' . $prefix; $i = $j; continue; }
+            if ($j >= $n) { return $this->biFormatRuntime($args, $toStdout); }
             $conv = \substr($fmt, $j, 1);
             $j = $j + 1;
             // i64 args carry the `ll` length modifier; doubles pass as-is.
@@ -6883,8 +6883,8 @@ trait EmitLlvmBuiltins
                 // flags in `$prefix` apply to the string (plain `%b` is exact).
                 $trans .= '%' . $prefix . 's'; $convs[] = 'b';
             } else {
-                // Unknown conversion — pass through, no arg.
-                $trans .= '%' . $prefix . $conv;
+                // `%5%`, an unknown conversion (a ValueError), a trailing `%`: the runtime engine answers
+                return $this->biFormatRuntime($args, $toStdout);
             }
             $i = $j;
         }
