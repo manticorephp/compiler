@@ -2425,6 +2425,12 @@ final class ArrayRuntime
                         $b->emit(new LirOp('call', $fv, [$w], 0, false, CellRuntime::TO_FLOAT));
                         $b->emit(new LirOp('fbits', $v, [$fv]));
                     } else {
+                        // a null element (`array<int, ?string>`) stays null: the readable null string, not ''
+                        $this->rt->data[Runtime::NULL_STR] = Runtime::literal('');
+                        $b->mov($v, $b->adr(Runtime::NULL_STR, MemoryAbi::STRING_HEADER_SIZE));
+                        $conv = $b->block();
+                        $b->cbr('eq', $w, $b->k(MemoryAbi::CELL_NULL), false, $done, $conv);
+                        $b->at($conv);
                         $b->mov($v, $b->call(CellRuntime::STR, [$w]));
                         $land = $b->block();
                         $ok = $b->block();
