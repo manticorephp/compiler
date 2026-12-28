@@ -25,7 +25,8 @@ name: [builtins.md](builtins.md).
 | Reading an undefined variable | warning, `null` | compile error ([details](#undefined-variables)) | by design |
 | A local assigned in only one branch, then `isset()` | `false` when the branch did not run | `true` | gap |
 | `PHP_INT_MAX + 1` computed at run time on `int` operands | `float` | throws `ArithmeticError` unless the result goes straight into a float ([details](#integer-overflow-throws)) | by design |
-| Undefined array key / property / `null[...]` read | warning, `null` | **silent**; the value is `null` or a zero of the inferred type ([details](#warnings-and-notices)) | by design / gap |
+| Undefined array key / `null[...]` read, or a missing property of a `stdClass` | warning, `null` | **silent**; the value is `null` or a zero of the inferred type ([details](#warnings-and-notices)) | by design / gap |
+| Reading an undeclared property of a class with no `__get` and no dynamic properties | warning, `null` | throws `Error: Undefined property: C::$p`; `??`, `isset()` and `empty()` stay silent | by design |
 | Other engine warnings and notices | printed, execution continues | not printed; some become exceptions | by design |
 | `set_error_handler` | receives engine warnings | receives only `trigger_error()` | by design |
 | `private` / `protected` access from outside | `Error` | `Error` when the receiver's class is known at compile time; not checked through erased receivers or inside closures ([details](#visibility-is-enforced-where-the-class-is-known)) | partial gap |
@@ -188,7 +189,8 @@ practice there are three behaviours, and which one you get depends on the operat
 |---|---|
 | Throws already (`TypeError`, `ValueError`, `DivisionByZeroError`, `ArgumentCountError`, `Error: Call to a member function …`) | the same exception. Verified: `intdiv(1,0)`, `1 % 0`, `str_repeat('x', -1)`, `array_combine([1],[1,2])`, undefined constants, too few arguments |
 | Warns, returns a value (`hex2bin("zz")`, `array_sum([1,"a"])`) | throws where the stdlib was written to: `hex2bin()` raises `ValueError`, `array_sum()` raises `TypeError: Unsupported operand types: int + string`. Code that tested for `false` after the warning must catch instead |
-| Warns on a *read* of something missing (undefined array key, undefined property, array offset on `null`, uninitialized string offset, array to string conversion, non-numeric value) | **neither** warns nor throws. The read yields `null` or a zero of the inferred element type |
+| Warns on a *read* of something missing (undefined array key, a property missing from a `stdClass`, array offset on `null`, uninitialized string offset, array to string conversion, non-numeric value) | **neither** warns nor throws. The read yields `null` or a zero of the inferred element type |
+| Warns on reading an undeclared property of any other class (no `__get`, no dynamic properties) | throws `Error: Undefined property: C::$p`, for a static or a run-time name and an erased receiver |
 
 ```php
 $a = [1]; var_dump($a[5]);              // php: Warning + NULL     Manticore: int(0)
@@ -264,7 +266,8 @@ and nested objects. The exceptions:
   `#1`, `#2`; and `spl_object_id()` returns a large address rather than a small
   counter. `spl_object_hash()` and `SplObjectStorage` are consistent and identity-correct;
   only the *number* differs, so never print or persist it.
-- **Closures** dump as `object(Closure)#1 (0) {}`; php 8.5 adds `name` / `file` / `line`.
+- **Closures** dump with `name` / `file` / `line` / `static` / `this` / `parameter` as in php, except that a method's
+  `static` variables are not listed and a first-class callable (`strlen(...)`) shows as a plain closure, not `function`.
 - Private/protected keys of `(array) $obj` are not mangled (`"h"`, not `"\0P\0h"`):
   [gaps.md](gaps.md#magic-methods--what-is-knowingly-not-done).
 - A bare `array` property or parameter hint erases the element type; write

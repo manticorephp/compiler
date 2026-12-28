@@ -530,6 +530,7 @@ trait EmitLlvmBuiltins
         if ($name === '__mc_refl_row_declclass')     { return $this->emitReflFieldI64($args, \Compile\MemoryAbi::RMETA_ROW_DECLCLASS_OFFSET, true); }
         if ($name === '__mc_refl_row_tramp')          { return $this->emitReflFieldI64($args, \Compile\MemoryAbi::RMETA_ROW_TRAMP_OFFSET, true); }
         if ($name === '__mc_refl_fn_find')            { return $this->biMcReflFnFind($args); }
+        if ($name === '__mc_clo_view')                { return $this->biMcCloView($args); }
         if ($name === '__mc_refl_clo_find')           { return $this->biMcReflCloFind($args); }
         if ($name === '__mc_refl_row_caps')           { return $this->emitReflFieldI64($args, \Compile\MemoryAbi::RMETA_ROW_CAPS_OFFSET, true); }
         if ($name === '__mc_refl_caps_count')         { return $this->emitReflFieldI64($args, 0, false); }
@@ -6685,15 +6686,13 @@ trait EmitLlvmBuiltins
         $freshObjs = [];
         /** @var array<int, array{0: string, 1: string}> */
         $freshCells = [];
+        /** @var string[] */
+        $freshClosures = [];
         foreach ($args as $a) {
             if ($a->type->kind === Type::KIND_FLOAT) {
                 $out .= $this->emitNode($a);
                 $out .= $this->coerceTo('double');
                 $vals[] = [true, $this->lastValue];
-            } elseif ($a->type->kind === Type::KIND_CLOSURE || ($a->type->kind === Type::KIND_OBJ && $this->isClosureClass($a->type->class ?? ""))) {
-                // A closure is not in the class table; the object walk would read it as a bag.
-                $out .= $this->emitNode($a);
-                $vals[] = [true, ''];
             } else {
                 $out .= $this->emitNode($a);
                 // An OWNED object temp (`var_dump(new C)`, `var_dump(mk())`) is given
@@ -6719,6 +6718,11 @@ trait EmitLlvmBuiltins
                         $freshCells[] = [$this->lastValue, $cf];
                     }
                 }
+                if ($a->kind === Node::KIND_CLOSURE) {
+                    // a literal dumped in place dies here, giving its handle back
+                    $out .= $this->coerceToPtr();
+                    $freshClosures[] = $this->lastValue;
+                }
                 // An erased value may already BE a cell (array_shift over a
                 // bare-`array` answers a boxed NULL on empty); box_int would
                 // re-box it and print the carrier as an integer.
@@ -6729,9 +6733,7 @@ trait EmitLlvmBuiltins
             }
         }
         foreach ($vals as $v) {
-            if ($v[0] && $v[1] === '') {
-                $out .= $this->emitOutLit("object(Closure)#1 (0) {\n}\n");
-            } elseif ($v[0]) {
+            if ($v[0]) {
                 // Shortest round-trip via the Ryu core (uppercase E, no forced
                 // `.0` — var_dump form), byte-exact with php and faster than the
                 // old snprintf-probe. The core takes the raw i64 bits.
@@ -6751,6 +6753,10 @@ trait EmitLlvmBuiltins
         if ($freshObjs !== []) { $this->rt->needsRc = true; }
         foreach ($freshObjs as $fo) { $out .= '  call void @__mir_rc_release(ptr ' . $fo . ")\n"; }
         foreach ($freshCells as $fc) { $out .= $this->rcReleaseReg($fc[0], $fc[1]); }
+        foreach ($freshClosures as $fc) {
+            $this->rt->needsClosureRc = true;
+            $out .= '  call void @__mir_closure_release(ptr ' . $fc . ")\n";
+        }
         $this->lastValue = '0';
         $this->lastValueType = 'i64';
         return $out;
@@ -7622,6 +7628,45 @@ trait EmitLlvmBuiltins
         return $this->finishI64($out, $reg);
     }
 
+    /** @return array{0: string, 1: string} IR, then the register: the slot count in env `$env`'s shape bits */
+    private function closureSlotsIr(string $env): array
+    {
+        $mp = $this->ssa->allocReg();
+        $out = '  ' . $mp . ' = getelementptr i8, ptr ' . $env . ', i64 ' . (string)\Compile\MemoryAbi::STRING_HASH_OFFSET . "\n";
+        $mw = $this->ssa->allocReg();
+        $out .= '  ' . $mw . ' = load i64, ptr ' . $mp . "\n";
+        $sh = $this->ssa->allocReg();
+        $out .= '  ' . $sh . ' = lshr i64 ' . $mw . ', ' . (string)(\Compile\MemoryAbi::CLOSURE_SHAPE_SHIFT + 1) . "\n";
+        $n = $this->ssa->allocReg();
+        $out .= '  ' . $n . ' = and i64 ' . $sh . ", 32767\n";
+        return [$out, $n];
+    }
+
+    /** `__mc_clo_view($closure)`: the env's view literal ({@see closureViewWord}), `''` when it has none.
+     *  @param Node[] $args */
+    private function biMcCloView(array $args): string
+    {
+        $out = $this->emitPtrArg($args[0], true);
+        $env = $this->lastValue;
+        [$ir, $slots] = $this->closureSlotsIr($env);
+        $out .= $ir;
+        $at = $this->ssa->allocReg();
+        $out .= '  ' . $at . ' = add i64 ' . $slots . ", 1\n";
+        $vp = $this->ssa->allocReg();
+        $out .= '  ' . $vp . ' = getelementptr i64, ptr ' . $env . ', i64 ' . $at . "\n";
+        $w = $this->ssa->allocReg();
+        $out .= '  ' . $w . ' = load i64, ptr ' . $vp . "\n";
+        $z = $this->ssa->allocReg();
+        $out .= '  ' . $z . ' = icmp eq i64 ' . $w . ", 0\n";
+        $vs = $this->ssa->allocReg();
+        $out .= '  ' . $vs . ' = inttoptr i64 ' . $w . " to ptr\n";
+        $r = $this->ssa->allocReg();
+        $out .= '  ' . $r . ' = select i1 ' . $z . ', ptr ' . $this->strLitId($this->pool->intern('')) . ', ptr ' . $vs . "\n";
+        $this->lastValue = $r;
+        $this->lastValueType = 'ptr';
+        return $out;
+    }
+
     /**
      * `__mc_refl_clo_find($closure)` — the metadata-row address (as an int) of a
      * closure literal, keyed by the code pointer at env slot 0, or 0.
@@ -7722,8 +7767,21 @@ trait EmitLlvmBuiltins
         $out .= '  ' . $slot . ' = add i64 ' . $idx . ", 1\n";
         $gp = $this->ssa->allocReg();
         $out .= '  ' . $gp . ' = getelementptr inbounds i64, ptr ' . $env . ', i64 ' . $slot . "\n";
+        $raw = $this->ssa->allocReg();
+        $out .= '  ' . $raw . ' = load i64, ptr ' . $gp . "\n";
+        $isRef = $this->ssa->allocReg();
+        $out .= '  ' . $isRef . ' = icmp sgt i64 ' . $kind . ", 8\n";
+        $slotP = $this->ssa->allocReg();
+        $out .= '  ' . $slotP . ' = inttoptr i64 ' . $raw . " to ptr\n";
+        $from = $this->ssa->allocReg();
+        $out .= '  ' . $from . ' = select i1 ' . $isRef . ', ptr ' . $slotP . ', ptr ' . $gp . "\n";
         $w = $this->ssa->allocReg();
-        $out .= '  ' . $w . ' = load i64, ptr ' . $gp . "\n";
+        $out .= '  ' . $w . ' = load i64, ptr ' . $from . "\n";
+        $base = $this->ssa->allocReg();
+        $out .= '  ' . $base . ' = select i1 ' . $isRef . ', i64 8, i64 0' . "\n";
+        $plain = $this->ssa->allocReg();
+        $out .= '  ' . $plain . ' = sub i64 ' . $kind . ', ' . $base . "\n";
+        $kind = $plain;
         $res = $this->ssa->allocReg();
         $out .= '  ' . $res . " = alloca i64\n";
         $nullV = $this->ssa->allocReg();
@@ -8311,6 +8369,16 @@ trait EmitLlvmBuiltins
     {
         $out = $this->emitPtrArg($args[0], true);
         $p = $this->lastValue;
+        $t = $args[0]->type;
+        if ($t->kind === Type::KIND_CLOSURE || ($t->kind === Type::KIND_OBJ && ($t->class === 'Closure' || $this->isClosureClass($t->class ?? '')))) {
+            // the env's handle, one word past its slots
+            [$ir, $slots] = $this->closureSlotsIr($p);
+            $hp = $this->ssa->allocReg();
+            $ir .= '  ' . $hp . ' = getelementptr i64, ptr ' . $p . ', i64 ' . $slots . "\n";
+            $hv = $this->ssa->allocReg();
+            $ir .= '  ' . $hv . ' = load i64, ptr ' . $hp . "\n";
+            return $this->finishI64($out . $ir, $hv);
+        }
         // An ordinary object answers its php-style handle (header word). Anything
         // else that reaches here (an enum case singleton, a closure env, a
         // #[Struct] value) has no such word and keeps its address.

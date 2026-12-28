@@ -8,7 +8,7 @@ bad="$(/usr/bin/grep -rnE 'STRING_HASH_(OFFSET|AT)|i8, ptr %[a-z0-9]+, i64 -32\b
     | /usr/bin/grep -vE '^src/Compile/(MemoryAbi|Native/StrHdr|Mir/StrHdr)\.php:' \
     | /usr/bin/grep -vE '^[^:]+:[0-9]+: *(\*|//)' || true)"
 # number of closure-env accesses per file; a new one is reviewed and counted here
-allow="src/Compile/Mir/Passes/EmitLlvmBuiltins.php 4
+allow="src/Compile/Mir/Passes/EmitLlvmBuiltins.php 5
 src/Compile/Mir/Passes/EmitLlvmCalls.php 1
 src/Compile/Mir/Passes/EmitLlvmExpr.php 1
 src/Compile/Mir/Passes/EmitLlvmObjects.php 4

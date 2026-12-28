@@ -53,6 +53,10 @@ final class ExternClassMeta
     /** @var string[] */
     public array $attributes = [];
 
+    /** Instance slot names in the library's layout order, inherited first.
+     *  @var string[] */
+    public array $propertyOrder = [];
+
     /** @var array<string, bool> */
     public array $propertyArrayHinted = [];
 

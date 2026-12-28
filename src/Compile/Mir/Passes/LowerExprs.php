@@ -306,7 +306,7 @@ trait LowerExprs
                 // subscript, which is read twice here.
                 $arg = $expr->args[0];
                 // `empty($o->p)` is `!($o->p ?? false)`: `__isset` before `__get`, the receiver once.
-                if ($arg instanceof \Parser\Ast\PropertyAccess && !$arg->nullsafe) {
+                if (($arg instanceof \Parser\Ast\PropertyAccess && !$arg->nullsafe) || $arg->kind === 'DynProp') {
                     return new Not_($this->lowerNullCoalesce(new \Parser\Ast\NullCoalesce($arg,
                         new \Parser\Ast\BoolLiteral(false, $arg->span), $arg->span)));
                 }

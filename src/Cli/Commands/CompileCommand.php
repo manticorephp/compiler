@@ -117,6 +117,10 @@ final class CompileCommand extends Command
                 \Manticore\dprint("analyze: skipped (internal error: " . $e->getMessage() . ")");
             }
         }
+        if (\Manticore\CompileArgs::$backend === 'native' && \Manticore\CompileArgs::$emitLibrary) {
+            \Manticore\dprint("compile: --backend=native cannot emit a library yet (--emit-library needs --backend=llvm)");
+            return 64;
+        }
         // Collect bundled-stdlib signatures here (native path: the libc file
         // bindings resolve to real syscalls). compile_via_mir consumes them via
         // the static. A library declares them too; only the stdlib itself
@@ -134,7 +138,7 @@ final class CompileCommand extends Command
         if (\Manticore\CompileArgs::$checkOnly) {
             return \Manticore\lower_module($sources, null, $paths) === null ? 65 : 0;
         }
-        if (\Manticore\CompileArgs::$backend === 'native' && !\Manticore\CompileArgs::$emitLibrary) {
+        if (\Manticore\CompileArgs::$backend === 'native') {
             return self::runNative($sources, $paths, $output, $this->noCache);
         }
         $ir = \Manticore\compile_with_backend($sources, $paths);

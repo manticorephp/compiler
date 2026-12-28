@@ -1650,7 +1650,7 @@ trait EmitLlvmObjects
         // class ({@see LowerFns::finishClosure}). symfony's MicroKernelTrait
         // does exactly that — `fn &() => $this->instanceof` sits in the app
         // Kernel and is bound to a PhpFileLoader.
-        if (!$this->propHasTypedSlot($pa->object, $pa->property)) {
+        if (!$this->propHasTypedSlot($pa->object, $pa->property) ) {
             $rr = $this->erasedRecvJoin($this->emitRawPropByClassId($pa));
             return $this->unboxNarrowedObjRead($pa, $rr);
         }
@@ -1663,6 +1663,9 @@ trait EmitLlvmObjects
             $isNull = $this->ssa->allocReg();
             $out .= '  ' . $isNull . ' = icmp eq ptr ' . $objPtr . ", null\n";
             $out .= $this->emitThrowIf($isNull, 'Error', 'Attempt to read property "' . $pa->property . '" on null');
+        }
+        if ($pa->initCheck && $this->classLacksProp($pa->object, $pa->property)) {
+            $out .= $this->emitHolderGuard($objPtr, $pa->property);
         }
         $out .= $this->propSlotGep($pa->object, $objPtr, $pa->property);
         $gep = $this->lastValue;
@@ -1890,12 +1893,13 @@ trait EmitLlvmObjects
         $out .= $switch . $bodies . $def . ":\n";
         if ($magicLbl !== '') { $out .= $this->magicHolderBranch('__get', $cid, $magicLbl); }
         if ($hasBag) {
-            $out .= $this->emitBagReadByName($prop, $obj);
+            $out .= $this->emitBagReadByName($prop, $obj, $check);
             $fv = $this->lastValue;
             if ($fresh) { $out .= $this->rcRetainReg($fv, 'cell'); }
             $out .= '  store i64 ' . $fv . ', ptr ' . $res . "\n";
         } else {
             $this->rt->needsTagged = true;
+            if ($check) { $out .= $this->emitUndefinedProp($obj, $prop); }
             $null = $this->ssa->allocReg();
             $out .= '  ' . $null . " = call i64 @__manticore_box_null()\n";
             $out .= '  store i64 ' . $null . ', ptr ' . $res . "\n";
@@ -2020,6 +2024,7 @@ trait EmitLlvmObjects
             $outChunks[] = $this->emitBagReadByClassId($pa, $objPtr);
         } else {
             $this->rt->needsTagged = true;
+            if ($pa->initCheck) { $outChunks[] = $this->emitUndefinedProp($objPtr, $prop); }
             $bn = $this->ssa->allocReg();
             $outChunks[] = '  ' . $bn . " = call i64 @__manticore_box_null()\n";
             $this->lastValue = $bn;
@@ -2234,13 +2239,13 @@ trait EmitLlvmObjects
      */
     private function emitBagReadByClassId(PropertyAccess_ $pa, string $objPtr): string
     {
-        return $this->emitBagReadByName($pa->property, $objPtr);
+        return $this->emitBagReadByName($pa->property, $objPtr, $pa->initCheck);
     }
 
     /** The bag read judged by NAME alone — everything {@see emitBagReadByClassId}
      *  ever used from its node. Split out so the whole dispatch can be lifted
      *  into a helper that has a `%obj` pointer and no node at all. */
-    private function emitBagReadByName(string $prop, string $objPtr): string
+    private function emitBagReadByName(string $prop, string $objPtr, bool $check = false): string
     {
         $bagCds = [];
         foreach ($this->bagClassNames() as $name) {
@@ -2248,8 +2253,9 @@ trait EmitLlvmObjects
         }
         $this->rt->needsTagged = true;
         if ($bagCds === []) {
+            $out = $check ? $this->emitUndefinedProp($objPtr, $prop) : '';
             $bn = $this->ssa->allocReg();
-            $out = '  ' . $bn . " = call i64 @__manticore_box_null()\n";
+            $out .= '  ' . $bn . " = call i64 @__manticore_box_null()\n";
             $this->lastValue = $bn;
             $this->lastValueType = 'i64';
             return $out;
@@ -2285,6 +2291,7 @@ trait EmitLlvmObjects
         $switchChunks[] = "  ]\n";
         $out .= \implode('', $switchChunks) . \implode('', $bodyChunks) . $def . ":\n";
         unset($switchChunks, $bodyChunks);
+        if ($check) { $out .= $this->emitUndefinedProp($objPtr, $prop); }
         $bn = $this->ssa->allocReg();
         $out .= '  ' . $bn . " = call i64 @__manticore_box_null()\n";
         $out .= '  store i64 ' . $bn . ', ptr ' . $res . "\n";
@@ -2444,7 +2451,7 @@ trait EmitLlvmObjects
         // No class declares `$prop`: only a bag object can hold it; anything else
         // reads an undefined property — null, never the first field of the object.
         if (\count($fixed) === 0 && $magic === [] && $hooks === []) {
-            return $out . $this->emitBagReadByName($prop, $objPtr);
+            return $out . $this->emitBagReadByName($prop, $objPtr, $pa->initCheck);
         }
         // Even a single holder is read through the class_id switch: the receiver
         // may be any class, and a holder's offset can lie past the end of a
@@ -4912,7 +4919,7 @@ trait EmitLlvmObjects
         // declared properties; each arm's PropertyAccess_ dispatches on the object's
         // class_id, with a stdClass bag fallback for an undeclared name.
         $bagCd = $this->classes['stdClass'] ?? null;
-        return $this->emitErasedDynPropDispatch($n, $this->allDeclaredPropTypes(), $bagCd);
+        return $this->emitErasedDynPropDispatch($n, $this->allDeclaredPropTypes(), $bagCd, $n->initCheck && !$quiet);
     }
 
     /**
@@ -4921,7 +4928,7 @@ trait EmitLlvmObjects
      * answering through `__get` calls it with the name — and a boxed null for
      * anything else. lastValue ← the boxed cell.
      */
-    private function emitDynMissByClassId(string $objPtr, string $keyP, bool $quiet = false, bool $issetOnly = false): string
+    private function emitDynMissByClassId(string $objPtr, string $keyP, bool $quiet = false, bool $issetOnly = false, bool $check = false): string
     {
         $this->rt->needsTagged = true;
         /** @var array<int, array{0:string,1:ClassDef|string}> $arms */
@@ -4940,6 +4947,7 @@ trait EmitLlvmObjects
         $out .= '  ' . $nullV . " = call i64 @__manticore_box_null()\n";
         $out .= '  store i64 ' . $nullV . ', ptr ' . $res . "\n";
         if ($arms === []) {
+            if ($check) { $out .= $this->emitUndefinedProp($objPtr, '', $keyP); }
             $this->lastValue = $nullV;
             $this->lastValueType = 'i64';
             $this->markCellOpaque($nullV);
@@ -4948,8 +4956,12 @@ trait EmitLlvmObjects
         $out .= $this->emitLoadClassId($objPtr);
         $cid = $this->classIdReg;
         $end = $this->ssa->allocLabel('dynmiss.end');
-        $sw = '  switch i64 ' . $cid . ', label %' . $end . " [\n";
+        $miss = $check ? $this->ssa->allocLabel('dynmiss.undef') : $end;
+        $sw = '  switch i64 ' . $cid . ', label %' . $miss . " [\n";
         $bodies = '';
+        if ($check) {
+            $bodies .= $miss . ":\n" . $this->emitUndefinedProp($objPtr, '', $keyP) . '  br label %' . $end . "\n";
+        }
         foreach ($arms as $classId => $arm) {
             $lbl = $this->ssa->allocLabel('dynmiss.case');
             $sw .= '    i64 ' . (string)$classId . ', label %' . $lbl . "\n";
@@ -5013,7 +5025,7 @@ trait EmitLlvmObjects
      *
      * @param array<string, Type> $propTypes
      */
-    private function emitErasedDynPropDispatch(DynProp_ $n, array $propTypes, ?ClassDef $bagCd): string
+    private function emitErasedDynPropDispatch(DynProp_ $n, array $propTypes, ?ClassDef $bagCd, bool $check): string
     {
         $this->rt->needsStrcmp = true;
         $out = $this->emitDynMemberKey($n->name);
@@ -5029,7 +5041,7 @@ trait EmitLlvmObjects
         // program's whole property surface at every site.
         if (\count($propTypes) >= self::DYNF_TABLE_MIN) {
             $rows = [];
-            foreach ($propTypes as $p => $pt) { $rows[(string)$p] = $this->cellPropReadHelperFor((string)$p); }
+            foreach ($propTypes as $p => $pt) { $rows[(string)$p] = $this->cellPropReadHelperFor((string)$p, false, $check); }
             $out .= $this->dynPropTableProbe($keyP, $rows, 'dynp');
             $fp = $this->lastValue;
             $r = $this->ssa->allocReg();
@@ -5049,7 +5061,7 @@ trait EmitLlvmObjects
             $out .= '  br i1 ' . $eq . ', label %' . $hitL . ', label %' . $nextL . "\n";
             $out .= $hitL . ":\n";
             $r = $this->ssa->allocReg();
-            $out .= '  ' . $r . ' = call i64 ' . $this->cellPropReadHelperFor($p) . '(ptr ' . $objPtr . ")\n";
+            $out .= '  ' . $r . ' = call i64 ' . $this->cellPropReadHelperFor($p, false, $check) . '(ptr ' . $objPtr . ")\n";
             $out .= '  store i64 ' . $r . ', ptr ' . $res . "\n";
             $out .= '  br label %' . $endL . "\n";
             $out .= $nextL . ":\n";
@@ -5057,7 +5069,7 @@ trait EmitLlvmObjects
         // A name no declared slot matches: judged by the object's REAL class —
         // its dynamic bag, or its `__get` (the receiver is erased, so the stdClass
         // bag offset says nothing about it).
-        $out .= $this->emitDynMissByClassId($objPtr, $keyP);
+        $out .= $this->emitDynMissByClassId($objPtr, $keyP, false, false, $check);
         $out .= '  store i64 ' . $this->lastValue . ', ptr ' . $res . "\n";
         $out .= '  br label %' . $endL . "\n";
         $out .= $endL . ":\n";
@@ -5350,6 +5362,7 @@ trait EmitLlvmObjects
         $res = $this->ssa->allocReg();
         $out .= '  ' . $res . " = alloca i64\n";
         $out .= '  store i64 0, ptr ' . $res . "\n";
+        $check = $n->initCheck && !$quiet;
         $endL = $this->ssa->allocLabel('dynp.end');
         // Inlining the full read path per name made a site cost names × class
         // switch: Carbon::roundUnit reached 348K lines of IR. Past a few names,
@@ -5361,7 +5374,7 @@ trait EmitLlvmObjects
             $out .= $this->emitObjPtrOf($n->object);
             $objPtr = $this->lastValue;
             $rows = [];
-            foreach ($propTypes as $p => $pt) { $rows[(string)$p] = $this->cellPropReadHelperFor((string)$p); }
+            foreach ($propTypes as $p => $pt) { $rows[(string)$p] = $this->cellPropReadHelperFor((string)$p, false, $check); }
             $out .= $this->dynPropTableProbe($keyP, $rows, 'dynp');
             $fp = $this->lastValue;
             $r = $this->ssa->allocReg();
@@ -5381,6 +5394,7 @@ trait EmitLlvmObjects
             $out .= '  br i1 ' . $eq . ', label %' . $hitL . ', label %' . $nextL . "\n";
             $out .= $hitL . ":\n";
             $pa = new PropertyAccess_($n->object, $p, $pt);
+            $pa->initCheck = $check;
             $out .= $this->emitPropertyAccess($pa);
             // A CELL / UNKNOWN receiver's read (emitCellPropertyRead /
             // emitRawPropByClassId) ALREADY yields a boxed cell; a typed or union
@@ -5422,8 +5436,11 @@ trait EmitLlvmObjects
             // A subclass may declare a name the static class does not; its slot
             // answers before its `__get` or bag does.
             $out .= $this->emitDynSubclassDeclared($n, $objPtr, $keyP, $staticNames, $res, $endL, $quiet);
-            $out .= $this->emitDynMissByClassId($objPtr, $keyP, $quiet, $issetOnly);
+            $out .= $this->emitDynMissByClassId($objPtr, $keyP, $quiet, $issetOnly, $check);
             $out .= '  store i64 ' . $this->lastValue . ', ptr ' . $res . "\n";
+        } elseif ($check) {
+            if ($objPtr === '') { $out .= $this->emitObjPtrOf($n->object); $objPtr = $this->lastValue; }
+            $out .= $this->emitUndefinedProp($objPtr, '', $keyP);
         }
         $out .= '  br label %' . $endL . "\n";
         $out .= $endL . ":\n";
@@ -5519,7 +5536,7 @@ trait EmitLlvmObjects
             $out .= '  ' . $eq . ' = icmp eq i32 ' . $cmp . ", 0\n";
             $out .= '  br i1 ' . $eq . ', label %' . $hitL . ', label %' . $nextL . "\n" . $hitL . ":\n";
             $r = $this->ssa->allocReg();
-            $out .= '  ' . $r . ' = call i64 ' . $this->cellPropReadHelperFor($p) . '(ptr ' . $objPtr . ")\n";
+            $out .= '  ' . $r . ' = call i64 ' . $this->cellPropReadHelperFor($p, false, $n->initCheck && !$quiet) . '(ptr ' . $objPtr . ")\n";
             $out .= '  store i64 ' . $r . ', ptr ' . $res . "\n";
             $out .= '  br label %' . $endL . "\n" . $nextL . ":\n";
         }
@@ -8523,6 +8540,48 @@ trait EmitLlvmObjects
         return $out;
     }
 
+    /**
+     * php warns "Undefined property" and reads null; here a plain read throws. `$keyP` is the runtime name of a
+     * `$o->$name` read, '' for the static `$prop`.
+     */
+    private function emitUndefinedProp(string $objPtr, string $prop, string $keyP = ''): string
+    {
+        $lastV = $this->lastValue;
+        $lastT = $this->lastValueType;
+        $out = '';
+        $tail = new \Compile\Mir\StringConst('::$' . $prop, Type::string_());
+        // boxed, so get_class asks the object rather than a static class
+        $box = $this->ssa->allocReg();
+        $out .= '  ' . $box . ' = call i64 @__manticore_box_object(ptr ' . $objPtr . ")\n";
+        $this->rt->needsTagged = true;
+        $slots = [$box => Type::cell()];
+        if ($keyP !== '') { $slots[$keyP] = Type::string_(); }
+        /** @var Node[] $loads */
+        $loads = [];
+        foreach ($slots as $reg => $type) {
+            $name = '__undef' . \str_replace('%', '', (string)$this->ssa->allocReg());
+            $slot = $this->ssa->allocReg();
+            $this->locals->slots[$name] = $slot;
+            $out .= $this->localVarSlot($slot);
+            $w = $reg;
+            if ($reg === $keyP) {
+                $w = $this->ssa->allocReg();
+                $out .= '  ' . $w . ' = ptrtoint ptr ' . $reg . " to i64\n";
+            }
+            $out .= '  store i64 ' . $w . ', ptr ' . $slot . "\n";
+            $loads[] = new \Compile\Mir\LoadLocal($name, $type);
+        }
+        $msg = new \Compile\Mir\Concat(new \Compile\Mir\Concat(new \Compile\Mir\StringConst('Undefined property: ', Type::string_()),
+            new \Compile\Mir\Call('get_class', [$loads[0]], Type::string_())), $tail);
+        if ($keyP !== '') { $msg = new \Compile\Mir\Concat($msg, $loads[1]); }
+        $out .= $this->emitNode(new \Compile\Mir\Throw_(new \Compile\Mir\NewObj('Error', [
+            $msg, new \Compile\Mir\IntConst(0, Type::int_()), new \Compile\Mir\NullConst(Type::obj('Throwable')),
+        ], Type::obj('Error')), Type::void()));
+        $this->lastValue = $lastV;
+        $this->lastValueType = $lastT;
+        return $out;
+    }
+
     private function emitUnset(Unset_ $n): string
     {
         $out = '';
@@ -9336,7 +9395,7 @@ trait EmitLlvmObjects
         $hdr = \Compile\MemoryAbi::STRING_HEADER_SIZE;
         $base = $this->ssa->allocReg();
         $out .= '  ' . $base . ' = call ptr @__mir_alloc(i64 '
-              . (string)($hdr + 8 * $slots) . ")\n";
+              . (string)($hdr + 8 * ($slots + 2)) . ")\n";
         $buf = $this->ssa->allocReg();
         $out .= '  ' . $buf . ' = getelementptr inbounds i8, ptr ' . $base
               . ', i64 ' . (string)$hdr . "\n";
@@ -9367,6 +9426,7 @@ trait EmitLlvmObjects
             $out .= '  ' . $dg . ' = getelementptr inbounds i64, ptr ' . $buf . ', i64 ' . (string)$i . "\n";
             $out .= '  store i64 ' . $sv . ', ptr ' . $dg . "\n";
         }
+        $out .= $this->closureTailCopyIr($src, $buf, (string)$slots, $isOurs);
         $hasThis = $this->closureHasThis[$fnName] ?? true;
         if ($hasThis && $cnt >= 1) {
             $out .= $this->emitNewThis($objNode);
@@ -9394,6 +9454,23 @@ trait EmitLlvmObjects
         $this->lastValue = $buf;
         $this->lastValueType = 'ptr';
         return $out;
+    }
+
+    /** A rebound env's tail: its own handle, the source's view (a source without our header has none). */
+    private function closureTailCopyIr(string $src, string $buf, string $slots, string $isOurs): string
+    {
+        $out = '';
+        $sel = $this->ssa->allocReg();
+        $from = $this->ssa->allocReg();
+        $out .= '  ' . $from . ' = add i64 ' . $slots . ", 1\n";
+        $gp = $this->ssa->allocReg();
+        $out .= '  ' . $gp . ' = getelementptr i64, ptr ' . $src . ', i64 ' . $from . "\n";
+        $safe = $this->ssa->allocReg();
+        $out .= '  ' . $safe . ' = select i1 ' . $isOurs . ', ptr ' . $gp . ', ptr ' . $src . "\n";
+        $w = $this->ssa->allocReg();
+        $out .= '  ' . $w . ' = load i64, ptr ' . $safe . "\n";
+        $out .= '  ' . $sel . ' = select i1 ' . $isOurs . ', i64 ' . $w . ", i64 0\n";
+        return $out . $this->closureTailIr($buf, $slots, $sel);
     }
 
     /**
@@ -9424,7 +9501,7 @@ trait EmitLlvmObjects
         $bytes = $this->ssa->allocReg();
         $out .= '  ' . $bytes . ' = shl i64 ' . $slots . ", 3\n";
         $tot = $this->ssa->allocReg();
-        $out .= '  ' . $tot . ' = add i64 ' . $bytes . ', ' . (string)$hdr . "\n";
+        $out .= '  ' . $tot . ' = add i64 ' . $bytes . ', ' . (string)($hdr + 16) . "\n";
         $base = $this->ssa->allocReg();
         $out .= '  ' . $base . ' = call ptr @__mir_alloc(i64 ' . $tot . ")\n";
         $buf = $this->ssa->allocReg();
@@ -9444,6 +9521,7 @@ trait EmitLlvmObjects
         $out .= $this->closureHdrStore($buf, \Compile\MemoryAbi::CLOSURE_DROP_OFFSET, $srcDrop);
         $out .= $this->closureHdrStore($buf, \Compile\MemoryAbi::STRING_RC_OFFSET, '1');
         $out .= '  call ptr @memcpy(ptr ' . $buf . ', ptr ' . $src . ', i64 ' . $bytes . ")\n";
+        $out .= $this->closureTailCopyIr($src, $buf, $slots, $isOurs);
         $ht = $this->ssa->allocReg();
         $out .= '  ' . $ht . ' = and i64 ' . $shape . ", 1\n";
         $htB = $this->ssa->allocReg();
@@ -12949,6 +13027,12 @@ trait EmitLlvmObjects
             if ($firstOff === -1) { $firstOff = $o; }
             elseif ($firstOff !== $o) { $agree = false; }
         }
+        if ($pa->initCheck) {
+            foreach ($atoms as $atom) {
+                $cd = $this->classes[$atom->class ?? ''] ?? null;
+                if ($cd !== null && $cd->propertyOffset($pa->property) === -1) { $agree = false; }
+            }
+        }
         // A get hook answers for its class (and the subclasses it is copied down to), as on the typed path.
         $hooks = $this->hookPropHolders($pa->property, 'get');
         $out = $this->emitNode($pa->object);
@@ -12982,6 +13066,11 @@ trait EmitLlvmObjects
                 $caseL = $this->ssa->allocLabel('up.case');
                 $switch .= '    i64 ' . (string)$cd->classId . ', label %' . $caseL . "\n";
                 $bodies .= $caseL . ":\n";
+                if ($pa->initCheck && !isset($hooks[$c]) && $cd->propertyOffset($pa->property) === -1
+                    && !$cd->usesBag() && $this->resolveMethodClass($c, '__get') === '') {
+                    $bodies .= $this->emitUndefinedProp($objPtr, $pa->property) . '  br label %' . $defL . "\n";
+                    continue;
+                }
                 if (isset($hooks[$c])) {
                     $oi = $this->ssa->allocReg();
                     $hv = $this->ssa->allocReg();
@@ -13374,6 +13463,7 @@ trait EmitLlvmObjects
             $this->markInitReads($n->object);
             return;
         }
+        if ($k === Node::KIND_DYN_PROP) { $n->initCheck = true; }
         if ($k === Node::KIND_STORE_ELEMENT) {
             $this->markInitLvalue($n->array);
             $this->markInitReads($n->index);
@@ -13386,12 +13476,16 @@ trait EmitLlvmObjects
             return;
         }
         if ($k === Node::KIND_NULLCOALESCE) {
-            $this->markInitLvalue($n->left);
+            $this->markInitQuiet($n->left);
             $this->markInitReads($n->right);
             return;
         }
+        if ($k === Node::KIND_ISSET) {
+            foreach (\Compile\Mir\Walk::children($n) as $c) { $this->markInitQuiet($c); }
+            return;
+        }
         if ($k === Node::KIND_REF_ADDR || $k === Node::KIND_REF_CELL
-            || $k === Node::KIND_ISSET || $k === Node::KIND_UNSET) {
+            || $k === Node::KIND_UNSET) {
             foreach (\Compile\Mir\Walk::children($n) as $c) { $this->markInitLvalue($c); }
             return;
         }
@@ -13414,12 +13508,48 @@ trait EmitLlvmObjects
         foreach (\Compile\Mir\Walk::children($n) as $c) { $this->markInitReads($c); }
     }
 
+    /** {@see markInitReads} under `??` / `isset`: php is silent about the whole property / element chain,
+     *  a nullsafe desugar included. */
+    private function markInitQuiet(Node $n): void
+    {
+        if ($n->kind === Node::KIND_PROPERTY_ACCESS) {
+            $this->markInitQuiet($n->object);
+            return;
+        }
+        if ($n->kind === Node::KIND_DYN_PROP) {
+            $this->markInitQuiet($n->object);
+            $this->markInitReads($n->name);
+            return;
+        }
+        if ($n->kind === Node::KIND_ARRAY_ACCESS) {
+            $this->markInitQuiet($n->array);
+            $this->markInitReads($n->index);
+            return;
+        }
+        if ($n->kind === Node::KIND_TERNARY && $n->nullable) {
+            $this->markInitReads($n->cond);
+            if ($n->then !== null) { $this->markInitQuiet($n->then); }
+            $this->markInitQuiet($n->else_);
+            return;
+        }
+        if ($n->kind === Node::KIND_STORE_LOCAL && \str_starts_with($n->name, '__fb_')) {
+            $this->markInitQuiet($n->value);
+            return;
+        }
+        $this->markInitLvalue($n);
+    }
+
     /** {@see markInitReads} for a node in WRITE position: its property / element
      *  chain is not read, the receivers and keys along it are. */
     private function markInitLvalue(Node $n): void
     {
         if ($n->kind === Node::KIND_PROPERTY_ACCESS) {
             $this->markInitReads($n->object);
+            return;
+        }
+        if ($n->kind === Node::KIND_DYN_PROP) {
+            $this->markInitReads($n->object);
+            $this->markInitReads($n->name);
             return;
         }
         if ($n->kind === Node::KIND_ARRAY_ACCESS) {
@@ -13687,6 +13817,28 @@ trait EmitLlvmObjects
     {
         return $this->propertyOffsetOrNull($objExpr, $prop) !== null
             || $this->slotHolder($objExpr, $prop) !== null;
+    }
+
+    /** The receiver's static class does not declare `$prop`: only its runtime class can say whether the slot exists. */
+    private function classLacksProp(Node $objExpr, string $prop): bool
+    {
+        $cls = $objExpr->type->class ?? '';
+        return $cls !== '' && isset($this->classes[$cls]) && !$this->isRebindableThis($objExpr)
+            && $this->classes[$cls]->propertyOffset($prop) === -1;
+    }
+
+    /** A subclass declares `$prop`, the static class does not: an object of a class without the slot throws. */
+    private function emitHolderGuard(string $objPtr, string $prop): string
+    {
+        $out = $this->emitLoadClassId($objPtr);
+        $cid = $this->classIdReg;
+        $ok = $this->ssa->allocLabel('holder.ok');
+        $miss = $this->ssa->allocLabel('holder.miss');
+        $out .= '  switch i64 ' . $cid . ', label %' . $miss . " [\n";
+        foreach ($this->fixedPropertyHolders($prop) as $cd) { $out .= '    i64 ' . (string)$cd->classId . ', label %' . $ok . "\n"; }
+        foreach ($this->magicPropHolders($prop, '__get') as $cn => $_) { $out .= '    i64 ' . (string)$this->classes[$cn]->classId . ', label %' . $ok . "\n"; }
+        $out .= "  ]\n" . $miss . ":\n" . $this->emitUndefinedProp($objPtr, $prop) . '  br label %' . $ok . "\n" . $ok . ":\n";
+        return $out;
     }
 
     /** Whether class `$name` transitively extends `$base`. */

@@ -491,12 +491,59 @@ trait LowerPrelude
             . "    echo 'enum(', \$en, ') (', (string)count(\$dd), \") {\\n\";\n"
             . "    __mir_dump_debug_body(\$dd, \$indent);\n"
             . "    echo \$pad, \"}\\n\"; return;\n  } ";
-        $dispatch = "function __mir_dump_object(mixed \$v, int \$indent): void {\n"
+        $closure = <<<'PHP'
+function __mir_dump_closure(\Closure $c, int $indent, string $pad): void {
+    $d = [];
+    $refs = [];
+    $p = explode("\x01", __mc_clo_view($c));
+    if (count($p) === 6) {
+        $d = ['name' => $p[0], 'file' => $p[1], 'line' => (int)$p[2]];
+        $static = [];
+        $this_ = null;
+        if ($p[4] !== '') {
+            foreach (explode(',', $p[4]) as $i => $nm) {
+                $k = ord($p[5][$i]) - 48;
+                if ($nm === 'this') {
+                    $this_ = __mc_refl_clo_this($c);
+                } else {
+                    $static[$nm] = __mc_refl_clo_cap($c, $k, $i);
+                    if ($k > 8) { $refs[$nm] = true; }
+                }
+            }
+        }
+        if (count($static) > 0) { $d['static'] = $static; }
+        if ($this_ !== null) { $d['this'] = $this_; }
+        if ($p[3] !== '') {
+            $pa = [];
+            foreach (explode(',', $p[3]) as $nm) {
+                if ($nm[0] === '?') { $pa[substr($nm, 1)] = '<optional>'; }
+                else { $pa[$nm] = '<required>'; }
+            }
+            $d['parameter'] = $pa;
+        }
+    }
+    echo 'object(Closure)#', (string)spl_object_id($c), ' (', (string)count($d), ") {\n";
+    foreach ($d as $key => $e) {
+        echo $pad, '  ["', $key, "\"]=>\n", $pad, '  ';
+        if ($key !== 'static') { __mir_var_dump($e, $indent + 1); continue; }
+        echo 'array(', (string)count($e), ") {\n";
+        foreach ($e as $nm => $v) {
+            echo $pad, '    ["', $nm, "\"]=>\n", $pad, '    ';
+            if (isset($refs[$nm])) { echo '&'; }
+            __mir_var_dump($v, $indent + 2);
+        }
+        echo $pad, "  }\n";
+    }
+    echo $pad, "}\n";
+}
+
+PHP;
+        $dispatch = ($this->nativePrinters ? '' : $closure) . "function __mir_dump_object(mixed \$v, int \$indent): void {\n"
             . "  \$pad = ''; \$jj = 0; while (\$jj < \$indent) { \$pad = \$pad . '  '; \$jj = \$jj + 1; }\n"
             // An enum-case singleton renders `enum(Enum::Case)` — detected via its
             // class descriptor before the class-id dispatch (enums aren't classes here).
             . "  \$en = __mir_enum_name(\$v); if (\$en !== '') { " . $enumDebug . "echo 'enum(', \$en, \")\\n\"; return; }\n"
-            . "  if (\$v instanceof \\Closure) { echo \"object(Closure)#1 (0) {\\n\", \$pad, \"}\\n\"; return; }\n"
+            . ($this->nativePrinters ? '' : "  if (\$v instanceof \\Closure) { __mir_dump_closure(\$v, \$indent, \$pad); return; }\n")
             . "  switch (__mir_object_class_id(\$v)) {\n";
         $arm = 0;
         foreach ($names as $cname) {
