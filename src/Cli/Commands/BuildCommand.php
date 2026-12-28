@@ -426,7 +426,7 @@ final class BuildCommand extends Command
                 // lower_module releases raw source strings through the reference;
                 // retain the cache identity before that intentional mutation.
                 $cacheKey = \Manticore\build_cache_key($sources, $paths, $output, false, $linkObjs, $linkFlags, !$skipStdlib);
-                if (\Manticore\CompileArgs::$backend === 'native') {
+                if (\Manticore\CompileArgs::$backend === 'native' && !\Manticore\CompileArgs::$checkOnly) {
                     // the native backend compiles the stdlib from source with the program; a user library is an LLVM object
                     if ($linkObjs !== []) {
                         \Manticore\dprint("build: --backend=native cannot link the library objects of application '" . $name . "' (" . \implode(', ', $linkObjs) . ')');

@@ -366,7 +366,6 @@ reach: __main
 == reach_callables
 rc=0
 class: C
-class?: stdClass
 reach: C__cmp
 reach: C__s
 reach: C__sortIt
@@ -411,10 +410,8 @@ reach?: target
 rc=0
 class: Plain
 class?: S
-class?: stdClass
 reach: Plain__p
 reach: __main
-reach?: S__inst
 reach?: S__s
 == reach_attr_reflect
 rc=0
@@ -498,7 +495,6 @@ reach?: B____construct
 == reach_literal_method
 rc=0
 class: X
-class?: stdClass
 reach: X__a
 reach: X__b
 reach: X__sa
@@ -511,7 +507,6 @@ reach?: X__sc
 == reach_param_method
 rc=0
 class: X
-class?: stdClass
 reach: __main
 reach: viaParam
 reach?: X__a
