@@ -830,7 +830,8 @@ final class CellRuntime
 
     /**
      * Return `$a + $bb` for two array cells: {@see ArrayRuntime::UNION} over buffers of one element hint, else over
-     * cell-hinted copies of both ({@see ArrayRuntime::CELLIFY}); an empty side answers the other, retained.
+     * cell-hinted copies of both ({@see ArrayRuntime::CELLIFY}); an empty side answers the other, retained
+     * (an arena one copied).
      */
     private function arrayUnion(LirBuilder $b, int $a, int $bb): void
     {
@@ -842,6 +843,16 @@ final class CellRuntime
             $go = $b->block();
             $b->cbr('eq', $x, 0, true, $empty, $go);
             $b->at($empty);
+            $chk = $b->block();
+            $share = $b->block();
+            $dup = $b->block();
+            $b->cbr('eq', $y, 0, true, $share, $chk);
+            $b->at($chk);
+            // an arena literal (`$o + ['k' => $v]`) dies with its frame, and the result may be returned: copied
+            $b->cbr('eq', $b->ld($y, MemoryAbi::RC_TAG_OFFSET), $b->k(MemoryAbi::ARRAY_TAG_ARENA), false, $dup, $share);
+            $b->at($dup);
+            $b->ret($b->op('orr', $b->call(ArrayRuntime::COPY, [$y]), $tag));
+            $b->at($share);
             $b->call(ArrayRuntime::RETAIN, [$y], false);
             $b->ret($b->op('orr', $y, $tag));
             $b->at($go);
