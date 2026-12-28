@@ -272,6 +272,18 @@ final class VivifyRefArgs implements Pass
         $this->closureCaptures = $module->closureCaptures;
         $this->closureRefUnion = \Compile\Mir\FunctionSignatures::closureRefUnion(
             $module->functions, $module->closureCaptures);
+        $union = 0;
+        if (\Manticore\CompileArgs::$backend === 'native') {
+            $union = $this->closureRefUnion;
+            foreach ([$this->refMasks, $methodMasks] as $masks) {
+                foreach ($masks as $mask) {
+                    foreach ($mask as $i => $byRef) {
+                        if ($byRef && $i < 63) { $union |= 1 << $i; }
+                    }
+                }
+            }
+        }
+        \Compile\Mir\VecCopyOnAssign::$dynRefUnion = $union;
         $this->internalClo = [];
         do {
             $grew = false;
