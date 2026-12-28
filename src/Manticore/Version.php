@@ -5,5 +5,5 @@ namespace Manticore;
 
 final class Version
 {
-    public const STRING = '0.19.1';
+    public const STRING = '0.20.0';
 }
