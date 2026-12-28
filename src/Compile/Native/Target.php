@@ -67,6 +67,15 @@ final class Target
         return \in_array($sym, self::$linux ? ['kqueue', 'kevent', '__error', 'malloc_zone_statistics'] : ['epoll_create1', 'epoll_ctl', 'epoll_wait', 'signalfd', 'sendfile64', '__errno_location'], true);
     }
 
+    /**
+     * The C symbol to reference for `$sym`. musl links no `sendfile64` (the native object's reference is strong), and on
+     * 64-bit Linux `sendfile` is the same function on both libcs.
+     */
+    public static function linkName(string $sym): string
+    {
+        return self::$linux && $sym === 'sendfile64' ? 'sendfile' : $sym;
+    }
+
     /** getrusage ru_maxrss unit: bytes on Darwin, KiB on Linux. */
     public static function maxrssScale(): int
     {

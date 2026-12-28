@@ -2354,6 +2354,7 @@ trait LowerBuiltins
             $this->emit(new LirOp('trap'));
             return $this->kInt(-1);
         }
+        $sym = Target::linkName($sym);
         if (\Manticore\is_icu_library($fd->ffiLibrary)) {
             // ICU's C symbols carry its major version (`u_errorName_79`), as on the LLVM path
             $sym .= \Manticore\icu_symbol_suffix();
