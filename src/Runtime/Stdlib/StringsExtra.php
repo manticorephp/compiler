@@ -793,7 +793,7 @@ function __mc_utf8_lead(int $b): bool
  * Position after the `;` when the `&` at $i opens an entity the doc type
  * accepts (a numeric reference to a code point ≤ U+10FFFF, or a named one
  * from the HTML 4.01 table, plus `apos` outside
- * HTML401), else 0. The `$double_encode=false` test.
+ * HTML401; XML1 knows only its own five), else 0. The `$double_encode=false` test.
  */
 function __mc_hs_entity_end(string $s, int $i, int $n, int $doc): int
 {
@@ -828,6 +828,9 @@ function __mc_hs_entity_end(string $s, int $i, int $n, int $doc): int
     if ($k === $j || $k >= $n || \ord($s[$k]) !== 59) { return 0; }
     $name = \substr($s, $j, $k - $j);
     if ($name === 'apos') { return $doc !== 0 ? $k + 1 : 0; }
+    if ($doc === 16) {   // ENT_XML1
+        return $name === 'amp' || $name === 'lt' || $name === 'gt' || $name === 'quot' ? $k + 1 : 0;
+    }
     $tab = __mc_html_entities_dec();
     return isset($tab[$name]) ? $k + 1 : 0;
 }
