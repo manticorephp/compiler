@@ -529,6 +529,8 @@ trait LowerArrays
     {
         if ($kk === 's' && $this->freshStr($idx)) {
             $this->release($key);
+        } elseif ($kk === 'c' && $this->cellOwned($idx)) {
+            $this->cellDrop($key);
         }
     }
 

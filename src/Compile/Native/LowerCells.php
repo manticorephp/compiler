@@ -1357,20 +1357,27 @@ trait LowerCells
             return $this->local($n->name);
         }
         [$c, $raw] = $this->boxNode($v);
+        // the plan took a borrowed value's count itself (a bare `array` parameter overwritten: `$part = $new`)
+        $planned = $n->ownNew !== null && $this->ownSlot($n->ownNew) >= 0;
         if (self::kind($v->type) === 'c') {
             if (AliasOwn::coOwns($v) || $this->own->propReadCoOwns($v)) {
                 $this->cellRetain($c);
-            } elseif (isset($this->ownLocals[$n->name]) && !$this->cellFresh($v) && !($v instanceof LoadLocal)
+            } elseif (!$planned && isset($this->ownLocals[$n->name]) && !$this->cellFresh($v) && !($v instanceof LoadLocal)
                 && !isset($this->own->borrowedConds[\spl_object_id($v)])) {
                 // (an erased `Closure` conditional: the plan stored it as a borrow and drops nothing of the local; the
                 // site holds the box to the frame's exit, {@see cellCoalesce})
                 $this->cellRetain($c);
             }
-        } elseif (isset($this->ownLocals[$n->name])) {
+        } elseif (!$planned && isset($this->ownLocals[$n->name])) {
             $this->cellCoOwn($v, $c, $raw);
         }
         $this->ownOp($n->ownOld);
         $l = $this->local($n->name);
+        if (isset($this->ownLocals[$n->name]) && self::kind($n->type) === 's' && \Compile\Mir\Passes\OwnershipFlow::isSelfAppend($n)) {
+            // `$r .= x` of a string a cell local holds: the plan has the append consume the old string
+            // ponytail: a fresh string per append, not grown in place as {@see Lower::selfAppend} does
+            $this->cellDrop($l);
+        }
         $this->emit(new LirOp('mov', $l, [$c]));
         $this->ownOp($n->ownNew);
         return $l;
