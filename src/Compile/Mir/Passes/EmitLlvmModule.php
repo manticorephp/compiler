@@ -1611,10 +1611,17 @@ trait EmitLlvmModule
         $out .= "miss:\n  ret ptr null\n}\n";
         $out .= 'define i64 @' . $this->mirHelperSym('__mir_isa_dyn') . "(i64 %cid, ptr %name0, i64 %strict) {\n";
         $out .= "entry:\n";
-        $out .= '  %i = call i64 ' . $find . "(ptr %name0)\n";
-        $out .= "  %none = icmp slt i64 %i, 0\n";
+        $out .= '  %i0 = call i64 ' . $find . "(ptr %name0)\n";
+        $out .= "  %none0 = icmp slt i64 %i0, 0\n";
+        $out .= "  br i1 %none0, label %alias, label %found\n";
+        // No class is declared under the name: it may be a `class_alias()`.
+        $out .= "alias:\n";
+        $out .= "  %real = call ptr @__mc_class_real_name(ptr %name0)\n";
+        $out .= '  %i1 = call i64 ' . $find . "(ptr %real)\n";
+        $out .= "  %none = icmp slt i64 %i1, 0\n";
         $out .= "  br i1 %none, label %miss, label %found\n";
         $out .= "found:\n";
+        $out .= "  %i = phi i64 [%i0, %entry], [%i1, %alias]\n";
         $out .= '  %op = getelementptr inbounds [' . (string)$ln . " x i64], ptr @__mir_isd_own, i64 0, i64 %i\n";
         $out .= "  %own = load i64, ptr %op\n";
         $out .= "  %isown = icmp eq i64 %cid, %own\n";

@@ -581,6 +581,25 @@ final class RuntimeLibrary
         $out .= "  %nx = load ptr, ptr %nxp\n";
         $out .= "  br label %loop\n";
         $out .= "miss:\n  ret i64 0\n}\n";
+        // The declared name behind a runtime class name: a leading `\` is skipped and an alias is
+        // answered with its class's own name. Any other name comes back as it is.
+        $out .= "define ptr @__mc_class_real_name(ptr %nameraw) {\nentry:\n";
+        $out .= "  %null = icmp eq ptr %nameraw, null\n";
+        $out .= "  br i1 %null, label %plain, label %strip\n";
+        $out .= "strip:\n";
+        $out .= "  %name0 = load i8, ptr %nameraw\n  %namebs = icmp eq i8 %name0, 92\n";
+        $out .= "  %name1 = getelementptr i8, ptr %nameraw, i64 1\n  %name = select i1 %namebs, ptr %name1, ptr %nameraw\n";
+        $out .= "  %m = call i64 @__mc_alias_find(ptr %name)\n";
+        $out .= "  %none = icmp eq i64 %m, 0\n";
+        $out .= "  br i1 %none, label %plain, label %aliased\n";
+        $out .= "aliased:\n";
+        $out .= "  %mp = inttoptr i64 %m to ptr\n";
+        $out .= '  %nmp = getelementptr i8, ptr %mp, i64 ' . (string)\Compile\MemoryAbi::RMETA_NAME_OFFSET . "\n";
+        $out .= "  %nm = load ptr, ptr %nmp\n";
+        $out .= "  ret ptr %nm\n";
+        $out .= "plain:\n";
+        $out .= "  %same = phi ptr [ null, %entry ], [ %name, %strip ]\n";
+        $out .= "  ret ptr %same\n}\n";
         return $out;
     }
 
