@@ -1328,10 +1328,11 @@ final class OwnershipFlow implements Pass
         // Natively a cell local's store always takes its own count of a borrowed
         // value, boxed from a raw payload or a cell already ({@see
         // \Compile\Native\LowerCells::storeCell}); a literal the arena backs is
-        // the one borrow it boxes as is.
+        // the one borrow it boxes as is, and so is the block of a `yield from`
+        // (its value is the inner generator's return word).
         if ($c !== Ownership::NONE && $boxed && $v->type->kind !== Type::KIND_UNKNOWN
             && !CondOwn::isConditional($v) && $v->kind !== Node::KIND_ARRAY_LIT && $v->kind !== Node::KIND_NEW_OBJ && $v->kind !== Node::KIND_CONCAT
-            && ($v->type->kind !== Type::KIND_CELL || $this->own->cellBoxRetains($v))
+            && ($v->type->kind !== Type::KIND_CELL || ($v->kind !== Node::KIND_BLOCK && $this->own->cellBoxRetains($v)))
             && \Manticore\CompileArgs::$backend === 'native') {
             $lat->storeState[$id] = $key;
             $this->noteOwnKey($name, $key);
