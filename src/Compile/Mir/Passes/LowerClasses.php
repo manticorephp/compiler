@@ -1155,6 +1155,37 @@ trait LowerClasses
         );
     }
 
+    /**
+     * The defaults a subclass inherits from an imported parent: a call to the
+     * library's `__mc_defaults`, then null for each untyped property this class
+     * redeclares without a default (php's redeclaration wins).
+     *
+     * @return \Compile\Mir\Node[]
+     */
+    private function externDefaultStores(\Parser\Ast\ClassDecl $decl, \Parser\Ast\ClassDecl $parent, string $pname): array
+    {
+        $out = [];
+        foreach ($parent->methods as $m) {
+            if ($m->name !== '__mc_defaults') { continue; }
+            $out[] = new Call($pname . '____mc_defaults',
+                [new LoadLocal('this', Type::obj($decl->name))], Type::void());
+        }
+        if ($out === []) { return $out; }
+        foreach ($decl->properties as $prop) {
+            if ($prop->isStatic || $prop->default !== null) { continue; }
+            if ($prop->typeHint !== null && $prop->typeHint !== '') { continue; }
+            $pm = $this->classTable[$pname]->propertyMeta[$prop->name] ?? null;
+            if ($pm === null || !$pm->hasDefault || $pm->visibility === 'private') { continue; }
+            $out[] = new StoreProperty(
+                new LoadLocal('this', Type::obj($decl->name)),
+                $prop->name,
+                new NullConst(Type::null_()),
+                Type::cell(),
+            );
+        }
+        return $out;
+    }
+
     /** Default-init store for one mixed-in trait property (typed-param T5). */
     private function traitPropDefaultStore(\Parser\Ast\PropertyDecl $tp, string $className, Type $pt, string $slot = ''): StoreProperty
     {
@@ -1193,28 +1224,17 @@ trait LowerClasses
         $cd->methodNames = $m->methodNames;
         $cd->methodMeta = $m->methodMeta;
         $cd->propertyMeta = $m->propertyMeta;
-        // The library propertyMeta is the complete effective property order
-        // (inherited first, then own). It is authoritative for imported classes:
-        // builtin parent declarations can have a different synthetic order.
-        $importProps = [];
+        // The library's LAYOUT is the slot order; `propertyMeta` is reflection
+        // order (promoted first) and differs from it. Statics stay as the
+        // declaration built them: the `.sig` carries each cell's representation.
         $importTypes = [];
-        $importStaticNames = [];
-        $importStaticTypes = [];
-        foreach ($m->propertyMeta as $pn => $pm) {
-            $pt = $cd->propertyTypes[$pn] ?? ($pm->typeHint === ""
+        foreach ($m->propertyOrder as $pn) {
+            $pm = $m->propertyMeta[$pn] ?? null;
+            $importTypes[$pn] = $cd->propertyTypes[$pn] ?? ($pm === null || $pm->typeHint === ""
                 ? Type::cell() : $this->lowerTypeHint($pm->typeHint));
-            if ($pm->isStatic) {
-                $importStaticNames[] = $pn;
-                $importStaticTypes[] = $pt;
-            } else {
-                $importProps[] = $pn;
-                $importTypes[$pn] = $pt;
-            }
         }
-        $cd->propertyNames = $importProps;
+        $cd->propertyNames = $m->propertyOrder;
         $cd->propertyTypes = $importTypes;
-        $cd->staticPropNames = $importStaticNames;
-        $cd->staticPropTypes = $importStaticTypes;
         $cd->propertyArrayHinted = $m->propertyArrayHinted;
         $cd->propertyReadonly = $m->propertyReadonly;
         $cd->propertyWidths = $m->propertyWidths;
@@ -1367,6 +1387,7 @@ trait LowerClasses
         // applied at construction before the ctor body. Lowered into a
         // real function body so they pass through InferTypes like any
         // other node.
+        /** @var \Compile\Mir\Node[] $defaultStores */
         $defaultStores = [];
         foreach ($decl->properties as $prop) {
             if ($prop->isStatic) { continue; }
@@ -1394,6 +1415,13 @@ trait LowerClasses
         $guard = 0;
         while ($pname !== '' && isset($this->classDecls[$pname]) && $guard < 256) {
             $pdecl = $this->classDecls[$pname];
+            if ($this->isExternClassName($pname)) {
+                // Only the library holds the default VALUES: its filler applies
+                // them, this class's and every ancestor's, before our own.
+                $defaultStores = \array_merge(
+                    $this->externDefaultStores($decl, $pdecl, $pname), $defaultStores);
+                break;
+            }
             foreach ($pdecl->properties as $pprop) {
                 // A redeclared private is a second slot, and it keeps its default.
                 $slot = ClassDef::shadowSlot($pname, $pprop->name);

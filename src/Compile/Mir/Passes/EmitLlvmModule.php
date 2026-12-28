@@ -2902,8 +2902,10 @@ trait EmitLlvmModule
         $gi = 0;
         foreach ($this->globalNames as $gname) {
             $def = $this->globalDefaults[$gi];
+            // An imported class's cell is the library's to initialise.
+            $extern = $this->globalIsExtern[$gi] ?? false;
             $gi = $gi + 1;
-            if ($this->globalInitIsConst($def)) { continue; }
+            if ($extern || $this->globalInitIsConst($def)) { continue; }
             $out .= $this->emitNode($def);
             $out .= $this->coerceToI64();
             $out .= '  store i64 ' . $this->lastValue . ', ptr ' . $gname . "\n";
