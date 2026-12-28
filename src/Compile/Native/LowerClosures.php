@@ -3134,6 +3134,7 @@ trait LowerClosures
         $mc->ownLive = $n->ownLive;
         $mc->srcArgc = $n->srcArgc;
         $mc->argsUnbound = $n->argsUnbound;
+        $mc->packedFixed = $n->packedFixed;
         $this->anyVis = true;
         $r = $this->cellMethodCall($mc);
         $this->anyVis = false;

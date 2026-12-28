@@ -5028,7 +5028,7 @@ final class LowerFromAst implements Pass
         if ($cls !== null) {
             return new StaticCall_($cls, $m, $args, Type::unknown(), $cls);
         }
-        return new MethodCall_($this->lowerExpr($recvE), $m, $args, Type::unknown());
+        return $this->unboundCall($this->lowerExpr($recvE), $m, $args);
     }
 
     private function elemValue(\Parser\Ast\ArrayElement $e): \Parser\Ast\Expr { return $e->value; }
@@ -7032,7 +7032,7 @@ final class LowerFromAst implements Pass
         // (`$var[0]`) — `[$o,"m"]` binds `$o`'s value at array creation, so this
         // stays correct even if `$o` is later reassigned.
         $recv = new ArrayAccess_(new LoadLocal($var, Type::unknown()), new IntConst(0, Type::int_()), Type::cell());
-        return new MethodCall_($recv, $info["method"], $args, Type::unknown());
+        return $this->unboundCall($recv, $info["method"], $args);
     }
 
     /**
@@ -9894,6 +9894,18 @@ final class LowerFromAst implements Pass
         return new Ternary($cond, new NullConst(Type::null_()), $this->lowerExpr($rebuilt), Type::unknown());
     }
 
+    /**
+     * A method call whose arguments were lowered as written, against no signature ({@see MethodCall_::$argsUnbound}).
+     * @param Node[] $args
+     */
+    private function unboundCall(Node $recv, string $method, array $args): MethodCall_
+    {
+        $mc = new MethodCall_($recv, $method, $args, Type::unknown());
+        $mc->argsUnbound = true;
+        $mc->srcArgc = \count($args);
+        return $mc;
+    }
+
     private function lowerMethodCall(\Parser\Ast\MethodCallExpr $expr): Node
     {
         if (!$this->mcNullsafe($expr)) {
@@ -9923,12 +9935,7 @@ final class LowerFromAst implements Pass
             $cond = new Cmp($store, new NullConst(Type::null_()), '===');
             $args = [];
             foreach ($expr->args as $a) { $args[] = $this->lowerExpr($a); }
-            $call = new MethodCall_(
-                new LoadLocal($tmp, $obj->type),
-                $expr->method,
-                $args,
-                Type::unknown(),
-            );
+            $call = $this->unboundCall(new LoadLocal($tmp, $obj->type), $expr->method, $args);
             return new Ternary($cond, new NullConst(Type::null_()), $call, Type::unknown());
         }
         // Default-fill only when the receiver class is statically known
@@ -10046,7 +10053,7 @@ final class LowerFromAst implements Pass
         $mc = new MethodCall_($obj, $expr->method, $args, Type::unknown());
         $mc->argsUnbound = $argsUnbound;
         $mc->srcArgc = \count($expr->args);
-        if ($byName) {
+        if ($params !== null && $params !== [] && ($byName || $this->paramVariadic($params[\count($params) - 1]))) {
             $mc->packedFixed = \min(\count($params) - 1, \count($expr->args));
         }
         return $mc;

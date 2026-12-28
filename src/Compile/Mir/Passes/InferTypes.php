@@ -534,6 +534,10 @@ final class InferTypes implements Pass
      */
     private array $callArgCand = [];
 
+    /** The variadic candidates by lower-cased method name: a call through an erased receiver packs whatever it passes.
+     *  @var array<string, string[]> */
+    private array $packCand = [];
+
     /**
      * Each candidate key under every prefix of it that ends in `#`, in `$cand`
      * order: the keys `str_starts_with($ck, $pre)` selects for a `$pre` that
@@ -2370,7 +2374,8 @@ final class InferTypes implements Pass
      * The per-node step of {@see collectCallArgElems}: the arguments of one call site, in order, as
      * `N|code|own|callee#idx|lsb#idx` → the argument's type. `lsb` is the late-static-binding clone the site may land in
      * ('' = none). Codes: `S` a spread (it covers every param from that index on), `N` a null literal, `E` an empty array
-     * literal, `L` a load of this function's own param `own`, `V` anything else. Reads the node, its arguments and the class
+     * literal, `L` a load of this function's own param `own`, `V` anything else;
+     * `N|D||method|` a call through an erased receiver of a method some class declares with an unhinted pack ({@see $packCand}). Reads the node, its arguments and the class
      * hierarchy only, so it replays exactly over a cached pre-order list of call nodes ({@see bodyNodesOf}).
      * {@see $callArgCand} only skips: an argument of no candidate has no fact the reduce would keep.
      * @param array<string, int> $params this function's param name → index
@@ -2396,6 +2401,7 @@ final class InferTypes implements Pass
             $mc = $n;
             $cls = $mc->object->type->class ?? '';
             if ($cls !== '') { $fnName = $this->declaringFn($cls, $mc->method); $lsbFn = $this->lsbFn($fnName, $cls, $mc->method); $args = $mc->args; $base = 1; }
+            elseif (isset($this->packCand[\strtolower($mc->method)])) { $out[\count($out) . '|D||' . \strtolower($mc->method) . '|'] = $mc->type; }
         } elseif ($n->kind === Node::KIND_STATIC_CALL) {
             $sc = $n;
             if ($sc->class !== '') { $fnName = $this->declaringFn($sc->class, $sc->method); $lsbFn = $this->lsbFn($fnName, $sc->class, $sc->method); $args = $sc->args; }

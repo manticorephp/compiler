@@ -1414,6 +1414,7 @@ trait InferScans
         $this->omittedRefSites = [];
         $cand = [];                      // "fn#idx" → true
         $dynCand = [];
+        $this->packCand = [];
         $refined = [];                   // "fn#idx" → true (heuristic vec[scalar])
         foreach ($module->functions as $fn) {
             if ($fn->isExtern) { continue; }
@@ -1464,6 +1465,10 @@ trait InferScans
                 if (($p->arrayHinted || $p->variadic) && $this->isUnknownArrayElem($p->type)) {
                     $cand[$fn->name . '#' . (string)$idx] = true;
                     if ($dynNamed) { $dynCand[$fn->name . '#' . (string)$idx] = true; }
+                } elseif ($p->variadic && $p->siteRefinedFrom !== null) {
+                    // refined in an earlier round: a site whose receiver is erased by now still refutes it
+                    $cand[$fn->name . '#' . (string)$idx] = true;
+                    $refined[$fn->name . '#' . (string)$idx] = true;
                 } elseif (!$p->variadic && $p->type->isArray() && !$p->type->hasShape()
                     && !$p->monoDim) {
                     // A param the per-fn heuristic already refined (e.g. vec[string]
@@ -1479,6 +1484,9 @@ trait InferScans
                     $cand[$fn->name . '#' . (string)$idx] = true;
                     if ($dynNamed) { $dynCand[$fn->name . '#' . (string)$idx] = true; }
                     $refined[$fn->name . '#' . (string)$idx] = true;
+                }
+                if ($p->variadic && isset($cand[$fn->name . '#' . (string)$idx]) && ($cut = \strpos($fn->name, '__', 1)) !== false) {
+                    $this->packCand[\strtolower(\substr($fn->name, $cut + 2))][] = $fn->name . '#' . (string)$idx;
                 }
                 $idx = $idx + 1;
             }
@@ -1551,6 +1559,14 @@ trait InferScans
                 $code = $parts[1];
                 $key = $parts[3];
                 $lsbKey = $parts[4];
+                if ($code === 'D') {
+                    foreach ($this->packCand[$key] ?? [] as $ck) {
+                        $conflict[$ck] = true;
+                        $erasedArg[$ck] = true;
+                        unset($observed[$ck]);
+                    }
+                    continue;
+                }
                 // `f(...$xs)`: the pack is no argument of its own — which params its
                 // elements reach is a run-time split (keys, length), so the site
                 // observes none of them. Read as the argument at this index, the
