@@ -658,7 +658,8 @@ trait LowerArrays
                 continue;
             }
             $keyed++;
-            if ($k instanceof IntConst && self::kind($k->type) === 'i') {
+            // (a PHP_INT_MAX key has no next free index to precompute: the run-time store handles it)
+            if ($k instanceof IntConst && self::kind($k->type) === 'i' && $k->value !== \PHP_INT_MAX) {
                 $id = 'i' . (string)$k->value;
                 $packed = $packed && $k->value === $i;
                 $next = $k->value >= $next ? $k->value + 1 : $next;

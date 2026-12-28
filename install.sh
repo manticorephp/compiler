@@ -222,16 +222,21 @@ PREBUILT=0
 if try_prebuilt; then PREBUILT=1; fi
 
 # ---- 2. toolchain ---------------------------------------------------------
-# Hard requirements to BUILD the compiler: clang>=15, cc. The
+# Hard requirements: cc always; clang>=15 to BUILD the compiler (its libraries are LLVM). After a
+# published build clang is optional (libraries and --backend=llvm). The
 # stdlib's preg/TLS/hash bindings are declare-only in the object, resolved at
 # link time — so pcre2/openssl/pkg-config are only needed later, when a USER
 # program actually calls preg_*/https/hash. Missing them is a warning, not a
 # blocker.
 hard=()
 # php is not on the list: a source build starts from the pinned release.
-have clang || hard+=("clang/LLVM>=15  (opaque-pointer IR)")
+if ! have clang; then
+    if [ "$PREBUILT" = 0 ]; then hard+=("clang/LLVM>=15  (opaque-pointer IR)")
+    else clang_soft=1; fi
+fi
 have cc    || hard+=("cc             (final link driver)")
 soft=()
+[ -z "${clang_soft:-}" ] || soft+=("clang/LLVM>=15 — for libraries and --backend=llvm")
 have pkg-config   || soft+=("pkg-config")
 have pcre2-config || soft+=("libpcre2 dev (pcre2-config) — for preg_*")
 { ! have pkg-config || ! pkg-config --exists openssl 2>/dev/null; } \
@@ -256,9 +261,11 @@ if [ ${#soft[@]} -gt 0 ]; then
     for m in "${soft[@]}"; do warn "  - $m"; done
 fi
 # opaque pointers need clang 15+.
-cmajor="$(clang --version | sed -n 's/.*version \([0-9][0-9]*\).*/\1/p' | head -1)"
-[ -n "$cmajor" ] && [ "$cmajor" -ge 15 ] 2>/dev/null \
-    || die "clang ${cmajor:-?} is too old — Manticore emits opaque-pointer IR (needs LLVM >= 15)."
+if [ "$PREBUILT" = 0 ]; then
+    cmajor="$(clang --version | sed -n 's/.*version \([0-9][0-9]*\).*/\1/p' | head -1)"
+    [ -n "$cmajor" ] && [ "$cmajor" -ge 15 ] 2>/dev/null \
+        || die "clang ${cmajor:-?} is too old — Manticore emits opaque-pointer IR (needs LLVM >= 15)."
+fi
 
 # ---- 3-5. source, build, install ------------------------------------------
 # Everything below the guard is the FROM-SOURCE path; a published build has

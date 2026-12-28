@@ -572,9 +572,9 @@ rc=2
 == version --check in a dev tree (foreign)
 rc=2
 == doctor: empty toolchain
-rc=1 fail=2 warn=3
+rc=1 fail=1 warn=4
 == doctor: old clang
-rc=1 fail=1 warn=3
+rc=0 fail=0 warn=4
 == doctor: no pcre2/pkg-config
 rc=0 fail=0 warn=3
 == doctor: full toolchain

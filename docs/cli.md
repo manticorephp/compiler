@@ -201,7 +201,7 @@ It takes the other `compile` options above (except `--analyze` and `--analyze-st
 | `--no-analyze` | | Accepted for compile parity; build does not run the analyzer |
 
 `--libs-only` and `--apps-only` are mutually exclusive (`64`). Exit codes: `0` ok; `64` usage;
-`65` manifest conflict between targets (e.g. a class defined in two libraries), or a native-backend application that links user libraries (use `--backend=llvm`); `66` manifest, entry point or target sources cannot be read, or an unknown extension is wanted; `75` clang
+`65` manifest conflict between targets (e.g. a class defined in two libraries), or `--backend=native` for an application that links user libraries (without `--backend` such an application is built with LLVM, and `build` says so); `66` manifest, entry point or target sources cannot be read, or an unknown extension is wanted; `75` clang
 failed; `76` link failed. Manifest format: [`modules.md`](modules.md).
 
 ```bash
@@ -352,7 +352,7 @@ warnings never fail.
 |---|---|---|---|
 | compiler | always: `manticore <version>` and its directory | | |
 | install | installed by `install.sh` | not installed by it (names the owner) | |
-| clang | found, version >= 15 | | missing, version unparsable, or < 15 |
+| clang | found, version >= 15 | missing, version unparsable, or < 15 (needed for libraries and `--backend=llvm`) | |
 | cc | found on `PATH` | | missing |
 | stdlib object | `lib/manticore_stdlib.o` found | | not found |
 | stdlib signature | `lib/manticore_stdlib.o.sig` found | | not found |

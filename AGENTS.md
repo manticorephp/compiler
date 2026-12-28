@@ -27,8 +27,9 @@ are gitignored.
 bin/build                      # self-host rebuild via the manifest — THE normal loop
                                # (no bin/manticore: fetch the pinned release, build, rebuild)
 bin/build --verify             # rebuild, then the fixpoint + suite gate
-bin/build --fast               # application only, to bin/manticore.fast — NOT gate evidence (-O1 / split: LLVM only)
-bin/build --native             # pass 1 and smoke test with --backend=native, no pass 2 (lib/*.o untouched)
+bin/build --fast               # -O1, LLVM, application only, to bin/manticore.fast — NOT gate evidence
+bin/build --backend=llvm       # pass 1 and smoke test through LLVM (--fast and --pgo imply it)
+bin/build --backend=native     # (or --native) native end to end, no pass 2 (lib/*.o untouched)
 ```
 
 `bin/build` compiles the application with the installed compiler's default backend
@@ -112,7 +113,7 @@ Rules of evidence:
 - The `dump-*` commands do not link the stdlib, so a stdlib/FFI callee resolves as
   `unknown` and a bug in that path vanishes from the dump. Read the final binary.
 - A test that passes without the fix is not a test.
-- A crash inside libmalloc (`mfm_alloc`, "memory corruption of free block") is a write past or after a block, far from its cause. Find it with `MANTICORE_ASAN=1` (stdlib `--libs-only` AND app; 0xbe fill names an uninitialized read) before anything else; `MANTICORE_REF_QUARANTINE=1` (freed arrays / ref boxes poisoned, never reused; adds `-no_compact_unwind`) and `MANTICORE_POOL_POISON=1` (pool blocks 0xDE) are measurement builds, `bin/build` restores the normal libraries.
+- A crash inside libmalloc (`mfm_alloc`, "memory corruption of free block") is a write past or after a block, far from its cause. Find it with `MANTICORE_ASAN=1` (stdlib `--libs-only` AND app; 0xbe fill names an uninitialized read) before anything else; `MANTICORE_REF_QUARANTINE=1` (freed arrays / ref boxes poisoned, never reused; adds `-no_compact_unwind`) and `MANTICORE_POOL_POISON=1` (pool blocks 0xDE) are measurement builds of the LLVM backend (build the app with `--backend=llvm`), `bin/build` restores the normal libraries.
 - The `MANTICORE_*` debug builds here (ASAN, REF_QUARANTINE, POOL_POISON, EH_ASSERT, EH_WHY) are LLVM-path: build the app with `--backend=llvm`. Native uses `NBE_*` (`NBE_CHECK`, `NBE_POOL_POISON`, `NBE_EH_ASSERT`, …): [`docs/design/native/debugging.md`](docs/design/native/debugging.md).
 - Code that keeps running after a `throw` (a line printed past the throw, a catch skipped) means a call the exception lowering judged nothrow did throw (`src/Compile/Mir/EhLowerIr.php`). Build with `MANTICORE_EH_ASSERT=1` (stdlib `--libs-only` AND app): every call judged nothrow is followed by a slot test that traps with `EH ASSERT: exception set after nothrow call to @f`, naming the callee. `MANTICORE_EH_WHY=1` prints, at compile time, the callee that makes each runtime helper may-throw. A debug build: `bin/build` restores the normal libraries.
 - Cap every log you write (`| tail`, `head -c`). A runaway trace log has filled

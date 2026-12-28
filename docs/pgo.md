@@ -27,13 +27,11 @@ the network stack has little for PGO to improve.
 bin/build --pgo
 ```
 
-Instruments the compiler, trains it on its own self-build, rebuilds it with the
-profile and smoke-tests the result (about four more minutes). Needs
+Instruments the compiler, trains it on its own self-build (with both backends),
+rebuilds it with the profile and smoke-tests the result (about four more minutes).
+The binary is LLVM-built: `--pgo` implies `--backend=llvm`. Needs
 `llvm-profdata` matching the host clang (Xcode ships it; on Debian it is in
 `llvm-NN`). The release workflow runs it.
-
-Note: `bin/build --pgo` builds through `build` without `--backend=llvm`, and the native
-default ignores the profile variables. Do not rely on it until that is fixed.
 
 ## A program of your own
 

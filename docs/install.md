@@ -72,9 +72,9 @@ manticore doctor --no-smoke    # skip compiling and running the hello-world
 ```
 
 Each line is `[ OK ]`, `[WARN]` or `[FAIL]`, with a hint for the last two. A FAIL means the
-compiler cannot work here (`clang` missing or older than 15, no `cc`, a missing runtime file,
+compiler cannot work here (no `cc`, a missing runtime file,
 a failed smoke test); `doctor` then exits `1`. A WARN is advisory (a host library not found, an
-install not managed by `install.sh`, an update available or unreachable) and exits `0`.
+install not managed by `install.sh`, `clang` missing or older than 15, an update available or unreachable) and exits `0`.
 
 `manticore version --check` mirrors `upgrade --check`: installed vs latest, exit `0` current,
 `1` update available, `2` error.
@@ -132,7 +132,7 @@ $MANTICORE_HOME/lib/stdlib/**.php
 
 | Dependency | Needed for | Where it is used |
 |---|---|---|
-| **`clang`**, LLVM **≥ 15** | building the compiler, library targets and `--backend=llvm` programs (LLVM IR → object). Plain `compile` / `build` of a program uses the native backend and does not run it; `doctor` still requires it | `Main.php` — `clang -c`, the LLVM compile and library paths |
+| **`clang`**, LLVM **≥ 15** | building the compiler, library targets and `--backend=llvm` programs (LLVM IR → object). Plain `compile` / `build` of a program uses the native backend and does not run it; `doctor` only warns without it | `Main.php` — `clang -c`, the LLVM compile and library paths |
 | **`cc`** | linking objects → executable | `Main.php` — the `system("cc …")` link step |
 | **PHP 8.6** (Zend) | *optional* — only the difftest oracle (and a few Zend-hosted dev tools) | `tools/difftest.sh` |
 | **`curl`** or `wget` | a first build fetches the pinned bootstrap release | `tools/fetch_bootstrap.sh` |

@@ -2887,9 +2887,8 @@ final class CompileArgs
  */
 function apply_default_backend(): void
 {
-    if (CompileArgs::$emitLibrary) {
-        CompileArgs::$backend = '';
-    } elseif (CompileArgs::$backend === '') {
+    // an explicit --backend stays: `compile --emit-library` refuses native by name
+    if (CompileArgs::$backend === '' && !CompileArgs::$emitLibrary) {
         CompileArgs::$backend = 'native';
     }
 }

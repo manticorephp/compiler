@@ -30,7 +30,7 @@ plus a toolchain: programs link with `cc`; `clang` builds the compiler and libra
 | What | Version | Why |
 |---|---|---|
 | `cc` on `PATH` | — | links every binary |
-| `clang` on `PATH` | **LLVM ≥ 15** | builds the compiler, library targets and `--backend=llvm` programs (opaque-pointer IR; clang 14 rejects it). `manticore doctor` fails without it |
+| `clang` on `PATH` | **LLVM ≥ 15** | builds the compiler, library targets and `--backend=llvm` programs (opaque-pointer IR; clang 14 rejects it). `manticore doctor` warns without it |
 | `php` | **8.6** | optional — only the `tools/difftest.sh` oracle (and a few Zend-hosted dev tools); building needs none |
 | libpcre2 (**dev** package) | 10.x | `preg_*` rides host PCRE2; needs `pcre2-config`; emitted binaries link it |
 | OpenSSL 3 (**dev** package) | 3.x | TLS, `hash`/`hmac`; needs `pkg-config`; emitted binaries link it |
@@ -143,9 +143,9 @@ manticore doctor --no-smoke    # skip compiling and running the hello-world
 ```
 
 Each line is `[ OK ]`, `[WARN]` or `[FAIL]`, with a hint for the last two. A FAIL means the
-compiler cannot work here (`clang` missing or older than 15, no `cc`, a missing runtime file,
+compiler cannot work here (no `cc`, a missing runtime file,
 a failed smoke test); `doctor` then exits `1`. A WARN is advisory (a host library not found, an
-install not managed by `install.sh`, an update available or unreachable) and exits `0`.
+install not managed by `install.sh`, `clang` missing or older than 15, an update available or unreachable) and exits `0`.
 
 `manticore version --check` mirrors `upgrade --check`: installed vs latest, exit `0` current,
 `1` update available, `2` error.
@@ -224,7 +224,7 @@ findings.
 `build` also takes `--libs-only` (build the library targets and stop) and `--keep-ir`
 (keep the intermediate files: the native object, or with `--backend=llvm` the
 `<output>.dbg.ll` / `.dbg.o`). For DWARF under the native backend use `compile -g`.
-A native `build` cannot link user library targets; such a manifest needs `--backend=llvm`.
+A manifest whose application links user library targets is built with LLVM (and `build` says so); `--backend=native` refuses it.
 
 ⚠ The `dump-*` commands do **not** link the stdlib, so a call into it resolves as
 `unknown`. When that matters, read the final binary.

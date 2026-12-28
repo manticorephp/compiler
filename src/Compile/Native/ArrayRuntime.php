@@ -3007,13 +3007,23 @@ final class ArrayRuntime
         $map = [MemoryAbi::ARRAY_ELEM_HINT_INT => CellRuntime::K_INT, MemoryAbi::ARRAY_ELEM_HINT_FLOAT => CellRuntime::K_FLOAT,
             MemoryAbi::ARRAY_ELEM_HINT_BOOL => CellRuntime::K_BOOL, MemoryAbi::ARRAY_ELEM_HINT_STR => CellRuntime::K_STR,
             MemoryAbi::ARRAY_ELEM_HINT_CELL => CellRuntime::K_CELL];
+        // a null `?object` element is the 0 word, a null `?string` one that or Runtime::NULL_STR: both compare as null
+        $this->rt->data[Runtime::NULL_STR] = Runtime::literal('');
+        $nul = $b->block();
         foreach ($map as $h => $kind) {
             $y = $b->block();
             $n = $b->block();
             $b->cbr('eq', $hint, $h, true, $y, $n);
             $b->at($y);
             $b->mov($ok, $b->k($kind));
-            $b->br($done);
+            if ($kind === CellRuntime::K_STR) {
+                $set2 = $b->block();
+                $b->cbr('eq', $ow, 0, true, $nul, $set2);
+                $b->at($set2);
+                $b->cbr('eq', $ow, $b->adr(Runtime::NULL_STR, MemoryAbi::STRING_HEADER_SIZE), false, $nul, $done);
+            } else {
+                $b->br($done);
+            }
             $b->at($n);
         }
         $arr = $b->block();
@@ -3025,6 +3035,9 @@ final class ArrayRuntime
         $b->cbr('eq', $hint, MemoryAbi::ARRAY_ELEM_HINT_OBJ, true, $obj, $bad);
         // an object element compares as its cell (the object compare behind the cell helpers)
         $b->at($obj);
+        $set = $b->block();
+        $b->cbr('eq', $w, 0, true, $nul, $set);
+        $b->at($set);
         $b->mov($ow, $b->op('orr', self::andk($b, $w, MemoryAbi::CELL_PAYLOAD_MASK), $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ))));
         $b->mov($ok, $b->k(CellRuntime::K_CELL));
         $b->br($done);
@@ -3033,6 +3046,10 @@ final class ArrayRuntime
         $b->trap();
         $b->at($arr);
         $b->mov($ow, $b->op('orr', self::andk($b, $w, MemoryAbi::CELL_PAYLOAD_MASK), $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_ARRAY))));
+        $b->mov($ok, $b->k(CellRuntime::K_CELL));
+        $b->br($done);
+        $b->at($nul);
+        $b->mov($ow, $b->k(MemoryAbi::CELL_NULL));
         $b->mov($ok, $b->k(CellRuntime::K_CELL));
         $b->at($done);
     }

@@ -419,6 +419,18 @@ final class BuildCommand extends Command
             \Manticore\CompileArgs::$externClassDecls = $externClassDecls;
             \Manticore\CompileArgs::$externClassMeta = $externClassMeta;
             \Manticore\CompileArgs::$externConstants = $externConstants;
+            // The native backend links no library object (a user library is an LLVM object): without an
+            // explicit --backend such an application is an LLVM build.
+            $backend = \Manticore\CompileArgs::$backend;
+            if ($backend === 'native' && $linkObjs !== [] && !\Manticore\CompileArgs::$checkOnly) {
+                if ($args->value('backend', '') !== '') {
+                    \Manticore\dprint("build: --backend=native cannot link the user libraries of application '" . $name
+                        . "' (" . \implode(', ', $linkObjs) . '); drop --backend or use --backend=llvm');
+                    return 65;
+                }
+                \Manticore\dprint("build: application '" . $name . "' links user libraries, building it with --backend=llvm");
+                \Manticore\CompileArgs::$backend = 'llvm';
+            }
             if (!\Manticore\CompileArgs::$checkOnly && \Manticore\build_cache_hit($sources, $paths, $output, false, $linkObjs, $linkFlags, !$skipStdlib)) {
                 \Manticore\dprint("build: cache hit application " . $name);
                 $rc = 0;
@@ -427,11 +439,7 @@ final class BuildCommand extends Command
                 // retain the cache identity before that intentional mutation.
                 $cacheKey = \Manticore\build_cache_key($sources, $paths, $output, false, $linkObjs, $linkFlags, !$skipStdlib);
                 if (\Manticore\CompileArgs::$backend === 'native' && !\Manticore\CompileArgs::$checkOnly) {
-                    // the native backend compiles the stdlib from source with the program; a user library is an LLVM object
-                    if ($linkObjs !== []) {
-                        \Manticore\dprint("build: --backend=native cannot link the library objects of application '" . $name . "' (" . \implode(', ', $linkObjs) . ')');
-                        return 65;
-                    }
+                    // the native backend compiles the stdlib from source with the program
                     if (!\Manticore\import_stdlib_decls(false, false)) { return 65; }
                     // as the LLVM build: a function nothing defines is php's run-time "Call to undefined function", listed
                     $trapsBefore = \Manticore\CompileArgs::$allowUndefinedTraps;
@@ -459,6 +467,7 @@ final class BuildCommand extends Command
                     \Manticore\build_cache_store($sources, $paths, $output, false, $linkObjs, $linkFlags, !$skipStdlib, $cacheKey);
                 }
             }
+            \Manticore\CompileArgs::$backend = $backend;
             if ($rc !== 0) {
                 return $rc;
             }

@@ -31,20 +31,20 @@ Usage: manticore compile [options] <files…|manifest.json> -o <out>
 Options:
   -o <path>                Output path (default a.out)
   --memory <mode>          Memory mode: rc|arena|hybrid (default: $MANTICORE_MEMORY)
-  --backend <name>         Codegen backend: native (default; own arm64 / x86_64 backend, no LLVM) | llvm; libraries are always llvm
+  --backend <name>         Codegen backend: native (default; own arm64 / x86_64 backend, no LLVM) | llvm; libraries are always llvm, and so is a build application that links one unless --backend says otherwise
   --emit-asm               With --backend=native: emit text assembly and let cc assemble it (cross-checks the encoder); --keep-ir keeps the .s
   --os <name>              With --backend=native: target OS, linux (ELF) | darwin (Mach-O); default the host. A foreign OS writes the object at -o and does not link
   --arch <name>            With --backend=native: target architecture, arm64 | x86_64; default the host. Darwin links a foreign arch with cc -arch; a foreign arch on Linux writes the object and does not link
-  -O <level>               Optimisation level: 0|1|2|3|s|z (default 2)
+  -O <level>               LLVM optimisation level: 0|1|2|3|s|z (default 2); the native backend ignores it
   --prelude                dump-*: include the prelude in the dump
   --effects                dump-mir: show inferred effects
   --emit-library           Emit a library object instead of an executable
   --runtime                With --emit-library: this library is the bundled stdlib
   --allow-undefined-traps  Cap reachable undeclared classes, functions and constants at a warning (they throw if run); allow undefined-function traps in a library
   --strip                  With --backend=native: the linker drops local symbols and debug sections
-  --keep-ir                Keep the intermediate .ll files
+  --keep-ir                Keep the intermediates: LLVM .ll files, or the native object (.s with --emit-asm)
   --strict <list>          Comma-separated strict checks: shapes (closed array shapes), analyze
-  -j <n>                   Parallel clang jobs; 0 = one per core
+  -j <n>                   Parallel jobs (native workers, or clang jobs under LLVM); 0 = one per core
   --analyze                Run the analyzer (default)
   --no-analyze             Skip the analyzer
   --check                  Report every front-end error (parse, lowering, declarations) and stop before type inference and codegen
@@ -63,20 +63,20 @@ Usage: manticore build [options] <manticore.json>
 
 Options:
   --memory <mode>          Memory mode: rc|arena|hybrid (default: $MANTICORE_MEMORY)
-  --backend <name>         Codegen backend: native (default; own arm64 / x86_64 backend, no LLVM) | llvm; libraries are always llvm
+  --backend <name>         Codegen backend: native (default; own arm64 / x86_64 backend, no LLVM) | llvm; libraries are always llvm, and so is a build application that links one unless --backend says otherwise
   --emit-asm               With --backend=native: emit text assembly and let cc assemble it (cross-checks the encoder); --keep-ir keeps the .s
   --os <name>              With --backend=native: target OS, linux (ELF) | darwin (Mach-O); default the host. A foreign OS writes the object at -o and does not link
   --arch <name>            With --backend=native: target architecture, arm64 | x86_64; default the host. Darwin links a foreign arch with cc -arch; a foreign arch on Linux writes the object and does not link
-  -O <level>               Optimisation level: 0|1|2|3|s|z (default 2)
+  -O <level>               LLVM optimisation level: 0|1|2|3|s|z (default 2); the native backend ignores it
   --prelude                dump-*: include the prelude in the dump
   --effects                dump-mir: show inferred effects
   --emit-library           Emit a library object instead of an executable
   --runtime                With --emit-library: this library is the bundled stdlib
   --allow-undefined-traps  Cap reachable undeclared classes, functions and constants at a warning (they throw if run); allow undefined-function traps in a library
   --strip                  With --backend=native: the linker drops local symbols and debug sections
-  --keep-ir                Keep the intermediate .ll files
+  --keep-ir                Keep the intermediates: LLVM .ll files, or the native object (.s with --emit-asm)
   --strict <list>          Comma-separated strict checks: shapes (closed array shapes), analyze
-  -j <n>                   Parallel clang jobs; 0 = one per core
+  -j <n>                   Parallel jobs (native workers, or clang jobs under LLVM); 0 = one per core
   --libs-only              Build library targets and stop (cold seed)
   --apps-only              Build application targets only
   --no-analyze             Accepted for compile parity; build does not run the analyzer
@@ -94,20 +94,20 @@ Usage: manticore analyze [options] [paths…]
 Options:
   -o <path>                   Output path (default a.out)
   --memory <mode>             Memory mode: rc|arena|hybrid (default: $MANTICORE_MEMORY)
-  --backend <name>            Codegen backend: native (default; own arm64 / x86_64 backend, no LLVM) | llvm; libraries are always llvm
+  --backend <name>            Codegen backend: native (default; own arm64 / x86_64 backend, no LLVM) | llvm; libraries are always llvm, and so is a build application that links one unless --backend says otherwise
   --emit-asm                  With --backend=native: emit text assembly and let cc assemble it (cross-checks the encoder); --keep-ir keeps the .s
   --os <name>                 With --backend=native: target OS, linux (ELF) | darwin (Mach-O); default the host. A foreign OS writes the object at -o and does not link
   --arch <name>               With --backend=native: target architecture, arm64 | x86_64; default the host. Darwin links a foreign arch with cc -arch; a foreign arch on Linux writes the object and does not link
-  -O <level>                  Optimisation level: 0|1|2|3|s|z (default 2)
+  -O <level>                  LLVM optimisation level: 0|1|2|3|s|z (default 2); the native backend ignores it
   --prelude                   dump-*: include the prelude in the dump
   --effects                   dump-mir: show inferred effects
   --emit-library              Emit a library object instead of an executable
   --runtime                   With --emit-library: this library is the bundled stdlib
   --allow-undefined-traps     Cap reachable undeclared classes, functions and constants at a warning (they throw if run); allow undefined-function traps in a library
   --strip                     With --backend=native: the linker drops local symbols and debug sections
-  --keep-ir                   Keep the intermediate .ll files
+  --keep-ir                   Keep the intermediates: LLVM .ll files, or the native object (.s with --emit-asm)
   --strict <list>             Comma-separated strict checks: shapes (closed array shapes), analyze
-  -j <n>                      Parallel clang jobs; 0 = one per core
+  -j <n>                      Parallel jobs (native workers, or clang jobs under LLVM); 0 = one per core
   --deep                      Also run the compiler's MIR type passes (heavier)
   --json                      Machine-readable output
   --baseline <path>           Suppress findings listed in this baseline file
@@ -121,20 +121,20 @@ Usage: manticore dump-llvm [options] [files…]
 Options:
   -o <path>                Output path (default a.out)
   --memory <mode>          Memory mode: rc|arena|hybrid (default: $MANTICORE_MEMORY)
-  --backend <name>         Codegen backend: native (default; own arm64 / x86_64 backend, no LLVM) | llvm; libraries are always llvm
+  --backend <name>         Codegen backend: native (default; own arm64 / x86_64 backend, no LLVM) | llvm; libraries are always llvm, and so is a build application that links one unless --backend says otherwise
   --emit-asm               With --backend=native: emit text assembly and let cc assemble it (cross-checks the encoder); --keep-ir keeps the .s
   --os <name>              With --backend=native: target OS, linux (ELF) | darwin (Mach-O); default the host. A foreign OS writes the object at -o and does not link
   --arch <name>            With --backend=native: target architecture, arm64 | x86_64; default the host. Darwin links a foreign arch with cc -arch; a foreign arch on Linux writes the object and does not link
-  -O <level>               Optimisation level: 0|1|2|3|s|z (default 2)
+  -O <level>               LLVM optimisation level: 0|1|2|3|s|z (default 2); the native backend ignores it
   --prelude                dump-*: include the prelude in the dump
   --effects                dump-mir: show inferred effects
   --emit-library           Emit a library object instead of an executable
   --runtime                With --emit-library: this library is the bundled stdlib
   --allow-undefined-traps  Cap reachable undeclared classes, functions and constants at a warning (they throw if run); allow undefined-function traps in a library
   --strip                  With --backend=native: the linker drops local symbols and debug sections
-  --keep-ir                Keep the intermediate .ll files
+  --keep-ir                Keep the intermediates: LLVM .ll files, or the native object (.s with --emit-asm)
   --strict <list>          Comma-separated strict checks: shapes (closed array shapes), analyze
-  -j <n>                   Parallel clang jobs; 0 = one per core
+  -j <n>                   Parallel jobs (native workers, or clang jobs under LLVM); 0 = one per core
 == help dump-ast
 dump-ast — Parse PHP source and print the resulting AST
 
@@ -143,20 +143,20 @@ Usage: manticore dump-ast [options] [files…]
 Options:
   -o <path>                Output path (default a.out)
   --memory <mode>          Memory mode: rc|arena|hybrid (default: $MANTICORE_MEMORY)
-  --backend <name>         Codegen backend: native (default; own arm64 / x86_64 backend, no LLVM) | llvm; libraries are always llvm
+  --backend <name>         Codegen backend: native (default; own arm64 / x86_64 backend, no LLVM) | llvm; libraries are always llvm, and so is a build application that links one unless --backend says otherwise
   --emit-asm               With --backend=native: emit text assembly and let cc assemble it (cross-checks the encoder); --keep-ir keeps the .s
   --os <name>              With --backend=native: target OS, linux (ELF) | darwin (Mach-O); default the host. A foreign OS writes the object at -o and does not link
   --arch <name>            With --backend=native: target architecture, arm64 | x86_64; default the host. Darwin links a foreign arch with cc -arch; a foreign arch on Linux writes the object and does not link
-  -O <level>               Optimisation level: 0|1|2|3|s|z (default 2)
+  -O <level>               LLVM optimisation level: 0|1|2|3|s|z (default 2); the native backend ignores it
   --prelude                dump-*: include the prelude in the dump
   --effects                dump-mir: show inferred effects
   --emit-library           Emit a library object instead of an executable
   --runtime                With --emit-library: this library is the bundled stdlib
   --allow-undefined-traps  Cap reachable undeclared classes, functions and constants at a warning (they throw if run); allow undefined-function traps in a library
   --strip                  With --backend=native: the linker drops local symbols and debug sections
-  --keep-ir                Keep the intermediate .ll files
+  --keep-ir                Keep the intermediates: LLVM .ll files, or the native object (.s with --emit-asm)
   --strict <list>          Comma-separated strict checks: shapes (closed array shapes), analyze
-  -j <n>                   Parallel clang jobs; 0 = one per core
+  -j <n>                   Parallel jobs (native workers, or clang jobs under LLVM); 0 = one per core
   --tolerant               Recover from syntax errors; print the tree and every error
   --ranges                 Print spans as start-end ranges
   --names                  Print the written-name table instead of the tree
@@ -171,20 +171,20 @@ Usage: manticore dump-mir [options] [files…]
 Options:
   -o <path>                Output path (default a.out)
   --memory <mode>          Memory mode: rc|arena|hybrid (default: $MANTICORE_MEMORY)
-  --backend <name>         Codegen backend: native (default; own arm64 / x86_64 backend, no LLVM) | llvm; libraries are always llvm
+  --backend <name>         Codegen backend: native (default; own arm64 / x86_64 backend, no LLVM) | llvm; libraries are always llvm, and so is a build application that links one unless --backend says otherwise
   --emit-asm               With --backend=native: emit text assembly and let cc assemble it (cross-checks the encoder); --keep-ir keeps the .s
   --os <name>              With --backend=native: target OS, linux (ELF) | darwin (Mach-O); default the host. A foreign OS writes the object at -o and does not link
   --arch <name>            With --backend=native: target architecture, arm64 | x86_64; default the host. Darwin links a foreign arch with cc -arch; a foreign arch on Linux writes the object and does not link
-  -O <level>               Optimisation level: 0|1|2|3|s|z (default 2)
+  -O <level>               LLVM optimisation level: 0|1|2|3|s|z (default 2); the native backend ignores it
   --prelude                dump-*: include the prelude in the dump
   --effects                dump-mir: show inferred effects
   --emit-library           Emit a library object instead of an executable
   --runtime                With --emit-library: this library is the bundled stdlib
   --allow-undefined-traps  Cap reachable undeclared classes, functions and constants at a warning (they throw if run); allow undefined-function traps in a library
   --strip                  With --backend=native: the linker drops local symbols and debug sections
-  --keep-ir                Keep the intermediate .ll files
+  --keep-ir                Keep the intermediates: LLVM .ll files, or the native object (.s with --emit-asm)
   --strict <list>          Comma-separated strict checks: shapes (closed array shapes), analyze
-  -j <n>                   Parallel clang jobs; 0 = one per core
+  -j <n>                   Parallel jobs (native workers, or clang jobs under LLVM); 0 = one per core
 == help dump-llvm-mir
 dump-llvm-mir — Parse PHP, run MIR pipeline + EmitLlvm, print LLVM IR
 
@@ -193,20 +193,20 @@ Usage: manticore dump-llvm-mir [options] [files…]
 Options:
   -o <path>                Output path (default a.out)
   --memory <mode>          Memory mode: rc|arena|hybrid (default: $MANTICORE_MEMORY)
-  --backend <name>         Codegen backend: native (default; own arm64 / x86_64 backend, no LLVM) | llvm; libraries are always llvm
+  --backend <name>         Codegen backend: native (default; own arm64 / x86_64 backend, no LLVM) | llvm; libraries are always llvm, and so is a build application that links one unless --backend says otherwise
   --emit-asm               With --backend=native: emit text assembly and let cc assemble it (cross-checks the encoder); --keep-ir keeps the .s
   --os <name>              With --backend=native: target OS, linux (ELF) | darwin (Mach-O); default the host. A foreign OS writes the object at -o and does not link
   --arch <name>            With --backend=native: target architecture, arm64 | x86_64; default the host. Darwin links a foreign arch with cc -arch; a foreign arch on Linux writes the object and does not link
-  -O <level>               Optimisation level: 0|1|2|3|s|z (default 2)
+  -O <level>               LLVM optimisation level: 0|1|2|3|s|z (default 2); the native backend ignores it
   --prelude                dump-*: include the prelude in the dump
   --effects                dump-mir: show inferred effects
   --emit-library           Emit a library object instead of an executable
   --runtime                With --emit-library: this library is the bundled stdlib
   --allow-undefined-traps  Cap reachable undeclared classes, functions and constants at a warning (they throw if run); allow undefined-function traps in a library
   --strip                  With --backend=native: the linker drops local symbols and debug sections
-  --keep-ir                Keep the intermediate .ll files
+  --keep-ir                Keep the intermediates: LLVM .ll files, or the native object (.s with --emit-asm)
   --strict <list>          Comma-separated strict checks: shapes (closed array shapes), analyze
-  -j <n>                   Parallel clang jobs; 0 = one per core
+  -j <n>                   Parallel jobs (native workers, or clang jobs under LLVM); 0 = one per core
 == help dump-sig
 dump-sig — Parse PHP, print the module-interface .sig (exported symbol table)
 
@@ -215,20 +215,20 @@ Usage: manticore dump-sig [options] [files…]
 Options:
   -o <path>                Output path (default a.out)
   --memory <mode>          Memory mode: rc|arena|hybrid (default: $MANTICORE_MEMORY)
-  --backend <name>         Codegen backend: native (default; own arm64 / x86_64 backend, no LLVM) | llvm; libraries are always llvm
+  --backend <name>         Codegen backend: native (default; own arm64 / x86_64 backend, no LLVM) | llvm; libraries are always llvm, and so is a build application that links one unless --backend says otherwise
   --emit-asm               With --backend=native: emit text assembly and let cc assemble it (cross-checks the encoder); --keep-ir keeps the .s
   --os <name>              With --backend=native: target OS, linux (ELF) | darwin (Mach-O); default the host. A foreign OS writes the object at -o and does not link
   --arch <name>            With --backend=native: target architecture, arm64 | x86_64; default the host. Darwin links a foreign arch with cc -arch; a foreign arch on Linux writes the object and does not link
-  -O <level>               Optimisation level: 0|1|2|3|s|z (default 2)
+  -O <level>               LLVM optimisation level: 0|1|2|3|s|z (default 2); the native backend ignores it
   --prelude                dump-*: include the prelude in the dump
   --effects                dump-mir: show inferred effects
   --emit-library           Emit a library object instead of an executable
   --runtime                With --emit-library: this library is the bundled stdlib
   --allow-undefined-traps  Cap reachable undeclared classes, functions and constants at a warning (they throw if run); allow undefined-function traps in a library
   --strip                  With --backend=native: the linker drops local symbols and debug sections
-  --keep-ir                Keep the intermediate .ll files
+  --keep-ir                Keep the intermediates: LLVM .ll files, or the native object (.s with --emit-asm)
   --strict <list>          Comma-separated strict checks: shapes (closed array shapes), analyze
-  -j <n>                   Parallel clang jobs; 0 = one per core
+  -j <n>                   Parallel jobs (native workers, or clang jobs under LLVM); 0 = one per core
 == help split-ir
 split-ir — Split a staged .ll module into N part files (dev tool)
 
