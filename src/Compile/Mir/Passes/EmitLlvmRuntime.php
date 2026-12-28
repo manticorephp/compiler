@@ -1609,6 +1609,16 @@ trait EmitLlvmRuntime
         $out .= "done:\n";
         $out .= "  ret void\n";
         $out .= "}\n";
+        // The handle sits in the first word past the slots the shape counts.
+        $out .= "define void @__mir_closure_handle_free(ptr %p) {\nentry:\n";
+        $out .= "  %mp = getelementptr i8, ptr %p, i64 " . $mOff . "\n";
+        $out .= "  %m = load i64, ptr %mp\n";
+        $out .= "  %sh = lshr i64 %m, " . (string)(\Compile\MemoryAbi::CLOSURE_SHAPE_SHIFT + 1) . "\n";
+        $out .= "  %n = and i64 %sh, 32767\n";
+        $out .= "  %hp = getelementptr i64, ptr %p, i64 %n\n";
+        $out .= "  %op = getelementptr i8, ptr %hp, i64 -" . (string)\Compile\MemoryAbi::OBJECT_HANDLE_OFFSET . "\n";
+        $out .= "  call void @__mir_obj_handle_free(ptr %op)\n";
+        $out .= "  ret void\n}\n";
         $out .= "define void @__mir_closure_release(ptr %p) {\n";
         $out .= "entry:\n";
         $out .= $guard;
@@ -1651,6 +1661,7 @@ trait EmitLlvmRuntime
         $out .= "  br label %dofree\n";
         $out .= "dofree:\n";
         $out .= $this->closureUnrootIr('%m', '%p', 'u');
+        $out .= "  call void @__mir_closure_handle_free(ptr %p)\n";
         // Clear the magic first: a stale pointer released twice then bails at
         // the guard instead of pushing a freed block onto a free list.
         $out .= "  store i64 0, ptr %mp\n";
@@ -4025,6 +4036,7 @@ end:
             . "  br label %dofree\n"
             . "dofree:\n"
             . $this->closureUnrootIr('%m', '%p', 'u')
+            . "  call void @__mir_closure_handle_free(ptr %p)\n"
             . "  store i64 0, ptr %mp\n"
             . '  %base = getelementptr inbounds i8, ptr %p, i64 -' . $hdr . "\n"
             . "  call void @free(ptr %base)\n"

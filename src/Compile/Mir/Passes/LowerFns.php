@@ -555,7 +555,7 @@ trait LowerFns
         foreach ($capNames as $cn) { if ($cn === 'this') { $hasThis = true; } }
         // A reflecting program also binds `$this` into a closure that never reads it,
         // as php does: ReflectionFunction::getClosureThis() answers from the env.
-        $bindThis = $this->includeReflection && $this->currentLowerFnHasThis && !$isStatic
+        $bindThis = ($this->includeReflection || $this->includeVarDump) && $this->currentLowerFnHasThis && !$isStatic
             && $this->currentLowerClass !== '';
         if (!$hasThis && ($bindThis || $this->nodeReadsThis($body))) {
             $prepended = ['this'];

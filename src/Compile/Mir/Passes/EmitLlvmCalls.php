@@ -409,7 +409,8 @@ trait EmitLlvmCalls
         $fnName = '__closure_' . (string)$cl->id;
         $shape = ((1 + $cnt) << 1) | (($this->closureHasThis[$fnName] ?? false) ? 1 : 0);
         $hdr = \Compile\MemoryAbi::STRING_HEADER_SIZE;
-        $sz = $hdr + 8 * (1 + $cnt);
+        // two words past the captures: the object handle, then the var_dump view string (or 0)
+        $sz = $hdr + 8 * (3 + $cnt);
         $base = $this->ssa->allocReg();
         $out = '  ' . $base . ' = call ptr @__mir_alloc(i64 ' . (string)$sz . ")\n";
         $buf = $this->ssa->allocReg();
@@ -503,11 +504,105 @@ trait EmitLlvmCalls
             $this->closureCapKinds[$fnName][$i] = ($cl->captureByRef[$i] ?? false) ? \Compile\MemoryAbi::RMETA_CAP_UNSUPPORTED : $this->capKindOf($c->type);
             $i = $i + 1;
         }
+        $out .= $this->closureTailIr($buf, (string)(1 + $cnt), $this->closureViewWord($n));
         // Every capture is in place: the collector may walk the env from here.
         if ($refcap) { $out .= '  call void @__mir_closure_birth(ptr ' . $buf . ")\n"; }
         $this->lastValue = $buf;
         $this->lastValueType = 'ptr';
         return $out;
+    }
+
+    /** The env's tail: a fresh object handle at slot `$slots`, the view word at `$slots + 1`. */
+    private function closureTailIr(string $buf, string $slots, string $view): string
+    {
+        $hp = $this->ssa->allocReg();
+        $out = '  ' . $hp . ' = getelementptr inbounds i64, ptr ' . $buf . ', i64 ' . $slots . "\n";
+        $op = $this->ssa->allocReg();
+        $out .= '  ' . $op . ' = getelementptr i8, ptr ' . $hp . ', i64 -' . (string)\Compile\MemoryAbi::OBJECT_HANDLE_OFFSET . "\n";
+        $out .= '  call void @__mir_obj_handle_alloc(ptr ' . $op . ")\n";
+        $vp = $this->ssa->allocReg();
+        $out .= '  ' . $vp . ' = getelementptr inbounds i64, ptr ' . $hp . ", i64 1\n";
+        return $out . '  store i64 ' . $view . ', ptr ' . $vp . "\n";
+    }
+
+    /** What {@see closureViewWord} reads; empty when the program dumps no closure. */
+    private function collectClosureViews(\Compile\Mir\Module $module): void
+    {
+        $this->closureDefs = [];
+        $this->closureSites = [];
+        $this->closureLines = [];
+        $dumps = false;
+        foreach ($module->functions as $f) {
+            if ($f->name === '__mir_dump_closure') { $dumps = true; }
+        }
+        if (!$dumps) { return; }
+        foreach ($module->functions as $f) {
+            if (!$f->isPrelude && \str_starts_with($f->name, '__closure_')) { $this->closureDefs[$f->name] = $f; }
+            $this->collectClosureSites($f->body, $f->name);
+        }
+    }
+
+    /** @var array<string, \Compile\Mir\FunctionDef> */
+    private array $closureDefs = [];
+    /** @var array<string, string> closure fn name → the fn that holds its literal */
+    private array $closureSites = [];
+    /** @var array<string, int> closure fn name → the literal's line */
+    private array $closureLines = [];
+
+    /**
+     * What var_dump shows of a closure, as one literal `name \1 file \1 line \1 params \1 captures \1 kinds`
+     * (kinds: `0` + RMETA capture code, +8 for by-ref). `0` when the program dumps none.
+     */
+    private function closureViewWord(Closure_ $n): string
+    {
+        $fnName = '__closure_' . (string)$n->id;
+        $fd = $this->closureDefs[$fnName] ?? null;
+        if ($fd === null) { return '0'; }
+        /** @var string[] $names */
+        $names = [];
+        $kinds = '';
+        foreach ($n->captures as $i => $c) {
+            $names[] = $c instanceof \Compile\Mir\LoadLocal ? $c->name : 'this';
+            $k = $this->capKindOf($c->type);
+            $kinds .= \chr(48 + (($n->captureByRef[$i] ?? false) && $k !== \Compile\MemoryAbi::RMETA_CAP_UNSUPPORTED ? $k + 8 : $k));
+        }
+        /** @var string[] $params */
+        $params = [];
+        foreach (\array_slice($fd->params, \count($n->captures)) as $p) {
+            $params[] = ($p->default !== null || $p->variadic ? '?' : '') . ($p->byRef ? '&' : '') . '$' . $p->name;
+        }
+        $view = \implode("\x01", [$this->closureViewName($fnName, $fd->file), $fd->file, (string)$n->line,
+            \implode(',', $params), \implode(',', $names), $kinds]);
+        return 'ptrtoint (ptr ' . $this->strLitId($this->pool->intern($view)) . ' to i64)';
+    }
+
+    private function collectClosureSites(Node $n, string $in): void
+    {
+        if ($n instanceof Closure_) {
+            $this->closureSites['__closure_' . (string)$n->id] = $in;
+            $this->closureLines['__closure_' . (string)$n->id] = $n->line;
+        }
+        foreach (\Compile\Mir\Walk::children($n) as $c) { $this->collectClosureSites($c, $in); }
+    }
+
+    /** php 8.4's `{closure:<where>:<line>}`, where = the file, the enclosing `f()` / `C::m()` / closure. */
+    private function closureViewName(string $fnName, string $file): string
+    {
+        $from = $this->closureSites[$fnName] ?? '';
+        $where = $file;
+        if (\str_starts_with($from, '__closure_')) {
+            $where = $this->closureViewName($from, $file);
+        } elseif ($from !== '' && $from !== '__main') {
+            $where = $from . '()';
+            for ($i = \strlen($from) - 3; $i > 0; $i--) {
+                $cls = \substr($from, 0, $i);
+                if ($from[$i] === '_' && $from[$i + 1] === '_' && isset($this->classes[$cls])) {
+                    $where = \ltrim($this->classes[$cls]->display(), '\\') . '::' . \substr($from, $i + 2) . '()';
+                    break;
+                }
+            }
+        }
+        return '{closure:' . $where . ':' . (string)($this->closureLines[$fnName] ?? 0) . '}';
     }
 
     /** Register set by {@see closureHdrLoad} alongside its returned value. */
