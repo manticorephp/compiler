@@ -885,7 +885,7 @@ trait LowerCellObjects
     /**
      * What an isset / unset of `$prop` through class `$k` lowers to ({@see propIsset}, {@see propUnset}): equal for two
      * classes when one arm serves both — the same slot (offset, slot kind, init bit and map) and, for an unset, the same
-     * readonly state (own flag + the declaring class the Error names) and slot width. A typed-reference or lazy slot and an
+     * readonly state (own flag + the declaring class the Error names) and slot width. A typed-reference, hooked or lazy slot and an
      * enum keep their class; an inaccessible name is one arm per visibility, a magic one per method, a bag one arm (the
      * bag word is found from the class id at run time).
      */
@@ -898,10 +898,10 @@ trait LowerCellObjects
         if (!\str_starts_with($g, 'slot:')) {
             return $g;
         }
-        if (isset(Program::$tref[$k . '::' . $prop]) || isset(ClassTable::$lazyHolders[$k])) {
+        $cd = $this->ct->classes[$k];
+        if (isset(Program::$tref[$k . '::' . $prop]) || isset(ClassTable::$lazyHolders[$k]) || ($cd->propHooks[$prop] ?? []) !== []) {
             return $g;
         }
-        $cd = $this->ct->classes[$k];
         $sig = 'slot:' . (string)$cd->propertyOffset($prop) . ':' . (string)$cd->initMapOffset . ':' . (string)$cd->initMapBit($prop)
             . ':' . self::kind($this->slotType($k, $prop));
         if ($unset) {
