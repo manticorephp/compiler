@@ -1,0 +1,23 @@
+int(7)
+int(9223372036854775807)
+float(7)
+string(3) "str"
+bool(true)
+int(7)
+int(9223372036854775807)
+float(7)
+string(3) "str"
+bool(true)
+array(2) {
+  [0]=>
+  int(7)
+  [1]=>
+  array(2) {
+    [0]=>
+    float(7)
+    [1]=>
+    int(7)
+  }
+}
+int(12)
+int(12)
