@@ -90,7 +90,7 @@ if [ -z "$only" ] || [ "$only" = uses ]; then
         tail -5 "$USES/.work/log"
     else
         "$USES/.work/usesapp" > "$USES/.work/got" 2>&1 || fail "uses: exited rc=$?"
-        diff <(norm "$USES/expected.out") <(norm "$USES/.work/got") || fail "uses: output differs from php"
+        diff <(norm "$USES/expected.txt") <(norm "$USES/.work/got") || fail "uses: output differs from php"
         sed 's/"libraries": \["base", "top"\]/"libraries": ["top"]/' "$USES/manticore.json" > "$USES/.without.json"
         "$MC" build --backend=native --apps-only "$USES/.without.json" > "$USES/.work/log" 2>&1 && fail "uses: linked without its library"
         grep -q 'top.o was compiled against base.o' "$USES/.work/log" || { fail "uses: refused, but not for the missing library"; tail -5 "$USES/.work/log"; }
