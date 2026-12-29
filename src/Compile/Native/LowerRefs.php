@@ -3058,7 +3058,12 @@ trait LowerRefs
             $this->mergeX = $x;
             $this->refLoadBack($mark);
             $this->mergeX = $merge;
-            $this->emit(new LirOp('setexc', -1, [$x]));
+            if ($this->cur === $land) {
+                // plain loads: nothing here tests the register
+                $land->ops = \array_values(\array_filter($land->ops, static fn(LirOp $op): bool => $op->op !== 'takeexc'));
+            } else {
+                $this->emit(new LirOp('setexc', -1, [$x]));
+            }
         } else {
             $this->refLoadBack($mark);
         }
