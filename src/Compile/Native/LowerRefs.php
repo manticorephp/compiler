@@ -1297,8 +1297,9 @@ trait LowerRefs
         }
         /** @var int[][] $backs cell slot address, frame slot of the array separated out of it */
         $backs = [];
-        // a typed property stored as a cell (Program::$tref) holds a cell whatever the front end types it
-        $cellRoot = $root instanceof \Compile\Mir\PropertyAccess_ && isset(Program::$tref[($root->object->type->class ?? '') . '::' . $root->property]);
+        // a typed property stored as a cell (Program::$tref) holds a cell whatever the front end types it, a local retyped
+        // later (`array $r … $r = 5`) whatever this read of it says
+        $cellRoot = ($root instanceof LoadLocal && ($this->localKind[$root->name] ?? '') === 'c') || $root instanceof \Compile\Mir\PropertyAccess_ && isset(Program::$tref[($root->object->type->class ?? '') . '::' . $root->property]);
         foreach ($levels as $l) {
             if (self::kind($l->array->type) === 'c' || self::cellLevel($l->array) || ($cellRoot && $l === $levels[0])) {
                 // the slot holds a cell: its array, separated and cell-hinted, rides in a frame slot until written back
@@ -3037,7 +3038,18 @@ trait LowerRefs
         $pad = $this->pad($live);
         $this->emit(new LirOp('chkexc', -1, [], 0, false, '', '', $land->id, $cont->id));
         $saved = $this->enterCold($land);
-        $this->refLoadBack($mark);
+        if ($this->helperMayThrow(CellRuntime::DROP)) {
+            // a displaced value's release tests the exception register: the pending one steps aside, as in a pad's drops
+            $x = $this->f->newVreg();
+            $this->emit(new LirOp('takeexc', $x));
+            $merge = $this->mergeX;
+            $this->mergeX = $x;
+            $this->refLoadBack($mark);
+            $this->mergeX = $merge;
+            $this->emit(new LirOp('setexc', -1, [$x]));
+        } else {
+            $this->refLoadBack($mark);
+        }
         $this->emit(new LirOp('br', -1, [], 0, false, '', '', $pad));
         $this->cur = $saved;
         $this->start($cont);
