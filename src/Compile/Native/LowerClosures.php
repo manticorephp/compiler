@@ -433,12 +433,34 @@ trait LowerClosures
                 continue;
             }
             foreach ($fd->params as $p) {
-                if ($p->byRef && $p->arrayHinted && $p->type->isArray() && self::cellAliased($fd->body, $p->name)) {
+                if (self::nullArrayRef($p) || ($p->byRef && $p->arrayHinted && $p->type->isArray() && self::cellAliased($fd->body, $p->name))) {
                     $p->type = Type::cell();
                     self::$cellArrayRef[$fd->name . ':' . $p->name] = true;
                 }
             }
         }
+    }
+
+    /**
+     * Every `?array &$x` parameter a cell from the start, as a `mixed &$x` is: native `[]` is the null buffer, so only a cell
+     * keeps its null apart from `[]` in the body and in the caller's variable. Before the first inference, so the
+     * callers' variables, elements and properties handed to it are typed for a cell.
+     */
+    public static function nullArrayRefParams(Module $m): void
+    {
+        foreach ($m->functions as $fd) {
+            foreach ($fd->params as $p) {
+                if (self::nullArrayRef($p)) {
+                    $p->type = Type::cell();
+                }
+            }
+        }
+    }
+
+    /** `?array &$x`; not an out parameter (`#[RefOut] ?array &$certs`), which starts null whatever the caller holds. */
+    private static function nullArrayRef(\Compile\Mir\Param $p): bool
+    {
+        return $p->byRef && $p->arrayHinted && !$p->refOut && !$p->variadic && ($p->nullHinted || $p->default instanceof NullConst);
     }
 
     /** Does an alias (`$e = &$name`, transitively) share `$name`'s box with a name the front end typed a cell? */

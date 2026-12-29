@@ -2191,6 +2191,15 @@ trait LowerRefs
             // written back as a cell ({@see refConvert})
             return $this->refConvert($this->staticBox($root, 'c', $a), $p, $ctx, $pi, $line);
         }
+        if ($root instanceof \Compile\Mir\StaticProp_ && $levels === [] && $pk === 'c' && $this->staticKind($root->type, $root->global) !== 'c'
+            && !isset($this->globalBinding[$root->global]) && ($ctx === null || !RefPlan::keeps($ctx, $p))) {
+            // a typed static (`self::$list`) into a cell param: a box of its value, stored back under the static's own type
+            $tv = '__bv' . (string)$this->biTmp++;
+            $this->localKind[$tv] = 'c';
+            [$slot, $at] = $this->pushCopyBack();
+            $this->postStore[$at] = [$tv, new \Compile\Mir\StoreStaticProp_($root->global, new LoadLocal($tv, Type::cell()), Type::void(), $root->type)];
+            return $this->copyBox($root, $this->fslot($slot));
+        }
         if ($root instanceof \Compile\Mir\StaticProp_ && $levels === []) {
             $addr = $this->staticBox($root, $pk, $a);
             if ($pk === 'a' && self::typedElems($root->type) && !self::typedElems($p->type)) {

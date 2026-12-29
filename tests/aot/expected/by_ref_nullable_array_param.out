@@ -1,0 +1,28 @@
+array(2)
+NULL
+{"k":1,"0":5}
+null
+[7]
+null null
+null null [2] [3]
+array(1)>null null
+5 null
+Aarray(1) [] Anull []
+BAarray(1) null BAnull null
+nullarray(1)nullnullarray(1)
+[[7],null,{"k":1,"0":5}]
+nullarray(2)null
+{"n":{"k":1,"0":5},"l":null,"new":null}
+array(2)
+[null,[2,3]]
+look(): Argument #1 ($x) must be of type ?array, int given
+look(): Argument #1 ($x) must be of type ?array, string given
+NULL
+[]null
+[3] null null
+NULL
+null
+flat
+{"k":1,"0":5,"1":7}
+6 5 qr
+9 6 qrr

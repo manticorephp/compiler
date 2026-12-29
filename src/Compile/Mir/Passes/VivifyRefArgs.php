@@ -187,6 +187,9 @@ final class VivifyRefArgs implements Pass
     /** @var array<string, bool> {@see Module::$refStoredProps} */
     private array $storedPropKeys = [];
 
+    /** @var array<string, array<int, bool>> native: fn → its by-ref params that are cells: an element handed to one is a cell, as one the callee keeps */
+    private array $cellRefs = [];
+
     /** Some element argument was marked {@see \Compile\Mir\ArrayAccess_::$refStored}. */
     private bool $storedElems = false;
 
@@ -210,6 +213,7 @@ final class VivifyRefArgs implements Pass
         $this->refMasks = [];
         $this->paramTypes = [];
         $this->nullRefused = [];
+        $this->cellRefs = [];
         $this->anyByRef = false;
         /** @var array<string, bool[]> $methodMasks */
         $methodMasks = [];
@@ -221,6 +225,9 @@ final class VivifyRefArgs implements Pass
                 if ($p->byRef && !$fn->isPrelude && !$fn->isExtern && !$p->refOut && !$p->nullHinted && !($p->default instanceof NullConst)
                     && ($k === Type::KIND_INT || $k === Type::KIND_FLOAT || $k === Type::KIND_BOOL || $k === Type::KIND_STRING)) {
                     $this->nullRefused[$fn->name][\count($mask)] = true;
+                }
+                if ($p->byRef && $k === Type::KIND_CELL && \Manticore\CompileArgs::$backend === 'native') {
+                    $this->cellRefs[$fn->name][\count($mask)] = true;
                 }
                 $mask[] = $p->byRef;
                 // A declared `array` / `?array` lowers to KIND_UNKNOWN, which
@@ -1141,7 +1148,7 @@ final class VivifyRefArgs implements Pass
                 $this->storeProp($this->asPropAccess($a));
                 continue;
             }
-            if ($a->kind === Node::KIND_ARRAY_ACCESS && $this->storesAt($fnName, $pi, $method)) {
+            if ($a->kind === Node::KIND_ARRAY_ACCESS && (isset($this->cellRefs[$fnName][$pi]) || $this->storesAt($fnName, $pi, $method))) {
                 $this->asArrayAccess($a)->refStored = true;
                 $this->storedElems = true;
                 continue;
