@@ -290,3 +290,8 @@ the cacheable inline-to-selection loop is 16 s wall at `-j 8` and 31 s at `-j 3`
 | a method and an array property on `ConstFold` | same id for this build, a new one after it | 959 / 1162 | 14555 (the class's drop function is inlined widely) |
 | a statement in `LocalOpt` (backend), built by a compiler rebuilt after a `Lower` edit | same id | 1144 / 1162 | 27 |
 | the edits reverted, built by the compiler with the edited `LocalOpt` | new id | 0 / 1162 | all; the binary equals the one before the edits |
+
+The id is per checkout path and per way of naming the sources: a closure's name hashes its file's path, so `bin/build`
+(`build manticore.json`) and `bin/build --native` (`compile src`) of one tree have different ids, each stable from generation
+to generation; switching between them starts cold once. An LLVM-built generation 1 (the pinned release's) and the native-built
+one after it stamp the same id.
