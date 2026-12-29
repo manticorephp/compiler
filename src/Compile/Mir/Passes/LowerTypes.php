@@ -173,9 +173,10 @@ trait LowerTypes
             }
             if ($this->isSourceArrayLike($core) || \str_contains($core->toString(), '(')) { return Type::cell(); }
         }
-        if ($core->kind === \Semantic\SourceType::SHAPE && \Manticore\CompileArgs::$backend === 'native') {
-            // native `[]` is the null buffer: only a cell keeps a nullable shape's null apart from `[]` (an element of
-            // `array<K, array{…}|null>` above all). LLVM's empty array is a buffer, its null pointer the null
+        if (($core->kind === \Semantic\SourceType::SHAPE || $this->isSourceArrayLike($core)) && \Manticore\CompileArgs::$backend === 'native') {
+            // native `[]` is the null buffer: only a cell keeps the null of a nullable shape or of a `?array<K, V>` /
+            // `?T[]` apart from `[]` (an element of `array<K, array{…}|null>`, a field of `array{A, ?array<K, V>}`: `[]`
+            // read back `=== null`). LLVM's empty array is a buffer, its null pointer the null
             return Type::cell();
         }
         return $this->lowerSourceCore($core, true);
@@ -259,9 +260,10 @@ trait LowerTypes
         $n = \count($args);
         if ($low === 'array' || $low === 'non-empty-array') {
             if ($n < 2) { return Type::vec($this->lowerSourceElem($args[0])); }
-            // A class-constant key (`array<Foo::BAR, V>`) names VALUES, not a key type: a cell key.
+            // A class-constant key (`array<Foo::BAR, V>`) names VALUES, not a key type: a cell key. So does a template
+            // nothing binds (`array<TKey, V>`): an unknown key read as a list handed out string keys as raw ints.
             $kt = $this->lowerSource($args[0]);
-            if (\str_contains($args[0]->toString(), '::')) { $kt = Type::cell(); }
+            if (\str_contains($args[0]->toString(), '::') || ($kt->kind !== Type::KIND_INT && $kt->kind !== Type::KIND_STRING)) { $kt = Type::cell(); }
             return Type::assoc($kt, $this->lowerSourceElem($args[1]));
         }
         if ($low === 'list' || $low === 'non-empty-list') {

@@ -11,6 +11,8 @@ final class AsmData
 {
     /** @var array<string, string> every data symbol (bytes unused here) */
     private array $names = [];
+    /** @var array<string, bool> the weak undefined symbols ({@see Target::WEAK}) the code before the data references */
+    private array $weak = [];
 
     /**
      * @param array<string, string> $data
@@ -35,6 +37,9 @@ final class AsmData
     /** Assembly name of a symbol: `l_<name>` for data, else the object-file global name. */
     public function sym(string $s): string
     {
+        if (Target::plain($s) !== $s) {
+            $this->weak[Target::sym($s)] = true;
+        }
         return isset($this->names[$s]) ? 'l_' . $s : Target::sym($s);
     }
 
@@ -49,6 +54,9 @@ final class AsmData
     public function darwin(array $data, array $bss, array $ptrData, array $rwData, array $relocs): string
     {
         $out = '';
+        foreach ($this->weak as $w => $_) {
+            $out .= "\t.weak_reference " . $w . "\n";
+        }
         if ($data !== []) {
             $out .= "\t.section __TEXT,__const\n";
         }
@@ -76,6 +84,9 @@ final class AsmData
     public function elf(array $data, array $bss, array $ptrData, array $rwData, array $relocs): string
     {
         $out = '';
+        foreach ($this->weak as $w => $_) {
+            $out .= "\t.weak " . $w . "\n";
+        }
         if ($data !== []) {
             $out .= "\t.section .rodata\n";
         }

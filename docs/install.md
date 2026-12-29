@@ -5,7 +5,8 @@ interpreter, no `php.ini`, no extension loader. It is not statically linked,
 though: an output binary links libc, PCRE2 and OpenSSL dynamically, plus whatever
 a program's FFI bindings name (libcurl, libsqlite3, …), so the machine that RUNS
 it needs those libraries too. The *compiler* additionally shells out to a real
-toolchain, so the host needs clang and `cc` present at build time.
+toolchain: `cc` links every program; `clang` is needed to build the compiler and
+libraries and for `--backend=llvm`.
 
 This is an end-user guide. Quick version lives in the README's `Requirements`.
 
@@ -71,9 +72,9 @@ manticore doctor --no-smoke    # skip compiling and running the hello-world
 ```
 
 Each line is `[ OK ]`, `[WARN]` or `[FAIL]`, with a hint for the last two. A FAIL means the
-compiler cannot work here (`clang` missing or older than 15, no `cc`, a missing runtime file,
+compiler cannot work here (no `cc`, a missing runtime file,
 a failed smoke test); `doctor` then exits `1`. A WARN is advisory (a host library not found, an
-install not managed by `install.sh`, an update available or unreachable) and exits `0`.
+install not managed by `install.sh`, `clang` missing or older than 15, an update available or unreachable) and exits `0`.
 
 `manticore version --check` mirrors `upgrade --check`: installed vs latest, exit `0` current,
 `1` update available, `2` error.
@@ -121,7 +122,8 @@ binary finds its runtime relative to itself:
 ```
 $MANTICORE_HOME/bin/manticore
 $MANTICORE_HOME/lib/manticore_stdlib.o(.sig)
-$MANTICORE_HOME/lib/prelude/*.php
+$MANTICORE_HOME/lib/prelude/**.php
+$MANTICORE_HOME/lib/stdlib/**.php
 ```
 
 ---
@@ -130,7 +132,7 @@ $MANTICORE_HOME/lib/prelude/*.php
 
 | Dependency | Needed for | Where it is used |
 |---|---|---|
-| **`clang`**, LLVM **≥ 15** | assembling emitted LLVM IR → object | `Main.php` — `clang -c`, the compile and library paths |
+| **`clang`**, LLVM **≥ 15** | building the compiler, library targets and `--backend=llvm` programs (LLVM IR → object). Plain `compile` / `build` of a program uses the native backend and does not run it; `doctor` only warns without it | `Main.php` — `clang -c`, the LLVM compile and library paths |
 | **`cc`** | linking objects → executable | `Main.php` — the `system("cc …")` link step |
 | **PHP 8.6** (Zend) | *optional* — only the difftest oracle (and a few Zend-hosted dev tools) | `tools/difftest.sh` |
 | **`curl`** or `wget` | a first build fetches the pinned bootstrap release | `tools/fetch_bootstrap.sh` |
@@ -298,7 +300,8 @@ functions degrade accordingly.
 
 Both macOS and Linux build the compiler from the pinned bootstrap release, self-host
 (`bin/build` rebuilds the compiler byte-for-byte), and pass the full AOT suite
-and the self-host fixpoint. To reproduce the Linux build + suite in a container,
+and the self-host fixpoint with the LLVM backend; the native backend (the default)
+is not yet verified on Linux. To reproduce the Linux build + suite in a container,
 see [`tools/docker/README.md`](../tools/docker/README.md).
 
 
@@ -371,8 +374,7 @@ than 2.34. See the hard floors above.
 install the PCRE2 *development* package (`libpcre2-dev`, `pcre2-dev`, or
 `brew install pcre2`), not just the runtime library. Same shape for OpenSSL.
 
-**Build runs out of memory** — `bin/build` compiles the whole compiler as one
-LLVM module; the self-build peak is about 0.5 GB, so any machine or Docker VM
-that runs clang comfortably has room. If it is OOM-killed, check the container's
+**Build runs out of memory** — `bin/build` compiles the whole compiler (the stdlib
+library through clang). If it is OOM-killed, check the container's
 hard memory limit, then re-run `bin/build` to a clean finish (a failed build
 poisons `bin/manticore` and `lib/*.o`).

@@ -7,7 +7,7 @@ A *runtime helper* is a function the native backend generates **as LIR** (never 
 alloc / refcount, array, cell, object, reference, float formatting, the stdout buffer, the uncaught handler. It is built once per
 program, on demand, by a `Native\*Runtime` class, goes through the same `EhVerify` / `Inline` / `Optimize` / `RangeScan` / `Isel`
 as user code, and is linked as an ordinary global symbol. Only libc is called out to (`malloc calloc realloc free memcpy memset
-memcmp write dprintf snprintf exit getrusage`, plus FFI symbols from user code).
+memcmp write dprintf snprintf exit`, plus FFI symbols from user code).
 
 ## 1. Where helpers live
 

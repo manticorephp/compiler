@@ -1414,6 +1414,7 @@ trait InferScans
         $this->omittedRefSites = [];
         $cand = [];                      // "fn#idx" → true
         $dynCand = [];
+        $this->packCand = [];
         $refined = [];                   // "fn#idx" → true (heuristic vec[scalar])
         foreach ($module->functions as $fn) {
             if ($fn->isExtern) { continue; }
@@ -1464,6 +1465,10 @@ trait InferScans
                 if (($p->arrayHinted || $p->variadic) && $this->isUnknownArrayElem($p->type)) {
                     $cand[$fn->name . '#' . (string)$idx] = true;
                     if ($dynNamed) { $dynCand[$fn->name . '#' . (string)$idx] = true; }
+                } elseif ($p->variadic && $p->siteRefinedFrom !== null) {
+                    // refined in an earlier round: a site whose receiver is erased by now still refutes it
+                    $cand[$fn->name . '#' . (string)$idx] = true;
+                    $refined[$fn->name . '#' . (string)$idx] = true;
                 } elseif (!$p->variadic && $p->type->isArray() && !$p->type->hasShape()
                     && !$p->monoDim) {
                     // A param the per-fn heuristic already refined (e.g. vec[string]
@@ -1479,6 +1484,9 @@ trait InferScans
                     $cand[$fn->name . '#' . (string)$idx] = true;
                     if ($dynNamed) { $dynCand[$fn->name . '#' . (string)$idx] = true; }
                     $refined[$fn->name . '#' . (string)$idx] = true;
+                }
+                if ($p->variadic && isset($cand[$fn->name . '#' . (string)$idx]) && ($cut = \strpos($fn->name, '__', 1)) !== false) {
+                    $this->packCand[\strtolower(\substr($fn->name, $cut + 2))][] = $fn->name . '#' . (string)$idx;
                 }
                 $idx = $idx + 1;
             }
@@ -1551,6 +1559,14 @@ trait InferScans
                 $code = $parts[1];
                 $key = $parts[3];
                 $lsbKey = $parts[4];
+                if ($code === 'D') {
+                    foreach ($this->packCand[$key] ?? [] as $ck) {
+                        $conflict[$ck] = true;
+                        $erasedArg[$ck] = true;
+                        unset($observed[$ck]);
+                    }
+                    continue;
+                }
                 // `f(...$xs)`: the pack is no argument of its own — which params its
                 // elements reach is a run-time split (keys, length), so the site
                 // observes none of them. Read as the argument at this index, the
@@ -3117,7 +3133,9 @@ trait InferScans
                     $this->rescanTouched[$clName] = true;
                 }
                 if ($this->byRefCaptureDisagrees($cl, $pn, $siteKind)
-                    || $this->byRefCaptureDisagrees($fn, $local, $siteKind)) {
+                    || $this->byRefCaptureDisagrees($fn, $local, $siteKind)
+                    || ($siteKind === Type::KIND_UNKNOWN && $this->isByRefCapture($fn, $local))
+                    || (isset($this->byRefCaptureCellLocals[$clName][$pn]) && !\in_array($local, $module->globalsViewNames, true))) {
                     if (!isset($this->byRefCaptureCellLocals[$fn->name][$local])) {
                         $this->byRefCaptureCellLocals[$fn->name][$local] = true;
                         $this->boxParamAtEntry($fn, $local);
@@ -3157,6 +3175,20 @@ trait InferScans
             }
         }
         return $changed;
+    }
+
+    /**
+     * `$local` of `$fn` is itself a by-ref capture: handed on to a nested closure (`function () use (&$f) { return function ()
+     * use (&$f) { … }; }`) with no type of its own, the word belongs to a frame neither body sees — a cell in all of them.
+     */
+    private function isByRefCapture(FunctionDef $fn, string $local): bool
+    {
+        $node = $this->closureNodeByName[$fn->name] ?? null;
+        if ($node === null) { return false; }
+        foreach ($node->captures as $i => $c) {
+            if (($node->captureByRef[$i] ?? false) && $this->paramNameAt($fn, $i) === $local) { return true; }
+        }
+        return false;
     }
 
     /** Does the closure body store a kind into its capture param that the capture
@@ -3996,6 +4028,7 @@ trait InferScans
             if ($prm->byRef && !$prm->variadic) { $refs[$prm->name] = $i; }
         }
         if ($refs === []) { return $facts; }
+        if ($this->bodyHas($fn, Node::KIND_REF_ALIAS)) { $refs = $this->aliasedRefs($fn->body, $refs); }
         $origin = $this->elemOrigins($fn);
         foreach ($this->bodyNodesOf($fn, 'byref') as $bn) {
             $this->collectForeignTokens($bn, $refs, $origin, $paramIdx, $paramVariadic, $facts, false);
@@ -4010,6 +4043,32 @@ trait InferScans
             }
         }
         return $facts;
+    }
+
+    /**
+     * `$refs` and every name `$body` aliases to one of them (`$e = &$arr;`, transitively), under the same param index.
+     * @param array<string, int> $refs
+     * @return array<string, int>
+     */
+    private function aliasedRefs(Node $body, array $refs): array
+    {
+        /** @var RefAlias_[] $aliases */
+        $aliases = [];
+        /** @var Node[] $st */
+        $st = [$body];
+        while ($st !== []) {
+            $n = \array_pop($st);
+            if ($n instanceof RefAlias_) { $aliases[] = $n; }
+            foreach (Walk::children($n) as $c) { $st[] = $c; }
+        }
+        $grew = true;
+        while ($grew) {
+            $grew = false;
+            foreach ($aliases as $al) {
+                if (isset($refs[$al->source]) && !isset($refs[$al->target])) { $refs[$al->target] = $refs[$al->source]; $grew = true; }
+            }
+        }
+        return $refs;
     }
 
     /**

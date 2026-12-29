@@ -1,0 +1,22 @@
+ValueError: Unknown format specifier "y"
+ValueError: Unknown format specifier "="
+ValueError: Missing format specifier at end of string
+string(3) "%|8"
+ValueError: Unknown format specifier "y"
+ValueError: Unknown format specifier "y"
+ValueError: Unknown format specifier "="
+ValueError: Unknown format specifier "="
+ValueError: Missing format specifier at end of string
+ValueError: Missing format specifier at end of string
+ValueError: Missing format specifier at end of string
+ValueError: Missing format specifier at end of string
+string(1) "7"
+string(1) "7"
+ValueError: Missing format specifier at end of string
+ValueError: Missing format specifier at end of string
+string(3) "%|7"
+string(3) "%|7"
+string(1) "%"
+string(1) "%"
+string(3) "a%b"
+string(3) "a%b"

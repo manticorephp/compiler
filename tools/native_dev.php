@@ -99,7 +99,7 @@ try {
     exit(65);
 }
 $rc = 0;
-\system('cc ' . ($x64 ? '-arch x86_64 ' : '') . \escapeshellarg($obj) . ($prog->libs === [] ? '' : ($x64 ? ' -l' . \implode(' -l', $prog->libs) : \Manticore\ffi_link_flags($prog->libs))) . ' -o ' . \escapeshellarg($out), $rc);
+\system('cc ' . ($x64 ? '-arch x86_64 ' : '') . \escapeshellarg($obj) . ($prog->libs === [] ? '' : ($x64 ? ' -l' . \implode(' -l', $prog->libs) : \Manticore\ffi_link_flags($prog->libs))) . \Manticore\weak_undef_flags($prog->weak) . ' -o ' . \escapeshellarg($out), $rc);
 if (!$keep) {
     @\unlink($obj);
 }

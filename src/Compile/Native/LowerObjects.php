@@ -430,7 +430,7 @@ trait LowerObjects
             if ($own) {
                 $this->cellDrop($cv);
             }
-        } elseif ($k === 'a' && self::typedElems($dt) && self::kind(self::under($n->value)->type) === 'a' && self::cellElems(self::under($n->value)->type)
+        } elseif ($k === 'a' && self::typedElems($dt) && self::kind(self::under($n->value)->type) === 'a' && self::cellsBelow(self::under($n->value)->type, $dt)
             && !(self::under($n->value) instanceof \Compile\Mir\ArrayLit && self::under($n->value)->elements === [])) {
             // a cell-element array into a typed-element static (`C::$names = array_keys($m)` into `string[]`): converted into
             // a fresh buffer of the slot's class (the slot's +1), as a typed local is
@@ -438,7 +438,7 @@ trait LowerObjects
             $r = $this->expr($val);
             $v = $this->typedConv($r, $dt, $this->convPre($dt), $this->lit(' given'));
             $this->checkExc($this->stmtLive);
-            if (self::freshArr($val)) {
+            if ($this->freshArr($val)) {
                 $this->arrRelease($r);
             }
         } elseif ($k === 'a' && self::kind(self::under($n->value)->type) === 'a' && self::enumCellsOf(self::under($n->value)->type, $dt) !== null) {
@@ -448,7 +448,7 @@ trait LowerObjects
             [$fn, $en] = self::enumCellsOf($val->type, $dt);
             $this->usedEnums[$en->name] = true;
             $r = $this->expr($val);
-            if (!self::freshArr($val)) {
+            if (!$this->freshArr($val)) {
                 $this->call(ArrayRuntime::RETAIN, [$r], '');
             }
             $v = $this->call($fn, [$r, $this->adrSym('nrt_enum_' . (string)$en->classId)], 'a');
@@ -902,6 +902,14 @@ trait LowerObjects
                 return $this->unboxPtr(Type::vec(Type::cell()), $this->cellOf($ac), 'Argument must be of type array', ' given');
             }
         }
+        if (($pk === 's' || $pk === 'i' || $pk === 'f') && $a instanceof \Compile\Mir\ArrayAccess_ && $a->type->kind === Type::KIND_UNKNOWN && \in_array(self::kind($a->array->type), ['', 'c'], true)) {
+            // `$row[0]` of a lookup the front end typed null (only ever returns null), read after its `throw` guard:
+            // a cell element, coerced as one (the null base gives the null string)
+            $ac = clone $a;
+            $ac->type = Type::cell();
+            $c = $this->cellOf($ac);
+            return $this->unboxTo($pk === 's' ? Type::string_() : ($pk === 'i' ? Type::int_() : Type::float_()), $c, 'Argument must be of type ' . ['s' => 'string', 'i' => 'int', 'f' => 'float'][$pk], ' given', $pk === 's');
+        }
         $ak = self::kind($a->type);
         if ((($pk === 'o' && ($ak === 'i' || $ak === 'f' || $ak === 's' || $ak === 'a')) || ($pk === 'a' && ($ak === 'i' || $ak === 'f' || $ak === 's' || $ak === 'o')) || ($pk === 's' && $ak === 'a')
             || (($pk === 'i' || $pk === 'f') && ($ak === 'a' || $ak === 'o'))
@@ -1061,7 +1069,7 @@ trait LowerObjects
                 // a cell-element array into a typed-element parameter (`string[]`): a converted +1 copy, given back after
                 $v = $this->expr($a);
                 $mark = \count($this->tmpV);
-                if (self::freshArr($a)) {
+                if ($this->freshArr($a)) {
                     $this->pushTmp($v, 'a');
                 }
                 $this->claimCheck($fd, $i + $skip, $v);
@@ -1070,7 +1078,7 @@ trait LowerObjects
                 $this->raiseUsed['TypeError'] = true;
                 $t = $this->typedConv($v, $p->type, $this->lit($pre), $this->sfx(' given'));
                 $this->checkExc($this->stmtLive);
-                if (self::freshArr($a)) {
+                if ($this->freshArr($a)) {
                     $this->arrRelease($v);
                 }
                 $this->holdArg($t, 'a', $t);
@@ -1082,7 +1090,7 @@ trait LowerObjects
                 $en = self::enumArrayParam($p->type);
                 $v = $this->expr($a);
                 $mark = \count($this->tmpV);
-                if (self::freshArr($a)) {
+                if ($this->freshArr($a)) {
                     $this->pushTmp($v, 'a');
                 }
                 $this->truncTmp($mark);
@@ -1091,7 +1099,7 @@ trait LowerObjects
                 $cid = $this->ct->has($en->name) ? $this->ct->classId($en->name) : $en->classId;
                 $t = $this->call(ArrayRuntime::ENUM_ORDS, [$v, $this->kInt($cid), $this->lit($pre), $this->sfx(' given')], 'i');
                 $this->checkExc($this->stmtLive);
-                if (self::freshArr($a)) {
+                if ($this->freshArr($a)) {
                     $this->arrRelease($v);
                 }
                 $this->holdArg($t, 'a', $t);
@@ -1113,7 +1121,7 @@ trait LowerObjects
                 [$fn, $aen] = $aec;
                 $this->usedEnums[$aen->name] = true;
                 $v = $this->expr($a);
-                if (!self::freshArr($a)) {
+                if (!$this->freshArr($a)) {
                     $this->call(ArrayRuntime::RETAIN, [$v], '');
                 }
                 $t = $this->call($fn, [$v, $this->adrSym('nrt_enum_' . (string)$aen->classId)], 'a');
@@ -1173,13 +1181,10 @@ trait LowerObjects
     /** Does array type `$a` hold cells at a level where `$p` names a class (`array<string, vec[cell]>` into `array<string, bool[]>`)? */
     private static function cellsBelow(Type $a, Type $p): bool
     {
-        if (!$a->isArray() || !$p->isArray() || $a->element === null || $p->element === null) {
+        if (!$a->isArray() || !$p->isArray() || $p->element === null || self::cellElems($p)) {
             return false;
         }
-        if (self::cellElems($a)) {
-            return !self::cellElems($p);
-        }
-        return self::cellsBelow($a->element, $p->element);
+        return $a->element === null || self::cellElems($a) || self::cellsBelow($a->element, $p->element);
     }
 
     /** Give back a receiver {@see holdPropArg} retained. */
@@ -1242,7 +1247,7 @@ trait LowerObjects
                 $this->releaseFlavor($held === 's' ? 'str' : ($held === 'o' ? 'obj' : 'vec'), $vals[$i], '');
             } elseif (self::kind($a->type) === 's' && $this->freshStr($a)) {
                 $this->release($vals[$i]);
-            } elseif (self::freshArr($a)) {
+            } elseif ($this->freshArr($a)) {
                 $this->arrRelease($vals[$i]);
             } elseif ($this->freshObj($a)) {
                 $this->objRelease($vals[$i]);
@@ -1331,13 +1336,23 @@ trait LowerObjects
     private function objCmpValue(\Compile\Mir\Cmp $n, string $dst, int $t1, int $t2): int
     {
         $op = $n->op;
-        if (!isset(self::CELL_CONDS[$op]) || self::kind($n->left->type) !== 'o' || self::kind($n->right->type) !== 'o'
-            || $this->freshObj($n->left) || $this->freshObj($n->right)) {
+        if (!isset(self::CELL_CONDS[$op]) || self::kind($n->left->type) !== 'o' || self::kind($n->right->type) !== 'o') {
             $this->reject('cmp ' . $op, $n->left->type->toString() . ', ' . $n->right->type->toString());
         }
         $mode = $op === '==' || $op === '!=' || $op === '<>' ? ArrayRuntime::CMP_EQ : ArrayRuntime::CMP_ORDER;
+        $mark = \count($this->tmpV);
+        /** @var int[] $fresh */
+        $fresh = [];
         $a = $this->expr($n->left);
+        if ($this->freshObj($n->left)) {
+            $this->pushTmp($a, 'o');
+            $fresh[] = $a;
+        }
         $b = $this->expr($n->right);
+        if ($this->freshObj($n->right)) {
+            $this->pushTmp($b, 'o');
+            $fresh[] = $b;
+        }
         $this->rt->needsOcmp = true;
         $this->raiseUsed['Error'] = true;
         $ident = $this->f->newBlock();
@@ -1364,6 +1379,10 @@ trait LowerObjects
         $this->checkExc($this->stmtLive);
         $this->emit(new LirOp('mov', $c, [$oc]));
         $this->start($join);
+        $this->truncTmp($mark);
+        foreach ($fresh as $v) {
+            $this->objRelease($v);
+        }
         $res = $this->f->newVreg();
         if ($mode === ArrayRuntime::CMP_EQ) {
             $this->emit(new LirOp('cset', $res, [$c], 0, true, '', $op === '==' ? 'ne' : 'eq'));
@@ -1402,16 +1421,33 @@ trait LowerObjects
         if (!$eq && !$ne && !$nullR && self::kind($l->type) === 'o' && self::kind($r->type) === 'o') {
             return $this->objCmpValue($n, $dst, $t1, $t2);
         }
-        if ((!$eq && !$ne) || self::kind($l->type) !== 'o' || (!$nullR && self::kind($r->type) !== 'o')
-            || $this->freshObj($l) || $this->freshObj($r)) {
+        if ((!$eq && !$ne) || self::kind($l->type) !== 'o' || (!$nullR && self::kind($r->type) !== 'o')) {
             $this->reject('cmp ' . $op, $n->left->type->toString() . ', ' . $n->right->type->toString());
         }
-        /** @var int[] $srcs */
-        $srcs = [$this->expr($l)];
-        if (!$nullR) {
-            $srcs[] = $this->expr($r);
-        }
         $cond = $eq ? 'eq' : 'ne';
+        $mark = \count($this->tmpV);
+        /** @var int[] $fresh */
+        $fresh = [];
+        /** @var int[] $srcs */
+        $srcs = [];
+        foreach ($nullR ? [$l] : [$l, $r] as $side) {
+            $v = $this->expr($side);
+            $srcs[] = $v;
+            if ($this->freshObj($side)) {
+                $this->pushTmp($v, 'o');
+                $fresh[] = $v;
+            }
+        }
+        if ($fresh !== []) {
+            // a fresh operand (`$o->m(...) === $f`) is released once compared
+            $res = $this->f->newVreg();
+            $this->emit(new LirOp('cset', $res, $srcs, 0, $nullR, '', $cond));
+            $this->truncTmp($mark);
+            foreach ($fresh as $v) {
+                $this->objRelease($v);
+            }
+            return $this->branchOn($res, $dst, $t1, $t2);
+        }
         if ($dst === '') {
             $this->emit(new LirOp('cbr', -1, $srcs, 0, $nullR, '', $cond, $t1, $t2));
             return -1;
@@ -1649,7 +1685,7 @@ trait LowerObjects
         if ($rt !== null && $fk === 'a' && $rt->isArray() && self::cellElems($rt) && $arm->type->isArray() && !self::cellElems($arm->type)) {
             // a typed-element arm of a cell-element conditional: its +1 becomes a boxed copy
             $v = $this->call(ArrayRuntime::CELLIFY, [$v], 'a');
-        } elseif ($rt !== null && $fk === 'a' && !$borrowed && self::typedElems($rt) && $arm->type->isArray() && self::cellElems($arm->type)
+        } elseif ($rt !== null && $fk === 'a' && !$borrowed && self::typedElems($rt) && self::cellsBelow($arm->type, $rt)
             && !($arm instanceof \Compile\Mir\ArrayLit && $arm->elements === [])) {
             // a cell-element arm of a typed-element conditional (an untyped producer): converted, its +1 given back
             $this->raiseUsed['TypeError'] = true;
@@ -1700,7 +1736,7 @@ trait LowerObjects
         }
         if ($k === Node::KIND_CAST && $arm->type->isArray()) {
             // `(array)$o`: a fresh view
-            return self::freshArr($arm);
+            return $this->freshArr($arm);
         }
         return $this->own->condOwnedTemp($arm);
     }
@@ -1827,13 +1863,61 @@ trait LowerObjects
             return $args;
         }
         $vp = $fd->params[\count($fd->params) - 1];
-        $el = $vp->type->element ?? Type::cell();
+        $pt = $vp->type->isArray() && $vp->type->element !== null && self::kind($vp->type->element) !== '' ? $vp->type : Type::vec(Type::cell());
+        $el = $pt->element ?? Type::cell();
+        foreach (\array_slice($args, $np - 1) as $a) {
+            if (self::kind($a->type) !== self::kind($el) || (self::kind($el) === 'o' && $a->type->class !== $el->class)) {
+                // a value of another type: a pack of cells, each checked and converted by the argument conversion
+                $pt = Type::vec(Type::cell());
+            }
+        }
+        $cells = self::kind($pt->element ?? Type::cell()) === 'c';
         /** @var \Compile\Mir\ArrayElement_[] $els */
         $els = [];
         foreach (\array_slice($args, $np - 1) as $a) {
-            $els[] = new \Compile\Mir\ArrayElement_(null, self::kind($el) === 'c' && self::kind($a->type) !== 'c' ? new \Compile\Mir\Box_($a, Type::cell()) : $a);
+            $els[] = new \Compile\Mir\ArrayElement_(null, $cells && self::kind($a->type) !== 'c' ? new \Compile\Mir\Box_($a, Type::cell()) : $a);
         }
-        return \array_merge(\array_slice($args, 0, $np - 1), [new \Compile\Mir\ArrayLit($els, $vp->type->isArray() ? $vp->type : Type::vec(Type::cell()))]);
+        return \array_merge(\array_slice($args, 0, $np - 1), [new \Compile\Mir\ArrayLit($els, $pt)]);
+    }
+
+    /**
+     * The arguments of `$n` as target `$fd` takes them: the front end packed them against one variadic signature
+     * ({@see MethodCall_::$packedFixed}) or left them as written, and a target of another class may be variadic from another
+     * position, or not at all.
+     * @return Node[]
+     */
+    private function boundArgs(FunctionDef $fd, int $skip, MethodCall_ $n): array
+    {
+        $np = \count($fd->params) - $skip;
+        $variadic = $np > 0 && $fd->params[\count($fd->params) - 1]->variadic;
+        $args = $n->args;
+        if ($n->packedFixed >= 0) {
+            // omitted fixed parameters are filled, so the pack is always the last of `np`
+            if ($variadic && \count($args) === $np) {
+                return $args;
+            }
+            $args = [];
+            foreach (self::callArgElements($n) as $e) {
+                if ($e->key !== null || $e->value->kind === Node::KIND_SPREAD) {
+                    return $n->args;
+                }
+                $args[] = $e->value;
+            }
+        } elseif (!$n->argsUnbound) {
+            if ($n->srcArgc < 0) {
+                // built by the backend for this very target
+                return $args;
+            }
+            // as written, plus the defaults of the non-variadic signature the site is typed with: not this target's
+            while ($variadic && \count($args) > $n->srcArgc) {
+                $z = $args[\count($args) - 1];
+                if (!self::pureConstExpr($z) && !($z instanceof \Compile\Mir\ArrayLit && $z->elements === [])) {
+                    break;   // a spread's element, not a default
+                }
+                \array_pop($args);
+            }
+        }
+        return $this->packRaw($fd, $skip, $args);
     }
 
     /**
@@ -2290,10 +2374,21 @@ trait LowerObjects
             [$efn, $een] = self::enumCellsOf($val->type, $pt);
             $this->usedEnums[$een->name] = true;
             $r = $this->expr($val);
-            if (!self::freshArr($val)) {
+            if (!$this->freshArr($val)) {
                 $this->call(ArrayRuntime::RETAIN, [$r], '');
             }
             $v = $this->call($efn, [$r, $this->adrSym('nrt_enum_' . (string)$een->classId)], 'a');
+        } elseif ($pk === 'a' && self::typedElems($pt) && self::kind(self::under($n->value)->type) === 'a' && self::cellsBelow(self::under($n->value)->type, $pt)
+            && !(self::under($n->value) instanceof \Compile\Mir\ArrayLit && self::under($n->value)->elements === [])) {
+            // cells at some level of an array into a typed-element slot (`array<string, string[]>` from an erased producer):
+            // converted into a fresh buffer of the slot's class (the slot's +1), as into a static
+            $val = self::under($n->value);
+            $r = $this->expr($val);
+            $v = $this->typedConv($r, $pt, $this->convPre($pt), $this->lit(' given'));
+            $this->checkExc($this->stmtLive);
+            if ($this->freshArr($val)) {
+                $this->arrRelease($r);
+            }
         } else {
             $val = self::under($n->value);
             $v = $this->argFor($pk, $val);
@@ -2377,13 +2472,13 @@ trait LowerObjects
         $byFn = [];
         foreach ($this->ct->concreteOf(Type::obj($c)) ?? [$c] as $k) {
             $gf = $this->ct->methodFn($k, '__get');
-            if ($gf !== '') {
+            if ($gf !== '' && ClassTable::mayUnset($k, $prop)) {
                 $byFn[$gf][] = $this->ct->classId($k);
             }
         }
         if ($byFn !== []) {
             // a declared property that is unset (php: `unset($this->p)` in the constructor for lazy init) reads through `__get`, which may initialize it.
-            // ponytail: a never-initialized typed property of a class with __get takes this path too (php: Error); the result of __get is not the read's value
+            // ponytail: a never-initialized property some `unset()` elsewhere names takes this path too (php: Error); the result of __get is not the read's value
             $gw = $this->aluK('andi', $this->ldw($o, $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS)), 1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS));
             $lz = $this->f->newBlock();
             $ok = $this->f->newBlock();
@@ -2637,6 +2732,8 @@ trait LowerObjects
             $mc->line = $n->line;
             $mc->ownLive = $n->ownLive;
             $mc->srcArgc = $n->srcArgc;
+            $mc->argsUnbound = $n->argsUnbound;
+            $mc->packedFixed = $n->packedFixed;
             $this->emit(new LirOp('mov', $d, [$this->cellMethodCall($mc)]));
             $this->br($join);
             $this->start($join);
@@ -2730,6 +2827,8 @@ trait LowerObjects
                     $bx->line = $n->line;
                     $bx->ownLive = $n->ownLive;
                     $bx->srcArgc = $n->srcArgc;
+                    $bx->argsUnbound = $n->argsUnbound;
+                    $bx->packedFixed = $n->packedFixed;
                     return $this->cellMethodCall($bx);
                 }
                 if (self::enumNamed($k) !== null) {
@@ -2770,6 +2869,26 @@ trait LowerObjects
             $k = self::kind($n->type);
             return $k === 'f' ? $this->fconst(0.0) : ($k === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : $this->kInt(0));
         }
+        $args = $n->args;
+        if (\count($byFn) > 1) {
+            /** @var array<int, FunctionDef> $packAt where each target's variadic starts (-1: none) → one such target */
+            $packAt = [];
+            foreach ($byFn as $fn => $_) {
+                $tfd = $this->callee((string)$fn);
+                $np = \count($tfd->params);
+                $packAt[$np > 0 && $tfd->params[$np - 1]->variadic ? $np - 1 - (self::takesThis($tfd) ? 1 : 0) : -1] = $tfd;
+            }
+            if (\count($packAt) > 1) {
+                // targets that take the trailing arguments differently (`info($m, array $c)` beside `info(...$a)`): the cell
+                // receiver's class switch binds them per class
+                $bx = $n->rebuilt(new \Compile\Mir\Box_($n->object, Type::cell()), $n->args, $n->type);
+                $bx->ownLive = $n->ownLive;
+                return $this->cellMethodCall($bx);
+            }
+            foreach ($packAt as $tfd) {
+                $args = $this->boundArgs($tfd, self::takesThis($tfd) ? 1 : 0, $n);
+            }
+        }
         $r = $this->expr($n->object);
         $this->nullGuard($n->object, $r, 'Call to a member function ' . $n->method . '() on null');
         if (!$this->holdIfFresh($n->object, $r)) {
@@ -2792,7 +2911,8 @@ trait LowerObjects
         if (\count($byFn) === 1) {
             $one = (string)\array_key_first($byFn);
             $this->faArgc = $n->srcArgc;
-            $d = $this->callMethod($one, $r, $n->args, $n->ownLive, $n->line, $raw);
+            $fd1 = $this->callee($one);
+            $d = $this->callMethod($one, $r, $this->boundArgs($fd1, self::takesThis($fd1) ? 1 : 0, $n), $n->ownLive, $n->line, $raw);
             if (!$raw) {
                 $d = $this->genResult($one, $n, $d);
             }
@@ -2802,7 +2922,7 @@ trait LowerObjects
             }
         } else {
             $this->faArgc = $n->srcArgc;
-            $d = $this->dispatch($byFn, $r, $n->args, $n->method, $n->ownLive, $n->line, self::kind($n->type) === 'c', $raw);
+            $d = $this->dispatch($byFn, $r, $args, $n->method, $n->ownLive, $n->line, self::kind($n->type) === 'c', $raw);
             $fd0 = $this->callees[(string)\array_key_first($byFn)] ?? null;
             $same = $fd0 !== null && !$raw;
             foreach ($byFn as $fn => $_) {
@@ -4344,6 +4464,10 @@ trait LowerObjects
             return $this->tagB($b, $b->addi($b->op('add', $base, $off), 8), MemoryAbi::CELL_TAG_OBJ);
         }
         if ($pk === 'c') {
+            if (Program::$refCells) {
+                // php: a reference nobody else holds is a plain value in the view
+                return $b->call(ArrayRuntime::ELEM_DUP, [$w, $b->k(MemoryAbi::ARRAY_ELEM_HINT_CELL)]);
+            }
             $b->call(CellRuntime::RETAIN, [$w], false);
             return $w;
         }
@@ -4418,7 +4542,7 @@ trait LowerObjects
         if ($given !== '') {
             // a value no object can be (a union receiver's arm answering an array: `clone $redis->getOptions()`): php's TypeError
             $v = $this->expr($n->object);
-            if ($n->object->type->kind === Type::KIND_ARRAY && self::freshArr(self::under($n->object))) {
+            if ($n->object->type->kind === Type::KIND_ARRAY && $this->freshArr(self::under($n->object))) {
                 $this->call(ArrayRuntime::RELEASE, [$v], '');
             } elseif ($n->object->type->kind === Type::KIND_STRING && $this->freshStr($n->object)) {
                 $this->release($v);
@@ -4623,7 +4747,13 @@ trait LowerObjects
                 } elseif ($fl === 'obj') {
                     $b->call(ObjectRuntime::RETAIN, [$w], false);
                 } elseif ($fl === 'cell') {
-                    $b->call(CellRuntime::RETAIN, [$w], false);
+                    if (Program::$refCells) {
+                        // php: a reference nobody else holds is a plain value again in the copy
+                        $w = $b->call(ArrayRuntime::ELEM_DUP, [$w, $b->k(MemoryAbi::ARRAY_ELEM_HINT_CELL)]);
+                        $b->st($w, $q, $off);
+                    } else {
+                        $b->call(CellRuntime::RETAIN, [$w], false);
+                    }
                     if (isset(Program::$tref[$c . '::' . $prop])) {
                         $b->call(RefRuntime::T_CLONE, [$w, $b->adr($this->trefSym($c, $prop))], false);
                     }
@@ -5030,7 +5160,7 @@ trait LowerObjects
                 $this->emit(new LirOp('cbr', -1, [$o], 0, true, '', 'ne', $ask->id, $join->id));
                 $this->start($ask);
             }
-            $r = $this->callMethod($fn, $o, [new \Compile\Mir\StringConst($t->property, Type::string_())], $this->stmtLive);
+            $r = $this->issetAnswer($fn, $o, [new \Compile\Mir\StringConst($t->property, Type::string_())]);
             if ($join !== null) {
                 $this->emit(new LirOp('mov', $d, [$r]));
                 $this->br($join);
@@ -5069,7 +5199,7 @@ trait LowerObjects
             $this->rejectNode($t);
         }
         $ea = $t->object;
-        if ($ea instanceof \Compile\Mir\ArrayAccess_ && self::kind($ea->array->type) === 'a' && self::elemKind($ea->array->type) === 'o' && !self::freshArr($ea->array)) {
+        if ($ea instanceof \Compile\Mir\ArrayAccess_ && self::kind($ea->array->type) === 'a' && self::elemKind($ea->array->type) === 'o' && !$this->freshArr($ea->array)) {
             // `isset($a[$k]->p)`: a missing (or null) element is not set, no read of it
             $a = $this->arrBase($ea->array);
             $kk = $this->keyKind($ea->index);
@@ -5609,8 +5739,8 @@ trait LowerObjects
         $this->start($body);
         if (!$fe->byRef && self::genRewind($fe) === '__nat_fe') {
             // a generator `valid()` just found suspended at a yield (rewind started it): Generator::current() without the
-            // call — its current word, +1 (prelude/native/generators.php; a by-value generator's word is a plain cell)
-            $c = $this->cellMark($this->ldw($iter, self::gw(3)));
+            // call — its current word, +1 (prelude/native/generators.php; a by-ref generator's REF cell: its box's value)
+            $c = $this->cellElemRead($this->ldw($iter, self::gw(3)));
             $this->cellRetain($c);
             $this->iterStore($fe->valueVar, $this->iterBind($it, 'current', $c, $fe->valueVar), $fe->ownDropValue);
         } elseif (!$fe->byRef) {

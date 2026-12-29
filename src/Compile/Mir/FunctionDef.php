@@ -57,6 +57,10 @@ final class FunctionDef
      */
     public bool $isGenerator = false;
 
+    /** A generator declared `function &gen()`: it yields by reference
+     *  ({@see Passes\LowerFromAst::yieldRefs}). Its call returns a Generator, so {@see $returnsByRef} is false. */
+    public bool $yieldsByRef = false;
+
     // ── FFI carriers — DELIBERATELY LAST, and every one non-nullable ──────────
     //
     // Two rules, both paid for. (1) A field added MID-CLASS shifts the byte
@@ -145,6 +149,15 @@ final class FunctionDef
 
     /** Static class of the shim's receiver / `C::` ('' when unknown): narrows {@see $fccTarget} to that class and its subclasses. */
     public string $fccTargetClass = '';
+
+    /**
+     * php's FAKE closure: the identity of what a first-class callable /
+     * `Closure::fromCallable` shim forwards to (`f:strlen`, `m:method`,
+     * `s:class::method`). Two shims with the same identity and the same
+     * captured receiver are `==` ({@see Passes\EmitLlvmCalls::closureMetaPrefix}).
+     * '' for a real closure.
+     */
+    public string $fccIdentity = '';
 
     /**
      * Set by {@see Passes\OwnershipFlow}: the leaf statements a raise inside

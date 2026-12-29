@@ -94,7 +94,12 @@ echo "=== clang: $(clang --version | head -1)"
 # checkout is a different owner than the container user, which `git` refuses.
 echo "=== commit:${MC_COMMIT:-$(git -C "$MC_REPO" rev-parse --short HEAD 2>/dev/null || echo unknown)}"
 echo "=== gate:  difftest=$MC_DIFFTEST fixpoint=$MC_FIXPOINT MC_JOBS=$MC_JOBS MC_STABILITY_N=$MC_STABILITY_N opt=-O2 (default)"
-echo "=== runner: $(nproc) cpus, $(awk '/MemTotal/ {printf "%d MiB", $2/1024}' /proc/meminfo 2>/dev/null), $(awk '/MemAvailable/ {printf "%d MiB free", $2/1024}' /proc/meminfo 2>/dev/null)"
+if [[ -r /proc/meminfo ]]; then
+    mem="$(awk '/MemTotal/ {t=$2} /MemAvailable/ {a=$2} END {printf "%d MiB, %d MiB free", t/1024, a/1024}' /proc/meminfo)"
+else
+    mem="$(($(sysctl -n hw.memsize) / 1048576)) MiB"
+fi
+echo "=== runner: $(getconf _NPROCESSORS_ONLN) cpus, $mem"
 
 # bin/build with every output line stamped "HH:MM:SS +elapsed": the stage markers it prints then double as a timing table.
 timed_build() {
@@ -301,8 +306,9 @@ for source in cache "published seed" "pinned release"; do
             fi
         fi
         if [ "$reuse" = "1" ]; then
-            mkdir -p lib/prelude
-            cp prelude/*.php lib/prelude/
+            rm -rf lib/prelude lib/stdlib
+            cp -R prelude lib/prelude
+            cp -R src/Runtime lib/stdlib
             BUILT="$source"
             break
         fi

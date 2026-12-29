@@ -77,7 +77,7 @@ for entry in "${CASES[@]}"; do
         continue
     fi
     log="$WORK/$name.stats"
-    if ! MANTICORE_STATS=1 "$MANT" compile "$src" -o "$WORK/$name.bin" >"$log" 2>&1; then
+    if ! MANTICORE_STATS=1 "$MANT" compile --backend=llvm "$src" -o "$WORK/$name.bin" >"$log" 2>&1; then
         echo "COMPILE-FAIL $name — see $log"
         fail=$((fail + 1))
         continue

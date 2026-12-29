@@ -76,6 +76,9 @@ final class RefPlan
     /** @var array<string, bool> locals a `RefCell_` takes a reference to (`[&$x]`, `$a[] = &$x`): their binding must be a box */
     public array $refCellSrc = [];
 
+    /** @var array<string, bool> locals an array literal / store references (`[&$x]`): a REF cell shares their box, so it holds a cell */
+    public array $refCellLit = [];
+
     /** @var array<int, int> argument position a dynamic call of this function may hand by reference → the fewest arguments such a target requires (LowerClosures::dynRefPos) */
     public static array $dynRef = [];
     /** @var array<int, int> the same for a callee typed Closure ({@see LowerClosures::dynRefPos}) */
@@ -148,8 +151,43 @@ final class RefPlan
     }
 
     /**
+     * `$name` and every name an alias (`$a = &$b`) of `$body` binds to its box, transitively.
+     * @return array<string, bool>
+     */
+    public static function aliasNames(Node $body, string $name): array
+    {
+        /** @var array<string, string[]> $to */
+        $to = [];
+        /** @var Node[] $stack */
+        $stack = [$body];
+        while ($stack !== []) {
+            $n = \array_pop($stack);
+            if ($n instanceof RefAlias_) {
+                $to[$n->target][] = $n->source;
+                $to[$n->source][] = $n->target;
+            }
+            foreach ($n->children() as $c) {
+                $stack[] = $c;
+            }
+        }
+        /** @var array<string, bool> $seen */
+        $seen = [$name => true];
+        /** @var string[] $todo */
+        $todo = [$name];
+        while ($todo !== []) {
+            foreach ($to[\array_pop($todo)] ?? [] as $o) {
+                if (!isset($seen[$o])) {
+                    $seen[$o] = true;
+                    $todo[] = $o;
+                }
+            }
+        }
+        return $seen;
+    }
+
+    /**
      * Does `$fd` keep by-ref param `$p` beyond the call, so its callers must hand a box? The front end's `refKept`
-     * (stored as a REF cell, captured, …), or a by-ref function returning it by reference (`return $p;`, plan M6.7:
+     * (stored as a REF cell, captured, …), or a by-ref function returning it by reference (`return $p;` or an alias of it, plan M6.7:
      * computed here, no MIR change). A generator keeps every by-ref param: its frame outlives the call.
      */
     public static function keeps(FunctionDef $fd, \Compile\Mir\Param $p): bool
@@ -160,11 +198,12 @@ final class RefPlan
         if (!$p->byRef || !self::retBox($fd)) {
             return false;
         }
+        $names = self::aliasNames($fd->body, $p->name);
         /** @var Node[] $stack */
         $stack = [$fd->body];
         while ($stack !== []) {
             $n = \array_pop($stack);
-            if ($n instanceof \Compile\Mir\Return_ && $n->value instanceof LoadLocal && $n->value->name === $p->name) {
+            if ($n instanceof \Compile\Mir\Return_ && $n->value instanceof LoadLocal && isset($names[$n->value->name])) {
                 return true;
             }
             if ($n instanceof Closure_) {
@@ -305,7 +344,8 @@ final class RefPlan
             // `foreach (gen() as $k => &$v)` bound per element: `$v` binds the box the by-ref generator yielded (a cell)
             $this->genBound($n->target);
         } elseif ($n instanceof RefAddr_) {
-            if (!($n->lvalue instanceof StaticProp_) && !($n->lvalue instanceof ArrayAccess_) && !($n->lvalue instanceof \Compile\Mir\PropertyAccess_)) {
+            if (!($n->lvalue instanceof StaticProp_) && !($n->lvalue instanceof ArrayAccess_) && !($n->lvalue instanceof \Compile\Mir\PropertyAccess_)
+                && !($n->lvalue instanceof \Compile\Mir\DynProp_)) {
                 $this->refuse('$' . $n->target . ' = &' . $n->lvalue->kind);
             }
             $this->addressed[$n->target] = true;
@@ -328,6 +368,7 @@ final class RefPlan
                 $this->addressed[$src->name] = true;
                 $this->mainAliased[$src->name] = true;
                 $this->refCellSrc[$src->name] = true;
+                $this->refCellLit[$src->name] = true;
             } elseif (!($src instanceof ArrayAccess_) && !($src instanceof StaticProp_) && !($src instanceof \Compile\Mir\PropertyAccess_)) {
                 $this->refuse('ref_cell of ' . $src->kind);
             }
@@ -357,21 +398,11 @@ final class RefPlan
             if (!$n->bindRef) {
                 $this->genBound($n->valueVar);
             }
-        } elseif ($n instanceof \Compile\Mir\Yield_ && $this->fd->returnsByRef && $n->value instanceof LoadLocal && !\str_starts_with($n->value->name, '__yf_')) {
-            // a by-ref generator yields a REF cell of the variable's box: a box of a cell
-            $name = $n->value->name;
-            $this->addressed[$name] = true;
-            $this->mainAliased[$name] = true;
-            $this->refCellSrc[$name] = true;
-            if (!isset($this->byRefParam[$name])) {
-                $this->cellBound[$name] = true;
-                $this->binding[$name] = Type::cell();
-            }
         } elseif ($n instanceof Foreach_ && $n->byRef && $n->bindRef) {
             // bound per element: the body's `$v = &$a[$k]` (LowerFromAst::bindRefTakenForeachVars) does the binding
         } elseif ($n instanceof Foreach_ && $n->byRef) {
             if (!ForeachRefScope::scoped($n, $this->fd)) {
-                $this->refuse('by-ref foreach over ' . $n->array->kind . ' whose elements stay references after the loop (bound per element: needs REF cells, step 7)');
+                $this->refuse('by-ref foreach over ' . $n->array->kind . ' whose elements stay references after the loop, not bound per element');
             }
             $this->scoped[\spl_object_id($n)] = true;
             $this->scopedVar[$n->valueVar] = true;
@@ -423,6 +454,10 @@ final class RefPlan
                 if ($root instanceof LoadLocal && $root === $a) {
                     $this->addressed[$root->name] = true;
                     $this->mainAliased[$root->name] = true;
+                    if (isset(Lower::$cellArrayRef[$fd->name . ':' . $p->name])) {
+                        // a cell natively, whatever class the local has: the box they share holds one
+                        $this->refCellLit[$root->name] = true;
+                    }
                 }
                 continue;
             }

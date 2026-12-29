@@ -283,7 +283,7 @@ trait LowerExceptions
     private function holdIfFresh(Node $n, int $v): bool
     {
         $k = self::kind($n->type);
-        if (($k === 's' && $this->freshStr($n)) || ($k === 'a' && self::freshArr($n)) || ($k === 'o' && $this->freshObj($n))) {
+        if (($k === 's' && $this->freshStr($n)) || ($k === 'a' && $this->freshArr($n)) || ($k === 'o' && $this->freshObj($n))) {
             $this->pushTmp($v, $k);
             return true;
         }
@@ -1162,9 +1162,10 @@ trait LowerExceptions
         $this->btStore = new LirOp('st', -1, [$this->btD1, $this->adrSym(ObjectRuntime::BT_DEPTH)], 0, false, 'bt');
         $this->emit($this->btStore);
         // the file of every call this frame makes: only its own code writes this entry's file word (a callee names
-        // itself into it, a hop writes the name only), so one store here stands for one per call site
+        // itself into it, a hop writes the name only), so one store here stands for one per call site. An internal body
+        // has none (`\0`), a method of a prelude/native class too (\Fiber: its FunctionDef is not isPrelude)
         $fv = $this->f->newVreg();
-        $this->btFile = [new LirOp('adr', $fv, [], MemoryAbi::STRING_HEADER_SIZE, false, $this->litSym($this->fileName())),
+        $this->btFile = [new LirOp('adr', $fv, [], MemoryAbi::STRING_HEADER_SIZE, false, $this->litSym($this->f->file === '' ? "\0" : $this->fileName())),
             new LirOp('st', -1, [$fv, $this->btEnt], 16)];
         $this->emit($this->btFile[0]);
         $this->emit($this->btFile[1]);

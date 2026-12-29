@@ -133,6 +133,8 @@ final class ClassTable
         // a typed property some `unset($o->p)` names is uninitialized again after it: tracked like one a constructor may
         // leave unset (by name, every class declaring it)
         [$unset, $dynamic] = self::unsetProps($m);
+        self::$unsetNames = $unset;
+        self::$dynUnset = $dynamic;
         foreach ($classes as $cd) {
             // A runtime name can select any declared slot of a possible receiver.
             $props = $dynamic === null || isset($dynamic[$cd->name]) ? $cd->propertyMeta : $unset;
@@ -208,6 +210,17 @@ final class ClassTable
                 $cd->initMapProps = $set;
             }
         }
+    }
+
+    /** @var array<string, bool> property names some `unset()` names */
+    private static array $unsetNames = [];
+    /** @var ?array<string, bool> classes with an `unset()` of a runtime name; null: any class */
+    private static ?array $dynUnset = [];
+
+    /** Can `$prop` of a `$class` instance be unset (then `__get` answers its read)? */
+    public static function mayUnset(string $class, string $prop): bool
+    {
+        return self::$dynUnset === null || isset(self::$dynUnset[$class]) || isset(self::$unsetNames[$prop]);
     }
 
     /** @return array{array<string, bool>, ?array<string, bool>} named properties and classes with a dynamic unset (null for any class) */

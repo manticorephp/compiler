@@ -1,0 +1,12 @@
+ * @covers ::strlen
+ * @covers \Foo::
+ * @covers \Foo\Bar::baz
+ * @covers foo
+ * @covers footrait
+ab
+1
+3
+1
+2,1,0
+1,2,3
+a101

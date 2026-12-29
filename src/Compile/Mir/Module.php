@@ -507,6 +507,9 @@ final class Module
     /** @var array<string, string[]> closure fn name → captured variable names, in env order (`this` included) */
     public array $closureCapNames = [];
 
+    /** @var array<string, string> user closure fn (hashed id) → `__closure_<n>`, n its order in the program */
+    public array $closureDisplay = [];
+
     /** Whether the program reflects a computed name, so a closure built after lowering
      *  ({@see Passes\ResolveMethodFcc}) must record its shape too. Declared LAST. */
     public bool $reflClosureWanted = false;
@@ -519,6 +522,10 @@ final class Module
      *  grow) through the object would dangle. Declared LAST.
      *  @var array<string, bool> */
     public array $refElemProps = [];
+    /** `Class::prop` keys of the array properties a by-ref foreach over a computed name (`foreach ($o->$n as &$v)`) may
+     *  bind ({@see Passes\VivifyRefArgs}), also in {@see $refElemProps}: natively their slots hold a cell. Declared LAST.
+     *  @var array<string, bool> */
+    public array $dynRefProps = [];
     /** Compile-time warnings for a docblock claim the inferred truth contradicted ({@see docMismatch}). Declared LAST.
      *  @var string[] */
     public array $docWarnings = [];

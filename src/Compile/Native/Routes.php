@@ -101,6 +101,8 @@ final class Routes
         'min' => ['__mc_minmax_of', '__mc_minmax2', '__mc_minmax_n', '__mc_minmax_spread'],
         'array_search' => ['__mc_search'],
         'explode' => ['__mir_str_replace_one'],
+        // unserialize allocates any loaded class by name: Openssl\Session's methods are reachable
+        'unserialize' => ['__mc_ossl_sess_convert', '__mc_ossl_sess_info'],
         'pow' => [self::IPOW, self::POW],
         'intval' => [self::INTVAL_BASE],
         // InlineClosures: `microtime(true)` / `hrtime(true)` → the concretely typed helper

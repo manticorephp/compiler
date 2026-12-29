@@ -1,5 +1,8 @@
 # Shared generics
 
+Applies to `--backend=llvm` (parts go through clang); the native backend has its own per-function cache
+([native/cache.md](native/cache.md)).
+
 Every program used to send the whole prelude through clang -O2: 60–80 % of a
 program's IR, the same bodies again and again. Now each large shareable body is
 compiled once per **variant** and reused from the object cache by every later

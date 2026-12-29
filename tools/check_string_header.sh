@@ -10,7 +10,7 @@ bad="$(/usr/bin/grep -rnE 'STRING_HASH_(OFFSET|AT)|i8, ptr %[a-z0-9]+, i64 -32\b
 # number of closure-env accesses per file; a new one is reviewed and counted here
 allow="src/Compile/Mir/Passes/EmitLlvmBuiltins.php 5
 src/Compile/Mir/Passes/EmitLlvmCalls.php 1
-src/Compile/Mir/Passes/EmitLlvmExpr.php 1
+src/Compile/Mir/Passes/EmitLlvmExpr.php 2
 src/Compile/Mir/Passes/EmitLlvmObjects.php 4
 src/Compile/Mir/Passes/EmitLlvmRuntime.php 3
 src/Compile/Native/Runtime.php 1"

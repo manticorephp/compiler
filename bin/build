@@ -2,7 +2,7 @@
 #
 # Canonical compiler rebuild — SELF-HOST by default.
 #
-#   bin/build [--verify] [--fast] [--pgo] [--native] [output]
+#   bin/build [--verify] [--fast] [--pgo] [--backend=native|llvm] [output]
 #
 # Manticore builds Manticore. The self-built `bin/manticore` is the
 # canonical builder. With no binary yet, the build starts from the PINNED
@@ -24,14 +24,20 @@
 #   --pgo          after rebuilding, rebuild the compiler once more with a
 #                  profile from its own self-build (~15% less CPU in every
 #                  later compile; ~4 more minutes). Needs llvm-profdata.
-#   --native       the native backend end to end: pass 1 is `compile
-#                  --backend=native src`, the smoke test compiles natively, and
-#                  there is no pass 2 (no clang, no LLVM IR; lib/*.o untouched:
-#                  a native program compiles the stdlib from source). Run it
-#                  twice from an LLVM-built bin/manticore and the second
-#                  generation is built by a native-built compiler; a third
-#                  run reproduces it byte for byte (stdlib.md §47). LLVM
-#                  stays the default backend.
+#   --backend=llvm pass 1 (and the smoke test) through LLVM. --fast and --pgo are
+#                  LLVM options (-O1, split, object cache, PGO instrumentation)
+#                  and select it themselves.
+#   --backend=native (also --native) the native backend end to end: pass 1 is
+#                  `compile --backend=native src`, the smoke test compiles
+#                  natively, and there is no pass 2 (no clang, no LLVM IR;
+#                  lib/*.o untouched: a native program compiles the stdlib from
+#                  source). Takes none of --fast, --pgo, --verify. Run it twice
+#                  from an LLVM-built bin/manticore and the second generation is
+#                  built by a native-built compiler; a third run reproduces it
+#                  byte for byte (stdlib.md §47).
+#   (no --backend) pass 1 uses the installed compiler's default backend (native
+#                  from 0.20.0, LLVM for the pinned 0.19.1); pass 2 builds
+#                  lib/*.o, which is always LLVM.
 #   output         target path (default bin/manticore)
 #
 # The self build goes to a temp path, is smoke-tested (compile+run a
@@ -104,7 +110,7 @@ CELLGUARD_PASS2="${CELLGUARD_PASS2:-strict}"
 VERIFY=0
 FAST=0
 PGO=0
-NATIVE=0
+BACKEND=""
 OUT="bin/manticore"
 OUT_GIVEN=0
 for arg in "$@"; do
@@ -112,16 +118,27 @@ for arg in "$@"; do
         --verify)    VERIFY=1 ;;
         --fast)      FAST=1 ;;
         --pgo)       PGO=1 ;;
-        --native)    NATIVE=1 ;;
+        --native|--backend=*)
+            b=native
+            if [[ $arg == --backend=* ]]; then b="${arg#--backend=}"; fi
+            if [[ $b != native && $b != llvm ]]; then echo "bin/build: --backend must be native or llvm" >&2; exit 2; fi
+            if [[ -n $BACKEND && $BACKEND != "$b" ]]; then echo "bin/build: conflicting --backend options" >&2; exit 2; fi
+            BACKEND=$b ;;
         -*)          echo "unknown flag: $arg" >&2; exit 2 ;;
         *)           OUT="$arg"; OUT_GIVEN=1 ;;
     esac
 done
 
-if [[ $NATIVE -eq 1 && ( $FAST -eq 1 || $PGO -eq 1 ) ]]; then
-    echo "bin/build: --native takes neither --fast nor --pgo (both are LLVM-path options)." >&2
+if [[ $BACKEND == native && ( $FAST -eq 1 || $PGO -eq 1 || $VERIFY -eq 1 ) ]]; then
+    echo "bin/build: --backend=native takes none of --fast, --pgo, --verify (all are LLVM-path options)." >&2
     exit 2
 fi
+if [[ $FAST -eq 1 || $PGO -eq 1 ]]; then BACKEND=llvm; fi
+NATIVE=0
+if [[ $BACKEND == native ]]; then NATIVE=1; fi
+# every compiler call that takes the choice; empty = the compiler's default
+BACKEND_FLAG=""
+if [[ -n $BACKEND ]]; then BACKEND_FLAG="--backend=$BACKEND"; fi
 
 # --fast exists to keep a fast, non-canonical binary OUT of the canonical slot.
 # Every combination that would defeat that is refused rather than silently
@@ -315,7 +332,7 @@ if [[ $NATIVE -eq 1 ]]; then
     # `"stdlib": false` asks. Pass 2 below still builds lib/*.o with the new binary's LLVM path.
     bin/manticore compile --backend=native --no-analyze -j 0 src -o "$TMP" 2>&1 | tee "$BUILD_LOG"
 else
-    bin/manticore build $APPS_ONLY $OPT_FLAG "$TMP_MANIFEST" 2>&1 | tee "$BUILD_LOG"
+    bin/manticore build $APPS_ONLY $OPT_FLAG $BACKEND_FLAG "$TMP_MANIFEST" 2>&1 | tee "$BUILD_LOG"
 fi
 BUILD_RC="${PIPESTATUS[0]}"
 unset MANTICORE_CELLGUARD
@@ -331,10 +348,9 @@ fi
 
 echo "── smoke test the self build ──"
 echo '<?php echo "selfhost-ok\n";' > "$TMP.smoke.php"
-SMOKE_BACKEND=()
-# --native: the smoke test runs the native backend too: no clang, no lib/*.o
-if [[ $NATIVE -eq 1 ]]; then SMOKE_BACKEND=(--backend=native); fi
-if ! "$TMP" compile ${SMOKE_BACKEND[@]+"${SMOKE_BACKEND[@]}"} "$TMP.smoke.php" -o "$TMP.smoke" >/dev/null 2>&1; then
+# the smoke test runs the chosen backend (native: no clang, no lib/*.o)
+# shellcheck disable=SC2086
+if ! "$TMP" compile $BACKEND_FLAG "$TMP.smoke.php" -o "$TMP.smoke" >/dev/null 2>&1; then
     bootstrap_gap "the compiler it produced cannot compile hello world"
 fi
 OUTPUT="$("$TMP.smoke" || true)"
@@ -349,6 +365,16 @@ fi
 if [[ $FAST -eq 0 && -x "$OUT" ]]; then cp "$OUT" "bin/.manticore.prev"; fi
 mv "$TMP" "$OUT"
 if [[ $FAST -eq 0 ]]; then echo "ok: $OUT (self-built via manifest, smoke-tested)"; fi
+
+# `lib/prelude/` and `lib/stdlib/` (src/Runtime, which a native compile reads as source) are part of the
+# SHIPPED layout, not of the dev tree: the compiler in a checkout reads `<exe>/../prelude` and
+# `<exe>/../src/Runtime`, so a stale copy under lib/ is invisible here and only surfaces once something
+# takes lib/ away with it — a CI compiler cache, tools/install_smoke.sh, a release tarball. Publish on
+# every build (--native included) so it never goes stale.
+rm -rf lib/prelude lib/stdlib
+mkdir -p lib
+cp -R prelude lib/prelude
+cp -R src/Runtime lib/stdlib
 
 if [[ $FAST -eq 1 ]]; then
     echo "ok: $OUT (--fast, -O1, apps only). lib/*.o untouched — this binary links"
@@ -383,15 +409,6 @@ if [[ ! -s "$SIG" ]] || ! grep -q '"functions":\[{' "$SIG"; then
     exit 1
 fi
 echo "ok: lib/manticore_stdlib.o (built by $OUT)"
-
-# `lib/prelude/` is part of the SHIPPED layout, not of the dev tree: the
-# compiler in a checkout reads `<exe>/../prelude` (the source), so a stale
-# copy under lib/ is invisible here and only surfaces once something takes
-# lib/ away with it — a CI compiler cache, tools/install_smoke.sh, a release
-# tarball built warm. bin/build publishes it on every build so it never goes
-# stale.
-mkdir -p lib/prelude
-cp prelude/*.php lib/prelude/
 
 # The library stubs, from the NEW compiler and the NEW .sig. When they differ from
 # the copy pass 1 embedded (the stdlib's signatures changed, the generator changed,
@@ -445,19 +462,24 @@ if [[ $PGO -eq 1 ]]; then
     trap 'rm -f "$TMP_MANIFEST" "$PGO_MANIFEST" "$PGO_GEN"; rm -rf "$PGO_DIR"' EXIT
     sed "s#\"$MANIFEST_OUT\"#\"$PGO_GEN\"#" manticore.json > "$PGO_MANIFEST"
     rm -f "$PGO_GEN"
-    MANTICORE_PGO_GEN=1 "$OUT" build --apps-only --quiet "$PGO_MANIFEST" \
+    MANTICORE_PGO_GEN=1 "$OUT" build --backend=llvm --apps-only --quiet "$PGO_MANIFEST" \
         || { echo "fatal: --pgo: instrumented build failed" >&2; exit 1; }
     sed "s#\"$MANIFEST_OUT\"#\"$PGO_DIR/train.out\"#" manticore.json > "$PGO_MANIFEST"
-    LLVM_PROFILE_FILE="$PGO_DIR/p%p.profraw" "$PGO_GEN" build --apps-only -O0 --quiet "$PGO_MANIFEST" \
+    # Both backends the shipped binary runs: the default (native; -j 1, forked workers leave no profile,
+    # and no compile cache, which would skip the work) and LLVM (libraries, --backend=llvm).
+    NBE_CACHE=0 LLVM_PROFILE_FILE="$PGO_DIR/n%p.profraw" "$PGO_GEN" build --apps-only -j 1 --quiet "$PGO_MANIFEST" \
+        || { echo "fatal: --pgo: native training run failed" >&2; exit 1; }
+    rm -f "$PGO_DIR/train.out"
+    LLVM_PROFILE_FILE="$PGO_DIR/p%p.profraw" "$PGO_GEN" build --backend=llvm --apps-only -O0 --quiet "$PGO_MANIFEST" \
         || { echo "fatal: --pgo: training run failed" >&2; exit 1; }
-    "$PROFDATA" merge -o "$PGO_DIR/compiler.profdata" "$PGO_DIR"/p*.profraw \
+    "$PROFDATA" merge -o "$PGO_DIR/compiler.profdata" "$PGO_DIR"/*.profraw \
         || { echo "fatal: --pgo: llvm-profdata merge failed" >&2; exit 1; }
     PGO_TMP="$PGO_DIR/manticore_pgo"
     sed "s#\"$MANIFEST_OUT\"#\"$PGO_TMP\"#" manticore.json > "$PGO_MANIFEST"
-    MANTICORE_PGO_USE="$PGO_DIR/compiler.profdata" "$OUT" build --apps-only --quiet "$PGO_MANIFEST" \
+    MANTICORE_PGO_USE="$PGO_DIR/compiler.profdata" "$OUT" build --backend=llvm --apps-only --quiet "$PGO_MANIFEST" \
         || { echo "fatal: --pgo: profile-guided build failed" >&2; exit 1; }
     echo '<?php echo "selfhost-ok\n";' > "$PGO_DIR/smoke.php"
-    if ! "$PGO_TMP" compile "$PGO_DIR/smoke.php" -o "$PGO_DIR/smoke" >/dev/null 2>&1 \
+    if ! "$PGO_TMP" compile --backend=llvm "$PGO_DIR/smoke.php" -o "$PGO_DIR/smoke" >/dev/null 2>&1 \
         || [[ "$("$PGO_DIR/smoke" || true)" != "selfhost-ok" ]]; then
         echo "fatal: --pgo: the profile-guided compiler fails the smoke test; $OUT left as it was" >&2
         exit 1

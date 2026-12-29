@@ -41,7 +41,7 @@ function __nat_implode(mixed $separator, mixed $array = null): string
 function __nat_explode(string $separator, string $string, int $limit = PHP_INT_MAX): array
 {
     if ($separator === '') {
-        throw new \ValueError('explode(): Argument #1 ($separator) cannot be empty');
+        throw new \ValueError('explode(): Argument #1 ($separator) must not be empty, use str_split() to split a string into characters');
     }
     /** @var string[] $parts */
     $parts = [];

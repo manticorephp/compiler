@@ -10,7 +10,7 @@ use Compile\MemoryAbi;
  * string alloc / refcount / concat / append, int and float formatting, the
  * stdout buffer. Strings use the MemoryAbi header exactly, so the runtime can
  * later move into PHP (the prelude) compiled by this backend. Calls out only to
- * libc (malloc, realloc, free, memcpy, write, snprintf, getrusage).
+ * libc (malloc, realloc, free, memcpy, write, snprintf).
  */
 final class Runtime
 {
@@ -40,7 +40,6 @@ final class Runtime
     public const FLUSH = '__nrt_flush';
     public const WRITE_ALL = '__nrt_write_all';
     public const REPEAT = '__nrt_str_repeat';
-    public const PEAK = '__nrt_peak';
     public const UNCAUGHT = '__nrt_uncaught';
     /** NBE_CHECK: `(msg)` prints `NBE CHECK: <msg>`, the frames above it ({@see CrashTrace::WALK}), and aborts ({@see Program::$check}). */
     public const CHECK_FAIL = '__nrt_check_fail';
@@ -82,6 +81,7 @@ final class Runtime
     public const OB_CLEAN = '__nrt_ob_clean';
     public const OB_INUSE = '__nrt_ob_inuse';
     public const OB_INCB = '__nrt_ob_incb';
+    public const OB_IMPLICIT = '__nrt_ob_implicit';
     public const OB_WRITE = '__nrt_ob_write';
     private const OB_DEPTH = 'nrt_ob_depth';
     private const OB_PTR = 'nrt_ob_ptr';
@@ -431,16 +431,6 @@ final class Runtime
             $this->writeAll($b);
         } elseif ($name === self::REPEAT) {
             $this->repeat($b);
-        } elseif ($name === self::PEAK) {
-            // ru_maxrss after ru_utime + ru_stime (two 16-byte timevals): bytes on Darwin, KiB on Linux.
-            $buf = $b->call('malloc', [$b->k(144)]);
-            $b->call('getrusage', [$b->k(0), $buf], false);
-            $r = $b->ld($buf, 32);
-            if (Target::maxrssScale() !== 1) {
-                $r = $b->op('mul', $r, $b->k(Target::maxrssScale()));
-            }
-            $b->call('free', [$buf], false);
-            $b->ret($r);
         } elseif ($name === self::UNCAUGHT) {
             $this->uncaught($b);
         } elseif ($name === self::XH_CALL) {
@@ -500,6 +490,12 @@ final class Runtime
     {
         $this->bss[self::OBUF] = self::OBUF_SIZE;
         $this->bss[self::OLEN] = 8;
+        if (Target::$linux) {
+            $this->bss['nrt_out_ts'] = 16;
+        }
+        $this->bss['nrt_out_last'] = 8;
+        // `ob_implicit_flush(false)`: no timed drain
+        $this->bss['nrt_out_explicit'] = 8;
     }
 
     private function arenaState(): void
@@ -1069,6 +1065,21 @@ final class Runtime
         } elseif ($name === self::OB_INCB) {
             $b->st($b->param(), $b->adr(self::OB_INCB_A), 0);
             $b->ret();
+        } elseif ($name === self::OB_IMPLICIT) {
+            $this->buffers();
+            $on = $b->param();
+            $off = $b->block();
+            $yes = $b->block();
+            $out = $b->block();
+            $b->cbr('eq', $on, 0, true, $off, $yes);
+            $b->at($off);
+            $b->st($b->k(1), $b->adr('nrt_out_explicit'), 0);
+            $b->br($out);
+            $b->at($yes);
+            $b->st($b->k(0), $b->adr('nrt_out_explicit'), 0);
+            $b->br($out);
+            $b->at($out);
+            $b->ret();
         } else {
             // OB_WRITE(p, n): 1 = taken (appended to the innermost level not being drained, or dropped inside a
             // handler: php discards what a handler echoes), 0 = no buffer takes it: the stdout path
@@ -1152,6 +1163,28 @@ final class Runtime
         $o = $b->ld($lenA, 0);
         $b->call('memcpy', [$b->op('add', $b->adr(self::OBUF), $o), $p, $n], false);
         $b->st($b->op('add', $o, $n), $lenA, 0);
+        // a CPU-bound stretch must not hold output back: drain when 100 ms passed (a coarse clock, a few ns a read)
+        $tick = $b->block();
+        $due = $b->block();
+        $done = $b->block();
+        $b->cbr('eq', $b->ld($b->adr('nrt_out_explicit'), 0), 0, true, $tick, $done);
+        $b->at($tick);
+        if (Target::$linux) {
+            // CLOCK_MONOTONIC_COARSE: a vDSO read
+            $b->call('clock_gettime', [$b->k(6), $b->adr('nrt_out_ts')], false);
+            $ts = $b->adr('nrt_out_ts');
+            $now = $b->op('add', $b->op('mul', $b->ld($ts, 0), $b->k(1000000000)), $b->ld($ts, 8));
+        } else {
+            // a commpage load, a fraction of a clock_gettime
+            $now = $b->call('mach_approximate_time', []);
+        }
+        $lastA = $b->adr('nrt_out_last');
+        $b->cbr('ge', $b->op('sub', $now, $b->ld($lastA, 0)), $b->k(Target::out100ms()), false, $due, $done);
+        $b->at($due);
+        $b->st($now, $lastA, 0);
+        $b->call(self::FLUSH, [], false);
+        $b->br($done);
+        $b->at($done);
         $b->ret();
     }
 

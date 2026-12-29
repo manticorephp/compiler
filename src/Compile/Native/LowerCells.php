@@ -196,7 +196,7 @@ trait LowerCells
             return [$this->boxFloat($this->asF($n)), -1];
         }
         if ($n instanceof \Compile\Mir\NullCoalesce_ && $k === 'a' && self::isNull($n->right) && $n->left instanceof \Compile\Mir\ArrayAccess_
-            && self::kind($n->left->type) === 'a' && self::kind($n->left->array->type) === 'a' && !self::freshArr($n->left->array)) {
+            && self::kind($n->left->type) === 'a' && self::kind($n->left->array->type) === 'a' && !$this->freshArr($n->left->array)) {
             // `$a[$k] ?? null` into a cell: native `[]` is the null pointer, so the absent arm must box to null here
             return [$this->coalesceObj($n, $n->left, true), -1];
         }
@@ -213,7 +213,7 @@ trait LowerCells
                 $this->reject('enum array into a cell', $n->type->toString());
             }
             $this->usedEnums[$en->name] = true;
-            $fresh = self::freshArr(self::under($n));
+            $fresh = $this->freshArr(self::under($n));
             $src = $this->expr($n);
             if (!$fresh) {
                 // a borrowed one: the copy is the site's, held until the statement runs again or the frame ends
@@ -468,10 +468,14 @@ trait LowerCells
                 $this->cellRetain($c);
             }
         } elseif ($raw < 0) {
-            // no payload under the box (an enum case's singleton: immortal)
+            // no payload under the box: an enum case's singleton (immortal), or a property only some subclasses declare
+            // (`$n->right` over a `Node`), boxed by the class switch ({@see boxNode}): a borrowed cell
+            if ($v instanceof \Compile\Mir\PropertyAccess_ && !$this->cellOwned($v)) {
+                $this->cellRetain($c);
+            }
         } elseif ($k === Type::KIND_STRING && !$this->own->tempStrOwned($v) && !($v instanceof StringConst)) {
             $this->call(Runtime::RETAIN, [$raw], '');
-        } elseif ($k === Type::KIND_ARRAY && !self::freshArr($v)) {
+        } elseif ($k === Type::KIND_ARRAY && !$this->freshArr($v)) {
             $this->call(ArrayRuntime::RETAIN, [$raw], '');
         } elseif (($k === Type::KIND_OBJ || $k === Type::KIND_UNION) && !$this->freshObj($v)) {
             $this->call(ObjectRuntime::RETAIN, [$raw], '');
@@ -486,7 +490,7 @@ trait LowerCells
         if ($k === Type::KIND_STRING && $this->freshStr($v)) {
             return 's';
         }
-        if ($k === Type::KIND_ARRAY && self::freshArr($v)) {
+        if ($k === Type::KIND_ARRAY && $this->freshArr($v)) {
             return 'a';
         }
         if (($k === Type::KIND_OBJ || $k === Type::KIND_UNION) && $this->freshObj($v)) {
@@ -497,13 +501,14 @@ trait LowerCells
 
     /**
      * A sink box's planned +1 (`box.retain=<flavor>`): on the typed payload under it, or — the boxed value a cell after
-     * all (`MirFixups` re-typed a null-or-array local after the plan was made) — on the cell itself.
+     * all (`MirFixups` re-typed a null-or-array local after the plan was made; a property only some subclasses declare,
+     * boxed by the class switch, {@see boxNode}) — on the cell itself.
      */
     private function boxSinkRetain(Box_ $b, int $c, int $raw): void
     {
         if ($raw >= 0) {
             $this->retainFlavor($b->retain, $raw, $b->value);
-        } elseif ($b->retain !== '' && self::kind(self::under($b->value)->type) === 'c') {
+        } elseif ($b->retain !== '' && (self::kind(self::under($b->value)->type) === 'c' || self::under($b->value) instanceof \Compile\Mir\PropertyAccess_)) {
             $this->cellRetain($c);
         }
     }
@@ -523,7 +528,7 @@ trait LowerCells
             if (!$this->cellFresh($v)) {
                 $this->cellRetain($c);
             }
-        } elseif ($raw >= 0) {
+        } else {
             $this->cellCoOwn($v, $c, $raw);
         }
         return $c;
@@ -834,7 +839,7 @@ trait LowerCells
                 $this->objRelease($v);
             } elseif ($ak === 's' && $this->freshStr($a)) {
                 $this->release($v);
-            } elseif ($ak === 'a' && self::freshArr($a)) {
+            } elseif ($ak === 'a' && $this->freshArr($a)) {
                 $this->arrRelease($v);
             }
             return $r;
@@ -1232,7 +1237,7 @@ trait LowerCells
     {
         $a = $this->expr($n);
         $mark = \count($this->tmpV);
-        $fresh = self::freshArr($n);
+        $fresh = $this->freshArr($n);
         if ($fresh) {
             $this->pushTmp($a, 'a');
         }
@@ -1352,24 +1357,27 @@ trait LowerCells
             return $this->local($n->name);
         }
         [$c, $raw] = $this->boxNode($v);
+        // the plan took a borrowed value's count itself (a bare `array` parameter overwritten: `$part = $new`)
+        $planned = $n->ownNew !== null && $this->ownSlot($n->ownNew) >= 0;
         if (self::kind($v->type) === 'c') {
             if (AliasOwn::coOwns($v) || $this->own->propReadCoOwns($v)) {
                 $this->cellRetain($c);
-            } elseif (isset($this->ownLocals[$n->name]) && !$this->cellFresh($v) && !($v instanceof LoadLocal)
+            } elseif (!$planned && isset($this->ownLocals[$n->name]) && !$this->cellFresh($v) && !($v instanceof LoadLocal)
                 && !isset($this->own->borrowedConds[\spl_object_id($v)])) {
                 // (an erased `Closure` conditional: the plan stored it as a borrow and drops nothing of the local; the
                 // site holds the box to the frame's exit, {@see cellCoalesce})
                 $this->cellRetain($c);
             }
-        } elseif (isset($this->ownLocals[$n->name]) && $raw >= 0) {
+        } elseif (!$planned && isset($this->ownLocals[$n->name])) {
             $this->cellCoOwn($v, $c, $raw);
-        } elseif (isset($this->ownLocals[$n->name]) && self::under($v) instanceof \Compile\Mir\PropertyAccess_ && !$this->cellOwned($v)) {
-            // a property only some subclasses declare (`$r = $n->right` over a `Node`), boxed by the class switch
-            // ({@see boxNode}): a borrowed cell, no payload under it, which the owned local takes a count of
-            $this->cellRetain($c);
         }
         $this->ownOp($n->ownOld);
         $l = $this->local($n->name);
+        if (isset($this->ownLocals[$n->name]) && self::kind($n->type) === 's' && \Compile\Mir\Passes\OwnershipFlow::isSelfAppend($n)) {
+            // `$r .= x` of a string a cell local holds: the plan has the append consume the old string
+            // ponytail: a fresh string per append, not grown in place as {@see Lower::selfAppend} does
+            $this->cellDrop($l);
+        }
         $this->emit(new LirOp('mov', $l, [$c]));
         $this->ownOp($n->ownNew);
         return $l;
@@ -1401,9 +1409,9 @@ trait LowerCells
             $this->boxSinkRetain($v, $c, $raw);
         } elseif ($rk === Ownership::RET_CELL_TAG) {
             $this->cellRetain($c);
-        } elseif ($rk === Ownership::RET_CELL_PAYLOAD && $raw >= 0) {
+        } elseif ($rk === Ownership::RET_CELL_PAYLOAD) {
             $this->cellCoOwn($v, $c, $raw);
-        } elseif ($rk !== Ownership::RET_NONE && $rk !== Ownership::RET_CELL_PAYLOAD) {
+        } elseif ($rk !== Ownership::RET_NONE) {
             $this->reject('cell return retain kind ' . (string)$rk, '');
         }
         $this->retWord = $c;
@@ -1924,8 +1932,9 @@ trait LowerCells
     /**
      * Array `$a` (borrowed) converted to {@see typedElems} type `$t`: {@see ArrayRuntime::TYPED}, or TYPED_DEEP over the
      * level hints of a nested one (`array<string, int[]>`: ARR, INT). +1, or 0 with php's TypeError (`$site` . type . `$suffix`).
+     * `$cells`: the arrays below that `$t` types cell-elemented have their raw elements boxed too.
      */
-    private function typedConv(int $a, Type $t, int $site, int $suffix): int
+    private function typedConv(int $a, Type $t, int $site, int $suffix, bool $cells = false): int
     {
         /** @var int[] $hints */
         $hints = [];
@@ -1933,6 +1942,9 @@ trait LowerCells
             $hints[] = MemoryAbi::ARRAY_ELEM_HINT_ARR;
         }
         $hints[] = self::hintOf($el ?? Type::cell());
+        if ($cells && $el !== null && $el->kind === Type::KIND_ARRAY) {
+            $hints[] = MemoryAbi::ARRAY_ELEM_HINT_CELL;
+        }
         if (\count($hints) === 1) {
             return $this->call(ArrayRuntime::TYPED, [$a, $this->kInt($hints[0]), $site, $suffix], 'i');
         }
@@ -2136,7 +2148,7 @@ trait LowerCells
             // (an uninitialized typed array property holds the empty buffer: `$this->r[$k] ??= v` reads it as not set, no Error)
             $this->quietInit = $l->array instanceof \Compile\Mir\PropertyAccess_ && self::kind($l->array->type) === 'a';
             // `(array) $o)['k'] ?? d`: the fresh array is held across the probe and the arms, released at the join
-            $freshB = self::freshArr($l->array) && !($l->array instanceof \Compile\Mir\ArrayAccess_);
+            $freshB = $this->freshArr($l->array) && !($l->array instanceof \Compile\Mir\ArrayAccess_);
             $markB = \count($this->tmpV);
             if (self::kind($l->array->type) === 's' && $this->freshStr($l->array)) {
                 // `f()[$i] ?? d` over a fresh string: held in a synthetic local across the probe and the arms, released at the join
@@ -2208,19 +2220,19 @@ trait LowerCells
      * The property level of a probed chain (`isset($a[$k]->l[…])`, `?? d`) whose receiver is an element {@see probeObjElem}
      * can probe: the base itself, or the property read SpillFreshBases spilled into a `__fb_` local. null otherwise.
      */
-    private static function probedProp(Node $base): ?\Compile\Mir\PropertyAccess_
+    private function probedProp(Node $base): ?\Compile\Mir\PropertyAccess_
     {
         if ($base instanceof \Compile\Mir\StoreLocal && \str_starts_with($base->name, '__fb_')) {
             $base = $base->value;
         }
-        return $base instanceof \Compile\Mir\PropertyAccess_ && $base->object instanceof \Compile\Mir\ArrayAccess_ && self::probeObjOk($base->object)
+        return $base instanceof \Compile\Mir\PropertyAccess_ && $base->object instanceof \Compile\Mir\ArrayAccess_ && $this->probeObjOk($base->object)
             ? $base : null;
     }
 
     /** Can {@see probeObjElem} probe `$oa` (an element of a held array: an erased one, or a raw object)? */
-    private static function probeObjOk(\Compile\Mir\ArrayAccess_ $oa): bool
+    private function probeObjOk(\Compile\Mir\ArrayAccess_ $oa): bool
     {
-        if (self::kind($oa->array->type) !== 'a' || self::freshArr($oa->array)) {
+        if (self::kind($oa->array->type) !== 'a' || $this->freshArr($oa->array)) {
             return false;
         }
         $ok = self::kind($oa->type);
@@ -2234,7 +2246,7 @@ trait LowerCells
      */
     private function probeObjElem(\Compile\Mir\ArrayAccess_ $oa, LirBlock $no): ?array
     {
-        if (!self::probeObjOk($oa)) {
+        if (!$this->probeObjOk($oa)) {
             return null;
         }
         if (self::kind($oa->type) === 'c') {
@@ -2312,7 +2324,7 @@ trait LowerCells
             $b = $this->call(StdRuntime::STR_AT, [$this->expr($k->array), $this->expr($k->index)], 's');
             return [$this->boxPayload($b, MemoryAbi::CELL_TAG_PTR), $b];
         }
-        if (($pp = self::probedProp($l->array)) !== null) {
+        if (($pp = $this->probedProp($l->array)) !== null) {
             // `$a[$k]->l['x'] ?? d`: a missing / null element answers `$no`, never a property read of null; the
             // element is bound to a synthetic local and the probe goes on over the property read
             $oa = $pp->object;
@@ -2356,7 +2368,7 @@ trait LowerCells
             // a nested probe over typed levels (`$t[2]['f'] ?? d`): an absent outer level answers `$no` too, never raises
             $a = $this->probeElem($l->array, $no)[1];
         } else {
-            if (self::freshArr($l->array)) {
+            if ($this->freshArr($l->array)) {
                 if ($this->probeFresh === null || $this->probeFresh[0] !== $l->array) {
                     $this->reject('?? on a fresh array temp', '');
                 }
@@ -3043,7 +3055,7 @@ trait LowerCells
         $no = $this->f->newBlock();
         $join = $this->f->newBlock();
         // `isset(((array) $o)['k'])`: the fresh array is held across the probe, released at the join
-        $fresh = self::freshArr($t->array) && !($t->array instanceof \Compile\Mir\ArrayAccess_);
+        $fresh = $this->freshArr($t->array) && !($t->array instanceof \Compile\Mir\ArrayAccess_);
         $mark = \count($this->tmpV);
         if ($fresh) {
             $a = $this->expr($t->array);
@@ -3074,7 +3086,7 @@ trait LowerCells
             if (!$this->cellFresh($arm)) {
                 $this->cellRetain($c);
             }
-        } elseif ($raw >= 0) {
+        } else {
             $this->cellCoOwn($arm, $c, $raw);
         }
         $this->emit(new LirOp('mov', $d, [$c]));
@@ -3086,6 +3098,14 @@ trait LowerCells
             // `$c ? $v : throw …`: the arm never completes; lowering goes on in a dead block
             $this->expr($arm);
             return;
+        }
+        while ($arm instanceof \Compile\Mir\Block && $arm->stmts !== []) {
+            // `self::$c[$k] ??= f() + g()`: the arm's value, and who owns it, is its last node's
+            $last = \count($arm->stmts) - 1;
+            for ($i = 0; $i < $last; $i++) {
+                $this->stmt($arm->stmts[$i]);
+            }
+            $arm = $arm->stmts[$last];
         }
         [$c, $raw] = $this->boxNode($arm);
         $this->cellArmOf($arm, $c, $raw, $d);
@@ -3230,7 +3250,8 @@ trait LowerCells
         $b->ret($two);
         $b->at($cls);
         if ($this->usedClosures !== []) {
-            // closures: the same object is equal, two others are not (php's uncomparable)
+            // closures: the same object is equal, as are two first-class callables of one function and receiver
+            // (php's fake closures); any two others are not (php's uncomparable)
             $clo = $b->block();
             $notClo = $b->block();
             $b->cbr('eq', $cx, $b->k($this->ct->closureId), false, $clo, $notClo);
@@ -3241,6 +3262,24 @@ trait LowerCells
             $b->at($id);
             $b->ret($same);
             $b->at($other);
+            $fake = $b->block();
+            $sameId = $b->block();
+            $recv = $b->block();
+            $uncmp = $b->block();
+            $wx = $b->ld($b->ld($x, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), self::fccAt());
+            $b->cbr('ne', $wx, 0, true, $fake, $uncmp);
+            $b->at($fake);
+            $b->cbr('eq', $wx, $b->ld($b->ld($y, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), self::fccAt()), false, $sameId, $uncmp);
+            $b->at($sameId);
+            $one = $b->f->newVreg();
+            $b->emit(new LirOp('andi', $one, [$wx], 1));
+            $b->cbr('eq', $one, 0, true, $id, $recv);
+            $b->at($recv);
+            // (the receiver is an object word at one site, a cell of it at another)
+            $rx = $b->op('and', $b->ld($x, MemoryAbi::OBJECT_HEADER_SIZE), $b->k(MemoryAbi::CELL_PAYLOAD_MASK));
+            $ry = $b->op('and', $b->ld($y, MemoryAbi::OBJECT_HEADER_SIZE), $b->k(MemoryAbi::CELL_PAYLOAD_MASK));
+            $b->cbr('eq', $rx, $ry, false, $id, $uncmp);
+            $b->at($uncmp);
             $two2 = $b->f->newVreg();
             $b->emit(new LirOp('lsli', $two2, [$order], 1));
             $b->ret($two2);

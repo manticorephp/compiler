@@ -27,6 +27,8 @@ namespace Compile\Native;
  *      fconst(imm = IEEE bits) fadd fsub fmul fdiv (imm=1: divisor proven ≠ 0) fneg fabs fsqrt frintm frintp
  *      i2f f2i (int → double; double → int toward zero, saturating, NaN → 0) bitsf fbits (raw bits X → d / d → X: an array element word)
  *      ld st (srcs [value, base]) at [base + imm]; ldb stb: one byte at [base] (a second / third source: at [base + index])
+ *      made by {@see Fuse} for selection only: addl(srcs [a, x], imm = k | disp << 4: dst = a + (x << k) + disp; disp 0 on arm64) ldx stx ldfx stfx (srcs
+ *          [base, x] / [value, base, x], the same imm: ld st ldf stf at that address) bfx(srcs [x], imm = lsb | width << 8: those bits of x, zero-extended)
  *      ldf stf: a float (d vreg) at [base + imm]; ldh: ld of an IMMUTABLE header word (an object's
  *      descriptor, a descriptor's class id) — pure: CSE'd and DCE'd like arithmetic
  *      adr(sym: data symbol, imm: added offset — a string literal's data pointer is +header)

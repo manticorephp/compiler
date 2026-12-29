@@ -1,0 +1,8 @@
+NULL
+bool(true)
+array(2) {
+  [0]=>
+  string(1) "x"
+  [1]=>
+  NULL
+}

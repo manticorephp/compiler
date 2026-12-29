@@ -1,0 +1,10 @@
+bool(true)
+[401,"obj"]
+back {"a":401,"b":"back"}
+{"a":402,"b":"back","fresh":"new"}
+{"a":[1,2],"b":"back","fresh":"new"} [[1,2],"back"]
+dyn!
+[9]
+["x1y"]
+flat
+Attempt to modify property "q" on null

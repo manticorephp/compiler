@@ -584,6 +584,7 @@ trait LowerCellObjects
             } else {
                 $mc = new MethodCall_($recv, $m, $args, $rt);
                 $mc->direct = $fn;
+                $mc->argsUnbound = $n->argsUnbound;
                 $mc->line = $n->line;
                 $mc->ownLive = $n->ownLive;
                 $mc->srcArgc = $n->srcArgc;
@@ -776,6 +777,7 @@ trait LowerCellObjects
      */
     private function cellRecvArgs(FunctionDef $fd, MethodCall_ $n, int $skip = 1): ?array
     {
+        $args = $this->boundArgs($fd, $skip, $n);
         $req = 0;
         $np = \count($fd->params) - $skip;
         foreach ($fd->params as $i => $p) {
@@ -783,8 +785,8 @@ trait LowerCellObjects
                 $req = $i - $skip + 1;
             }
         }
-        if (\count($n->args) < $req) {
-            $pre = 'Too few arguments to function ' . $this->fnDisplay($fd) . '(), ' . (string)\count($n->args) . ' passed';
+        if (\count($args) < $req) {
+            $pre = 'Too few arguments to function ' . $this->fnDisplay($fd) . '(), ' . (string)\count($args) . ' passed';
             $post = ' and ' . ($req === $np ? 'exactly' : 'at least') . ' ' . (string)$req . ' expected';
             if ($this->inCellHelper && isset($this->localKind['__at'])) {
                 // a shared helper: the site's position is its last parameter
@@ -798,17 +800,7 @@ trait LowerCellObjects
         /** @var Node[] $out */
         $out = [];
         $variadic = $np > 0 && $fd->params[\count($fd->params) - 1]->variadic;
-        if ($variadic) {
-            // the site knew no callee (an erased receiver): its trailing arguments become the variadic pack
-            $packed = $this->packRaw($fd, $skip, $n->args);
-            if ($packed !== $n->args) {
-                $pm = new MethodCall_($n->object, $n->method, $packed, $n->type);
-                $pm->line = $n->line;
-                $n = $pm;
-                $variadic = false;
-            }
-        }
-        foreach ($n->args as $i => $a) {
+        foreach ($args as $i => $a) {
             $p = $fd->params[$i + $skip] ?? null;
             if ($p === null && !$variadic) {
                 // a surplus argument: func_get_args() reads it, else it is evaluated and dropped ({@see callMethod})
@@ -893,7 +885,7 @@ trait LowerCellObjects
     /**
      * What an isset / unset of `$prop` through class `$k` lowers to ({@see propIsset}, {@see propUnset}): equal for two
      * classes when one arm serves both — the same slot (offset, slot kind, init bit and map) and, for an unset, the same
-     * readonly state (own flag + the declaring class the Error names) and slot width. A typed-reference or lazy slot and an
+     * readonly state (own flag + the declaring class the Error names) and slot width. A typed-reference, hooked or lazy slot and an
      * enum keep their class; an inaccessible name is one arm per visibility, a magic one per method, a bag one arm (the
      * bag word is found from the class id at run time).
      */
@@ -906,10 +898,10 @@ trait LowerCellObjects
         if (!\str_starts_with($g, 'slot:')) {
             return $g;
         }
-        if (isset(Program::$tref[$k . '::' . $prop]) || isset(ClassTable::$lazyHolders[$k])) {
+        $cd = $this->ct->classes[$k];
+        if (isset(Program::$tref[$k . '::' . $prop]) || isset(ClassTable::$lazyHolders[$k]) || ($cd->propHooks[$prop] ?? []) !== []) {
             return $g;
         }
-        $cd = $this->ct->classes[$k];
         $sig = 'slot:' . (string)$cd->propertyOffset($prop) . ':' . (string)$cd->initMapOffset . ':' . (string)$cd->initMapBit($prop)
             . ':' . self::kind($this->slotType($k, $prop));
         if ($unset) {
@@ -1104,11 +1096,7 @@ trait LowerCellObjects
         if ($isFn === '') {
             return $this->cellConst(MemoryAbi::CELL_NULL);
         }
-        $fi = $this->callees[$isFn] ?? null;
-        if ($fi === null || self::kind($fi->returnType) !== 'i') {
-            $this->reject('__isset of a quiet read (untyped result)', $k);
-        }
-        $t = $this->callMethod($isFn, $this->expr($recv), [new \Compile\Mir\StringConst($p, Type::string_())], $this->stmtLive);
+        $t = $this->issetAnswer($isFn, $this->expr($recv), [new \Compile\Mir\StringConst($p, Type::string_())]);
         $d = $this->cellJoinVreg('c');
         $yes = $this->f->newBlock();
         $no = $this->f->newBlock();
@@ -1394,7 +1382,7 @@ trait LowerCellObjects
     {
         $sk = $pt->kind;
         $vk = $v->type->kind;
-        if ($sk === Type::KIND_ARRAY && $vk === Type::KIND_ARRAY && self::typedElems($pt) && self::cellElems($v->type)
+        if ($sk === Type::KIND_ARRAY && $vk === Type::KIND_ARRAY && self::typedElems($pt) && self::cellsBelow($v->type, $pt)
             && !(self::under($v) instanceof \Compile\Mir\ArrayLit && self::under($v)->elements === [])) {
             // a cell-element array into a typed-element slot (`$f->blocks[0]->ops = $ops` over an erased `$f`): converted
             return true;
@@ -1614,9 +1602,9 @@ trait LowerCellObjects
             if ($g === 'none' || \str_starts_with($g, 'vis:')) {
                 return $this->kInt(0);
             }
-            if (\str_starts_with($g, 'magic:') && isset($this->callees[\substr($g, 6)]) && self::kind($this->callees[\substr($g, 6)]->returnType) === 'i') {
+            if (\str_starts_with($g, 'magic:') && isset($this->callees[\substr($g, 6)])) {
                 // an inaccessible declared name asks `__isset`
-                return $this->callMethod(\substr($g, 6), $this->expr($recv), [new \Compile\Mir\StringConst($p, Type::string_())], $this->stmtLive);
+                return $this->issetAnswer(\substr($g, 6), $this->expr($recv), [new \Compile\Mir\StringConst($p, Type::string_())]);
             }
             return $this->propIsset(new PropertyAccess_($recv, $p, Type::cell()));
         };
@@ -1742,7 +1730,7 @@ trait LowerCellObjects
         return $l instanceof LoadLocal || $l instanceof \Compile\Mir\StaticProp_;
     }
 
-    private function cellObjFork(Node $base, string $rk, callable $obj, callable $other, bool $write = false): int
+    private function cellObjFork(Node $base, string $rk, callable $obj, callable $other, bool $write = false, bool $reread = false): int
     {
         if ($write && $base instanceof ArrayAccess_ && self::pureChain($base)) {
             $d = $this->cellJoinVreg($rk);
@@ -1770,6 +1758,11 @@ trait LowerCellObjects
             return $obj($this->cellOf($base));
         }
         $c = $this->cellOf($base);
+        // a base read that is a +1 (a property some class hooks or keeps as a typed array: Ownership::hookFreshRead)
+        $own = $this->cellOwned($base);
+        if ($own && !$reread) {
+            $this->holdCellResult($c);
+        }
         $name = $this->bindCellRecv($c);
         $d = $this->cellJoinVreg($rk);
         $t = $this->f->newVreg();
@@ -1779,12 +1772,19 @@ trait LowerCellObjects
         $join = $this->f->newBlock();
         $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $ob->id, $nb->id));
         $this->start($ob);
+        if ($own && $reread) {
+            $this->holdCellResult($c);
+        }
         $r = $obj($c);
         if ($rk !== '') {
             $this->emit(new LirOp('mov', $d, [$r]));
         }
         $this->br($join);
         $this->start($nb);
+        if ($own && $reread) {
+            // the write goes to the slot itself: this count would make it a copy
+            $this->cellDrop($c);
+        }
         $r = $other(new LoadLocal($name, $base->type));
         if ($rk !== '') {
             $this->emit(new LirOp('mov', $d, [$r]));
@@ -1977,7 +1977,7 @@ trait LowerCellObjects
             return $rk === '' ? 0 : $this->cellZero('c');
         }, function (Node $_) use ($n): int {
             return $this->cellStoreElement($n);
-        }, true);
+        }, true, true);
     }
 
     /** The object arm of `$c[$k] = $value` on object cell `$c`: offsetSet through the shared helper, else the inline class switch. */
@@ -2013,7 +2013,7 @@ trait LowerCellObjects
             }
             $this->cellUnsetElement($t);
             return 0;
-        });
+        }, false, true);
     }
 
     /**

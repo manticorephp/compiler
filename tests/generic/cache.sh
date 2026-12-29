@@ -21,7 +21,7 @@ fail=0
 # compile <case> <tag> [env...]: builds, checks the php oracle, leaves the trace in $WORK/<tag>.trace
 compile() {
     local name="$1" tag="$2"; shift 2
-    if ! env "$@" MANTICORE_PHASE_TRACE=1 "$MANT" compile -O2 "tests/generic/cases/$name.php" -o "$WORK/$tag" \
+    if ! env "$@" MANTICORE_PHASE_TRACE=1 "$MANT" compile --backend=llvm -O2 "tests/generic/cases/$name.php" -o "$WORK/$tag" \
         > "$WORK/$tag.trace" 2>&1; then
         echo "FAIL $tag: compile"; tail -5 "$WORK/$tag.trace"; fail=1; return 1
     fi
@@ -83,7 +83,7 @@ app="$WORK/app"; mkdir -p "$app/src"
 cp tests/generic/cases/arrays_sort.php "$app/src/main.php"
 printf '{"applications":[{"name":"a","src":"src","entry":"src/main.php","output":"bin/a"}]}\n' > "$app/manticore.json"
 build_app() {
-    (cd "$app" && MANTICORE_PHASE_TRACE=1 "$MANT" build > "$WORK/$1.trace" 2>&1) \
+    (cd "$app" && MANTICORE_PHASE_TRACE=1 "$MANT" build --backend=llvm > "$WORK/$1.trace" 2>&1) \
         && "$app/bin/a" > "$WORK/$1.out" 2>&1 && cmp -s "$WORK/$1.out" tests/generic/cases/arrays_sort.out
 }
 nlink=$(ls "$side/link" 2>/dev/null | wc -l)
@@ -118,7 +118,7 @@ expect "prelude gate answers cached" 'ls "$demanddir"/*.txt >/dev/null 2>&1'
 cp -R prelude "$WORK/prelude"
 printf '\nfunction mc_gate_probe(): string { return "probe"; }\n' >> "$WORK/prelude/array_fns_ext.php"
 printf '<?php\necho mc_gate_probe(), "\\n";\n' > "$WORK/probe.php"
-if MANTICORE_PRELUDE="$WORK/prelude" "$MANT" compile "$WORK/probe.php" -o "$WORK/probe" > "$WORK/probe.trace" 2>&1; then
+if MANTICORE_PRELUDE="$WORK/prelude" "$MANT" compile --backend=llvm "$WORK/probe.php" -o "$WORK/probe" > "$WORK/probe.trace" 2>&1; then
     expect "edited prelude gates on its new function" '[[ "$("$WORK/probe")" == probe ]]'
 else
     echo "FAIL edited prelude: compile"; tail -3 "$WORK/probe.trace"; fail=1

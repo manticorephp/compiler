@@ -15,6 +15,18 @@ namespace Compile\Mir;
 final class RuntimeLibrary
 {
     /**
+     * C symbols both backends drain stdout before: the call blocks (sleep, poll, accept, recv, read, waitpid, curl,
+     * TLS), spawns or ends a process (fork, exec, popen, _exit, kill), or writes an fd directly (`write`).
+     */
+    public const OUT_SYNC_SYMS = [
+        'write', 'read', 'fread', 'fgets', 'popen', 'pclose', 'fork', 'waitpid', 'execv', 'execvp',
+        '_exit', 'kill', 'flock', 'connect', 'accept', 'recv', 'recvfrom', 'recvmsg', 'poll',
+        'usleep', 'nanosleep', 'sigwait', 'getaddrinfo', 'getnameinfo', 'epoll_wait', 'kevent',
+        'curl_easy_perform', 'curl_multi_perform', 'curl_multi_poll',
+        'SSL_accept', 'SSL_connect', 'SSL_read',
+    ];
+
+    /**
      * i64 operand for an object header slot 0: the address of the class's
      * `{ class_id, drop_fn, rmeta }` descriptor, or 0 for an unknown class.
      */

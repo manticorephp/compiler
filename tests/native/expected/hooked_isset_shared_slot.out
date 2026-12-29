@@ -1,0 +1,12 @@
+bool(true)
+bool(false)
+string(5) "plain"
+bool(false)
+bool(true)
+string(4) "none"
+bool(true)
+bool(false)
+string(5) "first"
+bool(false)
+bool(true)
+string(4) "none"

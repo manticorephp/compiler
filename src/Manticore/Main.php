@@ -36,7 +36,7 @@ function write(
 }
 
 // NBE_MEM_TRACE (Compile\Native\MemTrace): malloc's live bytes. Darwin only; `$zone` 0 = every zone.
-#[Library('c'), Symbol('malloc_zone_statistics')]
+#[Library('c'), Symbol('malloc_zone_statistics'), \Ffi\Weak]
 function malloc_zone_statistics(#[CType('size_t')] int $zone, \Ffi\Ptr $stats): void
 {
 }
@@ -2881,6 +2881,19 @@ final class CompileArgs
 }
 
 /**
+ * `compile` / `build` without `--backend` use the native backend; `--backend=llvm` selects LLVM. A library
+ * (`--emit-library`) is LLVM's until the native backend compiles modules separately. The `dump-*` commands keep
+ * the LLVM front end.
+ */
+function apply_default_backend(): void
+{
+    // an explicit --backend stays: `compile --emit-library` refuses native by name
+    if (CompileArgs::$backend === '' && !CompileArgs::$emitLibrary) {
+        CompileArgs::$backend = 'native';
+    }
+}
+
+/**
  * Copy a parsed compile option set (-o, -O, --memory, --backend, ...) onto
  * {@see CompileArgs}. Returns false (after a diagnostic) on a bad -O or --memory value.
  */
@@ -3839,6 +3852,7 @@ function build_compile_module(
     array $paths = []
 ): int {
     CompileArgs::$emitLibrary = $emitLibrary;
+    if ($emitLibrary) { CompileArgs::$backend = ''; }
     \Compile\Progress::counter('files', \count($sources), \count($sources));
     // Ensure the output directory exists — a fresh checkout has no `lib/` (it is
     // a build artifact), and clang/cc cannot create the parent on write. Covers
@@ -6159,6 +6173,9 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         $module->includeSlots = $includeSlots;
         $module->includeUnits = $includeUnits;
         \Compile\Stats::step('LowerFromAst', $statT, \count($module->functions), \count($module->classes));
+        if (CompileArgs::$backend === 'native') {
+            \Compile\Native\Lower::nullArrayRefParams($module);
+        }
         // `if (is_int($x))` reads an unboxed copy of a cell $x ({@see NarrowScalarGuards}).
         $module = (new \Compile\Mir\Passes\NarrowScalarGuards())->run($module);
         CompileArgs::$linkStdlib = $lower->externInjected;

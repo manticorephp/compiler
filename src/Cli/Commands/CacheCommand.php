@@ -56,6 +56,8 @@ final class CacheCommand extends Command
         $what = (string)$files . ' objects, ' . (string)$indexes . ' indexes';
         $size = $this->human($bytes);
         if ($action === 'clear') {
+            // the native backend's functions and objects: one directory per code-generation identity
+            \Manticore\system('rm -rf ' . \escapeshellarg(\dirname($dir) . '/native-parts'));
             \Manticore\puts('cleared ' . $what . ' (' . $size . ') from ' . $dir);
             return 0;
         }

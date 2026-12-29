@@ -76,6 +76,7 @@ final class ResolveMethodFcc implements Pass
                 $multi = $this->resolveMulti($fn, $module, $byName, $byLower, $cls, $fn->fccMethod);
                 if ($multi !== null) {
                     $multi->fccTarget = $fn->fccMethod;
+                    $multi->fccIdentity = $fn->fccIdentity;
                     $module->functions[$i] = $multi;
                 }
                 continue;
@@ -84,6 +85,7 @@ final class ResolveMethodFcc implements Pass
             $module->functions[$i] = $this->rebuild($fn, $target, $mm !== null && $mm->isStatic);
             $module->functions[$i]->fccTarget = $fn->fccMethod;
             $module->functions[$i]->fccTargetClass = $cls;
+            $module->functions[$i]->fccIdentity = $fn->fccIdentity;
             if ($module->reflClosureWanted) {
                 if ($mm !== null) { $module->reflClosureMeta[$fn->name] = $mm; }
             }

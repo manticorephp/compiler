@@ -14,7 +14,7 @@ namespace Compile\Native;
  * arguments → x_k, call results / return values → x0; `mov` partners → each other's
  * register. Isel resolves argument and parameter shuffles as parallel moves.
  * No register free: evict the single conflicting interval ending last if it outlives
- * this one, else spill this one. ponytail: whole-interval spills, no splitting; spill slots shared by
+ * this one, else spill this one. ponytail: whole-interval spills, split at calls only ({@see split}); spill slots shared by
  * non-overlapping intervals ({@see shareSlots}).
  */
 final class RangeScan
@@ -425,38 +425,18 @@ final class RangeScan
     }
 
     /**
-     * Block index → 8^(number of layout loops around it, at most 4): a back edge j → s (s laid out at or before j)
-     * spans the blocks s..j (Lower and CfgClean keep a loop's blocks contiguous, as {@see Licm} reads them).
+     * Block index → 8^(number of loops around it ({@see Loops}), at most 4); a raise path ({@see Inline::coldBlocks}) → 1.
      * @return list<int>
      */
     private static function loopWeights(LirFunc $f): array
     {
-        $nb = \count($f->blocks);
-        /** @var array<int, int> $index */
-        $index = [];
-        foreach ($f->blocks as $i => $b) {
-            $index[$b->id] = $i;
-        }
-        /** @var list<int> $d depth deltas, then depths */
-        $d = [];
-        for ($i = 0; $i <= $nb; $i++) {
-            $d[] = 0;
-        }
-        foreach ($f->blocks as $j => $b) {
-            foreach ($b->successors() as $sid) {
-                $s = $index[$sid];
-                if ($s <= $j) {
-                    $d[$s]++;
-                    $d[$j + 1]--;
-                }
-            }
-        }
+        $cold = Inline::coldBlocks($f->blocks);
+        $depth = Loops::depths($f);
         /** @var list<int> $m */
         $m = [];
-        $depth = 0;
-        for ($i = 0; $i < $nb; $i++) {
-            $depth += $d[$i];
-            $m[] = 1 << (3 * ($depth > 4 ? 4 : $depth));
+        foreach ($f->blocks as $i => $b) {
+            $d = $depth[$i];
+            $m[] = isset($cold[$b->id]) ? 1 : 1 << (3 * ($d > 4 ? 4 : $d));
         }
         return $m;
     }

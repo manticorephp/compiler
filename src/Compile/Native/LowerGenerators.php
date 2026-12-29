@@ -341,7 +341,7 @@ trait LowerGenerators
                 // loaded into a temp, boxed at the start of the body as a plain function's param is ({@see paramBox})
                 $tmp = '__pa' . (string)$this->biTmp++;
                 $this->localKind[$tmp] = $k;
-                $this->paramBoxes[$p->name] = [$tmp, $p->type];
+                $this->paramBoxes[$p->name] = [$tmp, $caps !== null && $i < \count($caps) ? $caps[$i] : $p->type];
                 $this->genParamV[$p->name] = $this->local($tmp);
                 continue;
             }
@@ -391,8 +391,10 @@ trait LowerGenerators
         $stores = [];
         $next = self::G_FRAME + $this->genWords;
         foreach ($fd->params as $p) {
-            $k = $this->localKind[$p->name] ?? '';
-            $v = ($p->byRef ? $this->refAddr[$p->name] ?? -1 : $this->locals[$p->name] ?? -1);
+            // a by-value param a reference is taken to arrived in its temp ({@see paramBox} boxes it in the body)
+            $at = isset($this->paramBoxes[$p->name]) ? $this->paramBoxes[$p->name][0] : $p->name;
+            $k = $this->localKind[$at] ?? '';
+            $v = ($p->byRef ? $this->refAddr[$p->name] ?? -1 : $this->locals[$at] ?? -1);
             if ($v < 0 || !isset($this->genParamWord[$p->name])) {
                 $this->reject('generator parameter $' . $p->name, $p->type->toString());
             }
@@ -429,7 +431,7 @@ trait LowerGenerators
         foreach ([self::G_STATE, self::G_EXC] as $i) {
             $this->emit(new LirOp('st', -1, [$zero, $g], self::gw($i)));
         }
-        $this->emit(new LirOp('st', -1, [$fd->returnsByRef ? $this->kInt(self::F_BYREF) : $zero, $g], self::gw(self::G_FLAGS)));
+        $this->emit(new LirOp('st', -1, [$fd->yieldsByRef ? $this->kInt(self::F_BYREF) : $zero, $g], self::gw(self::G_FLAGS)));
         foreach ([self::G_CUR, self::G_KEY, self::G_SENT, self::G_RET] as $i) {
             $this->emit(new LirOp('st', -1, [$null, $g], self::gw($i)));
         }
@@ -580,6 +582,12 @@ trait LowerGenerators
     /** `$n` as a cell this frame owns (+1): a borrow is retained. */
     private function genOwnedCell(Node $n): int
     {
+        if ($n instanceof \Compile\Mir\RefCell_) {
+            // a by-ref generator's yield (LowerFromAst::yieldRefs)
+            $src = $n->refSource;
+            // ponytail: `yield $o['k']` of an ArrayAccess yields offsetGet()'s value, a `&offsetGet` box when it matters
+            return $src instanceof \Compile\Mir\ArrayAccess_ && self::kind($src->array->type) === 'o' ? $this->genOwnedCell($src) : $this->refCellExpr($n);
+        }
         $t = self::under($n);
         if ($t instanceof \Compile\Mir\Ternary && $t->then !== null) {
             // each arm owned on its own (a conditional result's ownership is the plan's business elsewhere)
@@ -603,7 +611,7 @@ trait LowerGenerators
             // (an owned conditional, `$o[$k] ?? d`: every arm hands out its own count)
             'c' => $this->cellFresh($u) || $this->own->condOwnedTemp($u),
             's' => $this->freshStr($u),
-            'a' => self::freshArr($u),
+            'a' => $this->freshArr($u),
             'o' => $this->freshObj($u),
             default => true,
         };
@@ -626,7 +634,7 @@ trait LowerGenerators
         $g = $this->genG;
         $mark = \count($this->tmpV);
         $held = \count($this->magicHeld);
-        $v = $y->value !== null ? $this->genYieldValue($y->value) : $this->cellConst(MemoryAbi::CELL_NULL);
+        $v = $y->value !== null ? $this->genOwnedCell($y->value) : $this->cellConst(MemoryAbi::CELL_NULL);
         $this->pushTmp($v, 'c');
         if ($y->key !== null) {
             $kc = $this->genOwnedCell($y->key);
@@ -666,26 +674,6 @@ trait LowerGenerators
         $s = $this->cellMark($this->ldw($g, self::gw(self::G_SENT)));
         $this->emit(new LirOp('st', -1, [$this->kInt(MemoryAbi::CELL_NULL), $g], self::gw(self::G_SENT)));
         return $s;
-    }
-
-    /**
-     * The value a yield makes current (owned): in a by-ref generator a variable yields a REF cell of its box (RefPlan
-     * boxed it as a cell); anything else yields its value (php: "Only variable references should be yielded by
-     * reference", a notice). An element / property reference is refused.
-     */
-    private function genYieldValue(Node $n): int
-    {
-        if (!$this->fd->returnsByRef) {
-            return $this->genOwnedCell($n);
-        }
-        $u = self::under($n);
-        if ($u instanceof LoadLocal && !\str_starts_with($u->name, '__yf_')) {
-            return $this->refCellExpr(new \Compile\Mir\RefCell_($u, Type::cell()));
-        }
-        if ($u instanceof \Compile\Mir\ArrayAccess_ || $u instanceof \Compile\Mir\PropertyAccess_ || $u instanceof \Compile\Mir\StaticProp_) {
-            $this->reject('yield by reference of ' . $u->kind, $u->type->toString());
-        }
-        return $this->genOwnedCell($n);
     }
 
     /**

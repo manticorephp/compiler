@@ -26,6 +26,8 @@ final class Program
     public int $instCount = 0;
     /** @var string[] the system libraries the program's FFI bindings name (`-l<name>` at the link) */
     public array $libs = [];
+    /** @var string[] the C symbols its `#[Ffi\Weak]` bindings reference: ld64 wants `-U` for one no library has */
+    public array $weak = [];
     /** @var array<string, string> NBE_EH_ASSERT messages, data symbol → bytes */
     public array $assertData = [];
     /** Names, files and inline scopes for the symbol table, DWARF and the crash trace (docs/design/native/debuginfo.md) */
@@ -79,6 +81,7 @@ final class Program
             self::optBench($bench);
         }
         ObjectRuntime::$poison = \getenv('NBE_POOL_POISON') === '1';
+        ObjectRuntime::$pool = \getenv('NBE_OBJ_POOL') !== '0';
         self::$check = \getenv('NBE_CHECK') === '1';
         ClassTable::widenNarrowSlots($module);
         ClassTable::grantInitMaps($module);
@@ -286,6 +289,7 @@ final class Program
         $rt->messageCell = isset(self::$tref['Exception::message']) || isset(self::$tref['Error::message']);
         self::$lowerUs = \intdiv(\hrtime(true) - $tl, 1000);
         // every body is lowered: the MIR is garbage before optimization and selection grow the LIR
+        MirFixups::$noted = [];
         $void = \Compile\Mir\Type::void();
         foreach ($module->functions as $fd) {
             $fd->body = new \Compile\Mir\Block([], $void);
@@ -298,8 +302,15 @@ final class Program
         $names = $lower->debugNames();
         /** @var string[] $libs */
         $libs = [];
+        /** @var string[] $weak */
+        $weak = [];
         foreach ($lower->ffiLibs as $l => $_) {
-            $libs[] = (string)$l;
+            $l = (string)$l;
+            if (Target::plain($l) !== $l) {
+                $weak[] = Target::plain($l);
+            } else {
+                $libs[] = $l;
+            }
         }
         $data = $lower->data;
         $ptrData = $lower->ptrData;
@@ -333,6 +344,7 @@ final class Program
         $p->debug->names = $names;
         $p->debug->unit = $unit;
         $p->libs = $libs;
+        $p->weak = $weak;
         MemTrace::mark('link done');
         self::emitObjects($p);
         MemTrace::mark('objects written');
@@ -827,10 +839,6 @@ final class Program
         /** @var \Compile\Mir\Node[] $stack */
         $stack = [];
         foreach ($fns as $fd) {
-            if ($fd->isGenerator && $fd->returnsByRef) {
-                // a by-ref generator yields REF cells
-                return true;
-            }
             $stack[] = $fd->body;
         }
         while ($stack !== []) {
@@ -954,6 +962,8 @@ final class Program
         self::$members = [];
         self::$chunkHit = [];
         self::$chunkKey = [];
+        self::$idSlot = self::$objOn ? BackendId::slot($data) : '';
+        self::$idWire = [];
         /** @var array<string, list<string>> $pre chunk-cache hits: symbol → its bundle entry */
         $pre = self::$objOn && $cache !== null && self::$chunkOf !== [] ? self::chunkHits($lirs, $inl, $cache, $assert, $p) : [];
         \Compile\Stats::line('native chunk hits done');
@@ -1138,6 +1148,13 @@ final class Program
         $p->ptrData = $ptrData;
         $p->relocs = $relocs;
         $p->rwData = $rwData;
+        if (self::$idSlot !== '') {
+            $id = BackendId::digest($p);
+            if ($id !== '') {
+                $p->data[self::$idSlot] = Runtime::literal($id);
+            }
+            self::$idWire = [];
+        }
         if ($p->text !== null) {
             $p->instCount = $p->text->insts;
         } else {
@@ -1383,6 +1400,9 @@ final class Program
     {
         if (!isset(Optimize::$off['ifconv'])) {
             $lf = IfConvert::run($lf);
+        }
+        if (!isset(Optimize::$off['fuse'])) {
+            $lf = Fuse::run($lf);
         }
         $dump = (string)\getenv('NBE_DUMP_LIR');
         if ($dump !== '' && \str_starts_with($dump, $lf->symbol . '=')) {
@@ -2059,7 +2079,7 @@ final class Program
                 $members[self::$chunkOf[$lf->symbol]][] = $lf->symbol;
             }
         }
-        $ctx = "chunk\x1f" . (Debug::$machoDwarf ? 'dw' : '') . "\x1f" . ($assert ? 'assert' : '') . "\x1f" . self::$unit;
+        $ctx = "chunk\x1f" . (self::$idSlot !== '' ? 'id' : '') . (Debug::$machoDwarf ? 'dw' : '') . "\x1f" . ($assert ? 'assert' : '') . "\x1f" . self::$unit;
         /** @var array<string, list<string>> $out */
         $out = [];
         $hits = 0;
@@ -2122,8 +2142,23 @@ final class Program
         return $out;
     }
 
-    /** Fields of one function in a chunk's bundle: symbol, final size, function cache key, copyable LIR, code size, mark offsets, marks, scopes, instructions */
-    private const BUNDLE_FIELDS = 9;
+    /** The placeholder's data symbol while linking this compiler ({@see BackendId}), else '' */
+    private static string $idSlot = '';
+    /** @var array<string, string> with {@see $idSlot}: the program object's functions → machine code, encoded */
+    private static array $idWire = [];
+
+    /** Function `$sym`'s {@see BackendId::sum} after {@see layoutObjects}, '' when it is no function of the program */
+    public static function codeSum(string $sym): string
+    {
+        if (isset(self::$hitEnt[$sym])) {
+            return self::$hitEnt[$sym][9];
+        }
+        $w = self::$wire[$sym] ?? self::$idWire[$sym] ?? '';
+        return $w === '' ? '' : BackendId::sum($w);
+    }
+
+    /** Fields of one function in a chunk's bundle: symbol, final size, function cache key, copyable LIR, code size, mark offsets, marks, scopes, instructions, {@see BackendId::sum} when the program is this compiler */
+    private const BUNDLE_FIELDS = 10;
 
     /**
      * A function of a hit chunk made final without running {@see step}: its copyable body (decoded here, or kept as text
@@ -2189,6 +2224,9 @@ final class Program
             }
             if ($cn === null) {
                 unset(self::$wire[$sym]);
+                if (self::$idSlot !== '') {
+                    self::$idWire[$sym] = $w;
+                }
                 $text->put($sym, $text->fromWire($w));
             } else {
                 self::$wire[$sym] = $w;
@@ -2383,7 +2421,8 @@ final class Program
             $w = Wire::unpack(self::$wire[$sym]);
             $fs = self::finalSize($sym, $inl);
             \array_push($f, $sym, (string)$fs, self::$keys[$sym] ?? '', $inl->inlinable($sym, $fs) ? (self::$exports[$sym] ?? '') : '',
-                (string)\strlen($w[0]), $w[3], $w[4], self::scopesText($p->debug->scopes[$sym] ?? []), $w[5]);
+                (string)\strlen($w[0]), $w[3], $w[4], self::scopesText($p->debug->scopes[$sym] ?? []), $w[5],
+                self::$idSlot !== '' ? BackendId::sum(self::$wire[$sym]) : '');
         }
         if (self::$assertLeaves !== null) {
             /** @var list<string> $ea */
@@ -2587,7 +2626,7 @@ final class Program
             Optimize::run($lf);
             $dig = \md5($dig . PartCache::encodeLir($lf));
             $t0 = \hrtime(true);
-            $lf = IfConvert::run($lf);
+            $lf = Fuse::run(IfConvert::run($lf));
             $t1 = \hrtime(true);
             self::addUs('ifconv', \intdiv($t1 - $t0, 1000));
             $t0 = $t1;

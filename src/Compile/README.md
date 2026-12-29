@@ -1,20 +1,23 @@
 # `src/Compile/` — MIR pipeline (AST → LLVM IR)
 
-Reference backend. Lowers the AST from `src/Parser/` into a flat,
+Front end, MIR and both backends. Lowers the AST from `src/Parser/` into a flat,
 typed, checked intermediate representation (MIR), runs analysis +
-memory-management passes over it, then emits LLVM IR text.
+memory-management passes over it, then generates code: `Native/` (default, MIR → LIR →
+arm64 / x86_64 object, no LLVM; [design](../../docs/design/native/backend.md)) or EmitLlvm
+(`--backend=llvm` and every library).
 
 ```
 PHP source --Parser--> AST
   --LowerFromAst--> MIR --[ analysis + memory passes ]--> MIR
-  --EmitLlvm--> LLVM IR --clang--> binary
+  --Native--> .o --cc--> binary                  (default)
+  --EmitLlvm--> LLVM IR --clang--> --cc--> binary  (--backend=llvm, libraries)
 ```
 
 `src/Codegen/Llvm/` is the **low-level LLVM-IR text builder** (Module /
 Block / Type / Value / FunctionDef) that `EmitLlvm` and the `Compile/Runtime`
 hosts emit through. It carries no semantic logic — new emission belongs in
 `Compile/Mir/Passes/EmitLlvm*`, not here. (The old AST `Compiler` backend was
-removed; MIR is the only backend.)
+removed; both backends consume MIR.)
 
 ## Public surface
 

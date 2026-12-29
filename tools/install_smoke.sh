@@ -14,8 +14,8 @@
 # Builds a throwaway install (bin/ + lib/ copied to a temp dir, nothing shared
 # with the checkout) and compiles one program through three entry points:
 # bare name on $PATH, a symlink from another directory, and a relative path.
-# str_pad is the probe on purpose — it is a PHP-level stdlib function, so it
-# only links when BOTH the prelude and manticore_stdlib.o were found.
+# str_pad is in the probe on purpose — it is a PHP-level stdlib function, so it
+# only compiles when BOTH the prelude and the stdlib (lib/stdlib sources) were found.
 
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -35,11 +35,16 @@ cp "$MC" "$PREFIX/bin/manticore"
 cp -a "$ROOT/lib/." "$PREFIX/lib/"
 ln -s "$PREFIX/bin/manticore" "$WORK/sym/manticore"
 
+# No override may stand in for a file the install lacks.
+unset MANTICORE_PRELUDE MANTICORE_STDLIB MANTICORE_STDLIB_O MANTICORE_STDLIB_SIG
 cat > "$WORK/hello.php" <<'PHP'
 <?php
-echo str_pad("a", 3, "-"), "\n";
+function gen() { yield 1; yield 2; }
+foreach (gen() as $v) echo $v;
+preg_match('/b+/', 'abbc', $m);
+echo " ", str_pad("a", 3, "-"), " ", $m[0], " ", gmdate('Y-m-d', 0), "\n";
 PHP
-EXPECTED="a--"
+EXPECTED="12 a-- bb 1970-01-01"
 
 fail=0
 check() {
@@ -108,7 +113,7 @@ if command -v nm > /dev/null 2>&1; then
     # nm into a file, not a pipe: grep -q exits early and pipefail turns nm's
     # SIGPIPE into a failed match.
     nm "$WORK/hello" > "$WORK/hello.nm" 2>/dev/null || true
-    if grep -q 'mc_pool_worker\|pthread_create' "$WORK/hello.nm"; then
+    if grep -q 'pool_worker\|pthread_create' "$WORK/hello.nm"; then
         echo "FAIL pool-free hello — links the offload pool"
         fail=1
     else
@@ -120,7 +125,7 @@ Async\async(function () { echo strlen((string)file_get_contents(__FILE__)) > 0 ?
 PHP
     if "$PREFIX/bin/manticore" compile "$WORK/pooled.php" -o "$WORK/pooled" > "$WORK/compile.log" 2>&1 \
         && nm "$WORK/pooled" > "$WORK/pooled.nm" 2>/dev/null \
-        && grep -q 'mc_pool_worker' "$WORK/pooled.nm"; then
+        && grep -q 'pool_worker' "$WORK/pooled.nm"; then
         echo "PASS async program links the offload pool"
     else
         echo "FAIL async program — no offload pool worker found"

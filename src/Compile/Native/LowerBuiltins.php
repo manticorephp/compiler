@@ -333,8 +333,7 @@ trait LowerBuiltins
         '__mir_ob_push' => Runtime::OB_PUSH, '__mir_ob_pop' => Runtime::OB_POP, '__mir_ob_level' => Runtime::OB_LEVEL,
         '__mir_ob_len' => Runtime::OB_LEN, '__mir_ob_peek' => Runtime::OB_PEEK, '__mir_ob_take' => Runtime::OB_TAKE,
         '__mir_ob_clean' => Runtime::OB_CLEAN, '__mir_ob_inuse' => Runtime::OB_INUSE, '__mir_ob_incb' => Runtime::OB_INCB,
-        // the echo buffer drains by size, not by a clock: nothing to switch
-        '__mir_ob_implicit' => '',
+        '__mir_ob_implicit' => Runtime::OB_IMPLICIT,
     ];
     /** How many arguments each takes. */
     private const OB_ARGC = [
@@ -359,7 +358,7 @@ trait LowerBuiltins
             return $this->kInt(0);
         }
         // peek / take / push / pop / level / len answer a word; the rest are statements
-        if ($name === '__mir_ob_clean' || $name === '__mir_ob_inuse' || $name === '__mir_ob_incb') {
+        if ($name === '__mir_ob_clean' || $name === '__mir_ob_inuse' || $name === '__mir_ob_incb' || $name === '__mir_ob_implicit') {
             $this->call($sym, $v, '');
             return $this->kInt(0);
         }
@@ -489,7 +488,7 @@ trait LowerBuiltins
         if (($name === '__mc_fast_list' || $name === '__mc_fast_cat') && $argc === 1) {
             // the bulk-copy fast paths of the prelude array functions: never taken natively (their
             // stdlib twins answer the same `false`), so the generic walk runs
-            if (self::freshArr($a[0])) {
+            if ($this->freshArr($a[0])) {
                 $this->reject('builtin ' . $name . ' of a fresh array', '');
             }
             return $this->kInt(0);
@@ -965,7 +964,7 @@ trait LowerBuiltins
         if ($name === 'is_object' && $argc === 1) {
             return $this->isObject($a[0]);
         }
-        if (($name === 'count' || $name === 'sizeof') && $argc === 1 && self::kind($a[0]->type) === 'c') {
+        if (($name === 'count' || $name === 'sizeof') && $argc === 1 && \in_array(self::kind($a[0]->type), ['c', 's', 'i', 'f'], true)) {
             return $this->cellCount($a[0]);
         }
         if ($name === 'ord' && $argc === 1 && self::kind($a[0]->type) === 's') {
@@ -1303,7 +1302,7 @@ trait LowerBuiltins
         } elseif (self::kind($fe->array->type) === 'a') {
             // foreachArray's subject rules: a fresh subject is owned by the loop, a body that writes it walks a copy
             $arr = $this->expr($fe->array);
-            $owned = self::freshArr($fe->array);
+            $owned = $this->freshArr($fe->array);
             if ($fe->array === $this->propWalkView) {
                 // a cell's plain object ({@see LowerCellObjects::cellForeachObj}): its view, keys php's property names
                 $arr = $this->call(ArrayRuntime::NAME_KEYS, [$arr], 'i');
@@ -1408,11 +1407,7 @@ trait LowerBuiltins
             $this->assign($this->local($fe->valueVar), $val);
         }
         if ($fe->keyVar !== null && $this->isRef((string)$fe->keyVar) && ($this->localKind[(string)$fe->keyVar] ?? '') === 'c') {
-            // a key variable a callee keeps by reference (`bindParam(1, $id)`) lives in a box: the key (+1) replaces what it holds
-            $kv = $this->call(ArrayRuntime::KEY_CELL_AT, [$arr, $i], 'c');
-            $old = $this->cellMark($this->ldw($this->boxAt((string)$fe->keyVar), 0));
-            $this->refPut((string)$fe->keyVar, $kv);
-            $this->cellDrop($old);
+            $this->foreachKeyRef((string)$fe->keyVar, $arr, $i);
         } elseif ($fe->keyVar !== null) {
             $this->ownOp($fe->ownDropKey);
             $kl = $this->local((string)$fe->keyVar);
@@ -2359,6 +2354,7 @@ trait LowerBuiltins
             $this->emit(new LirOp('trap'));
             return $this->kInt(-1);
         }
+        $sym = Target::linkName($sym);
         if (\Manticore\is_icu_library($fd->ffiLibrary)) {
             // ICU's C symbols carry its major version (`u_errorName_79`), as on the LLVM path
             $sym .= \Manticore\icu_symbol_suffix();
@@ -2417,9 +2413,14 @@ trait LowerBuiltins
             // an f32 result comes back in the low half of the first float register: read as a double, then widened
             $rt = 'double';
         }
-        if ($sym === 'fwrite' || $sym === 'fputs' || $sym === 'fflush') {
-            // a stdio write (STDOUT, php://stdout, a file): the echo buffer goes out first, so stdout keeps program order
+        if ($sym === 'fwrite' || $sym === 'fputs' || $sym === 'fflush' || $sym === 'puts' || \in_array($sym, \Compile\Mir\RuntimeLibrary::OUT_SYNC_SYMS, true)) {
+            // a stdio write (STDOUT, php://stdout, a file) keeps program order; a blocking or process-spawning call
+            // must not hold printed bytes back: the echo buffer goes out first
             $this->call(Runtime::FLUSH, [], '');
+        }
+        if ($fd->ffiWeak) {
+            $sym = Target::WEAK . $sym;
+            $this->ffiLibs[$sym] = true;
         }
         if ($vfix >= 0) {
             // a C variadic: the trailing arguments as the platform passes them (Darwin arm64: stack slots)
@@ -2427,6 +2428,10 @@ trait LowerBuiltins
             $this->emit(new LirOp('call', $d, $vals, $vfix, true, $sym));
         } else {
             $d = $this->call($sym, $vals, $rt === 'void' ? '' : ($rt === 'double' ? 'f' : 'i'));
+        }
+        if ($sym === 'puts') {
+            // libc's own stdout buffer: out before the next echo writes fd 1
+            $this->call('fflush', [$this->kInt(0)], '');
         }
         foreach ($n->args as $i => $a) {
             // C may have written into a string it was handed; an address of C memory (`Ffi\Ptr`, an int) has no header
@@ -2747,14 +2752,12 @@ trait LowerBuiltins
         if (!$owned && $freshR) {
             $this->reject('?? with a fresh default under a borrowed result', $n->type->toString());
         }
-        if (self::freshArr($l->array)) {
-            $this->reject('?? on a fresh array temp', '');
-        }
         $d = $this->f->newVreg();
         $yes = $this->f->newBlock();
         $no = $this->f->newBlock();
         $join = $this->f->newBlock();
         $a = $this->arrBase($l->array);
+        $this->holdFreshArr($l->array, $a);
         $kk = $this->keyKind($l->index);
         $key = $this->expr($l->index);
         $p = $this->call($this->keyed($kk, ArrayRuntime::LOOKUP, ArrayRuntime::LOOKUP_S, ArrayRuntime::LOOKUP_C), [$a, $key], 'i');

@@ -1238,7 +1238,7 @@ trait EmitLlvmModule
             // user object and the prebuilt stdlib.o (whose ctype arrow-fns are
             // also `__closure_N`) collide at link time.
             $header = 'define internal i64 @manticore_' . $this->mangle($fn->name) . '(' . $paramSig . ')'
-                . $this->closureMetaPrefix($fn->name, $capCnt) . " {\nentry:\n";
+                . $this->closureMetaPrefix($fn->name, $capCnt, $fn->fccIdentity) . " {\nentry:\n";
             $sinkPath = '';
             if ($this->streamIrPath !== '') {
                 $sinkPath = $this->streamIrPath . '.fnraw.' . (string)$this->functionTextCounter;

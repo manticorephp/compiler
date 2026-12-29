@@ -1,6 +1,6 @@
 <?php
-// A `0.0` in a CELL-stamped buffer is a float like any other: a docblock int claim checked at entry of a floored param rejects it (#776 removed the raw words such a buffer used to hide).
-// Hand-written expected: php does not check docblocks.
+// A `0.0` in a CELL-stamped buffer is a float like any other (#776 removed the raw words such a buffer used to hide): the int sum of 3.5 raises.
+// Hand-written expected: php deprecates the implicit conversion and truncates; warnings are exceptions here.
 final class Rows
 {
     /** @param int[] $xs */

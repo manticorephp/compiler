@@ -1,0 +1,11 @@
+0=a1
+1=b1
+2=c1
+end=3
+{"l":["a1","b1","c1"]}
+{"l":["T","b1","c1"]}
+[{"l":{"1":"b1","2":"c1"}},true]
+b1?
+c1?
+{"l":{"1":"b1?","2":"c1?"}}
+Attempt to modify property "l" on null

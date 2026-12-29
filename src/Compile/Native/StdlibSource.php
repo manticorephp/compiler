@@ -83,16 +83,7 @@ final class StdlibSource
     {
         /** @var string[] $paths */
         $paths = [];
-        $env = \getenv('MANTICORE_STDLIB');
-        $dir = \is_string($env) && $env !== '' ? $env : '';
-        if ($dir === '') {
-            $self = \Manticore\self_dir();
-            foreach ([$self . '/../src/Runtime', $self . '/Runtime'] as $cand) {
-                if ($self !== '' && $dir === '' && \is_dir($cand)) {
-                    $dir = $cand;
-                }
-            }
-        }
+        $dir = self::sourceDir();
         // prelude/native first: the first file to declare a name wins, and a native body there replaces a
         // stdlib twin that only names the LLVM builtin (`is_numeric`, `gettype`, …)
         $probe = \Manticore\find_prelude_path('native/math.php');
@@ -163,6 +154,43 @@ final class StdlibSource
             }
         }
         return $lib;
+    }
+
+    /** The stdlib source directory: `MANTICORE_STDLIB`, else `src/Runtime` beside the compiler, else the installed `lib/stdlib`; '' when absent. */
+    public static function sourceDir(): string
+    {
+        $env = \getenv('MANTICORE_STDLIB');
+        if (\is_string($env) && $env !== '') {
+            return $env;
+        }
+        $self = \Manticore\self_dir();
+        foreach ([$self . '/../src/Runtime', $self . '/Runtime', $self . '/../lib/stdlib', $self . '/lib/stdlib'] as $cand) {
+            if ($self !== '' && \is_dir($cand)) {
+                return $cand;
+            }
+        }
+        return '';
+    }
+
+    /**
+     * The program compiles stdlib sources itself (the compiler's own `src/`): its definitions win over the
+     * unit's, namespaced ones included.
+     * @param string[] $paths
+     */
+    private static function embeds(array $paths): bool
+    {
+        $dir = self::sourceDir();
+        $dir = $dir === '' ? false : \realpath($dir);
+        if ($dir === false) {
+            return false;
+        }
+        foreach ($paths as $p) {
+            $rp = $p === '' ? false : \realpath($p);
+            if ($rp !== false && \str_starts_with($rp, $dir . '/')) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** @return string[] `prelude/*.php` (not `native/`: those are indexed as text) */
@@ -417,7 +445,7 @@ final class StdlibSource
      * A native builtin ({@see Lower::BUILTIN_SET}) is lowered inline, so its stdlib twin is not a demand.
      * @param array<string, bool> $taken out: `f:name` / `c:name` (namespace-qualified, lowercased) per unit taken
      */
-    public function source(array $roots, array $own, array &$taken): string
+    public function source(array $roots, array $own, array &$taken, bool $embedded = false): string
     {
         /** @var array<int, bool> $in */
         $in = [];
@@ -470,7 +498,7 @@ final class StdlibSource
             }
             $units = \str_starts_with($n, 'u:') ? [(int)\substr($n, 2)] : \array_merge($this->byName[$n] ?? [], $this->pByName[$n] ?? []);
             foreach ($units as $u) {
-                if (isset($vis[$u]) || ($this->kind[$u] !== 'p' && $this->ns[$u] === '' && (isset($own[$this->name[$u]])
+                if (isset($vis[$u]) || ($this->kind[$u] !== 'p' && $embedded && $this->ns[$u] !== '') || ($this->kind[$u] !== 'p' && $this->ns[$u] === '' && (isset($own[$this->name[$u]])
                     || ($this->kind[$u] === 'f' && isset(Lower::BUILTIN_SET[$this->name[$u]]))))) {
                     continue;
                 }
@@ -707,6 +735,7 @@ final class StdlibSource
     {
         $t = \Compile\Stats::begin('native stdlib index');
         $lib = self::load();
+        $embedded = self::embeds($paths);
         /** @var array<string, bool> $roots */
         $roots = [];
         /** @var array<string, bool> $own */
@@ -738,9 +767,12 @@ final class StdlibSource
         // a run-time class name loads the gated prelude families whole (PreludeDemand::dynClassLookup), and unserialize
         // allocates any loaded class by name, so their methods are reachable though the program names none of them
         $demand = new \Compile\Mir\PreludeDemand($sources);
-        if ($demand->dynClassLookup() && $demand->callsAny(['unserialize', 'session_start', 'session_decode'])) {
-            // one class per family file; with `f:unserialize` demanded the file is taken whole ({@see source}, `$wide`)
-            $roots['f:unserialize'] = true;
+        if ($demand->dynClassLookup()) {
+            // the front end injects these families for any run-time class name; one class per family file, taken whole
+            // once `$wide` ({@see source})
+            if ($demand->callsAny(['unserialize', 'session_start', 'session_decode'])) {
+                $roots['f:unserialize'] = true;
+            }
             $roots['r:splfileinfo'] = true;
             $roots['r:arrayiterator'] = true;
             $roots['r:datetime'] = true;
@@ -767,7 +799,7 @@ final class StdlibSource
             \Compile\Stats::line('native stdlib round ' . (string)$round . ': ' . (string)\count($roots) . ' roots');
             /** @var array<string, bool> $taken */
             $taken = [];
-            $unit = $lib->source($roots, $own, $taken);
+            $unit = $lib->source($roots, $own, $taken, $embedded);
             self::$internal = $taken;
             \Compile\Mir\Passes\LowerFromAst::$internalFns = $taken;
             $dump = (string)\getenv('NBE_STDLIB_DUMP');

@@ -3537,7 +3537,10 @@ final class UnifiedArrayRuntime
         $ihu = $fn->block($this->host->rtFreshLabel('hi_ihu'));
         $cur0 = $head0->load(Type::ptr(), $arrSlot);
         $ni0 = $head0->load(Type::i64(), $this->hdr($head0, $cur0, MemoryAbi::ARRAY_NEXT_INT_OFFSET));
-        $head0->brIf($head0->icmp('sge', $idx, $ni0), $app, $ihx);
+        // next_int cannot pass PHP_INT_MAX: that key is always looked up.
+        $max = Value::int(Type::i64(), \PHP_INT_MAX);
+        $new = $head0->and_($head0->icmp('sge', $idx, $ni0), $head0->icmp('ne', $idx, $max));
+        $head0->brIf($new, $app, $ihx);
         $rfH = $ihx->call('__mir_array_index_find', Type::i64(),
             [$cur0, Value::int(Type::i64(), MemoryAbi::ARRAY_KIND_INT), Value::null(), $idx,
              Value::int(Type::i64(), 0), Value::int(Type::i64(), 0)]);
@@ -3580,10 +3583,11 @@ final class UnifiedArrayRuntime
         $store->store($idx, $this->entryAddr($store, $buf, $blen, MemoryAbi::ARRAY_ENTRY_KEY_OFFSET));
         $store->store($val, $this->entryAddr($store, $buf, $blen, MemoryAbi::ARRAY_ENTRY_VALUE_OFFSET));
         $store->store($store->add($blen, Value::int(Type::i64(), 1)), $buf);
-        // Maintain next_int = max(next_int, idx+1) so the fast-append early-out
+        // Maintain next_int = max(next_int, idx+1), saturated at PHP_INT_MAX, so the fast-append early-out
         // above stays correct for the following inserts.
         $ni = $store->load(Type::i64(), $this->hdr($store, $buf, MemoryAbi::ARRAY_NEXT_INT_OFFSET));
         $cand = $store->add($idx, Value::int(Type::i64(), 1));
+        $cand = $store->select($store->icmp('eq', $idx, $max), $max, $cand);
         $newni = $store->select($store->icmp('sgt', $cand, $ni), $cand, $ni);
         $store->store($newni, $this->hdr($store, $buf, MemoryAbi::ARRAY_NEXT_INT_OFFSET));
         // Maintain the bucket index incrementally, like set_str's append (no-op
@@ -3804,7 +3808,6 @@ final class UnifiedArrayRuntime
         $len = $packed->load(Type::i64(), $arr);
         $packed->ret($packed->call('__mir_array_set_int', Type::ptr(), [$arr, $len, $val]));
         $ni = $hashed->load(Type::i64(), $this->hdr($hashed, $arr, MemoryAbi::ARRAY_NEXT_INT_OFFSET));
-        $hashed->store($hashed->add($ni, Value::int(Type::i64(), 1)), $this->hdr($hashed, $arr, MemoryAbi::ARRAY_NEXT_INT_OFFSET));
         $hashed->ret($hashed->call('__mir_array_set_int', Type::ptr(), [$arr, $ni, $val]));
     }
 

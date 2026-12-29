@@ -117,10 +117,10 @@ final class ArrayRuntime
     private const IX_REMOVE = '__nrt_a_ix_remove';
     private const IX_DROP = '__nrt_a_ix_drop';
     private const COMPACT = '__nrt_a_compact';
-    private const ELEM_DROP = '__nrt_a_elem_drop';
+    public const ELEM_DROP = '__nrt_a_elem_drop';
     private const ELEM_RETAIN = '__nrt_a_elem_retain';
     /** `elem_dup(w, flags) → w'`: the word a copy's slot holds, co-owned (REF cells: rc 1 unwraps, else shared). */
-    private const ELEM_DUP = '__nrt_a_elem_dup';
+    public const ELEM_DUP = '__nrt_a_elem_dup';
     /**
      * `ref_next(a, pos, box, len0) → pos'` for a by-ref foreach bound per element: the position after the element that
      * is `cell(REF, box)` (at `pos`, else found by a scan: a shift moved it); not found (the body unset it) → `pos` when
@@ -1089,7 +1089,7 @@ final class ArrayRuntime
         $b->ret($b->call(self::HINSERT, [$a, $i, $v]));
     }
 
-    /** Hashed int insert: update on a hit; a key at/above next_int is known absent and appends directly. */
+    /** Hashed int insert: update on a hit; a key at/above next_int is known absent and appends directly (PHP_INT_MAX is always looked up: next_int cannot pass it). */
     private function hinsert(LirBuilder $b): void
     {
         $a = $b->param();
@@ -1097,7 +1097,7 @@ final class ArrayRuntime
         $v = $b->param();
         $look = $b->block();
         $push = $b->block();
-        $b->cbr('ge', $i, $b->ld($a, MemoryAbi::ARRAY_NEXT_INT_OFFSET), false, $push, $look);
+        $b->cbr('gt', $b->addi($i, 1), $b->ld($a, MemoryAbi::ARRAY_NEXT_INT_OFFSET), false, $push, $look);
         $b->at($look);
         $j = $b->call(self::FIND_INT, [$a, $i]);
         $upd = $b->block();
@@ -1170,7 +1170,14 @@ final class ArrayRuntime
         $b->at($ik);
         $cand = $b->addi($key, 1);
         $raise = $b->block();
-        $b->cbr('gt', $cand, $b->ld($a, MemoryAbi::ARRAY_NEXT_INT_OFFSET), false, $raise, $ix);
+        $low = $b->block();
+        $sat = $b->block();
+        $b->cbr('gt', $cand, $b->ld($a, MemoryAbi::ARRAY_NEXT_INT_OFFSET), false, $raise, $low);
+        $b->at($low);
+        $b->cbr('eq', $key, $b->k(\PHP_INT_MAX), false, $sat, $ix);
+        $b->at($sat);
+        $b->mov($cand, $key);
+        $b->br($raise);
         $b->at($raise);
         $b->st($cand, $a, MemoryAbi::ARRAY_NEXT_INT_OFFSET);
         $b->at($ix);
@@ -1195,9 +1202,7 @@ final class ArrayRuntime
         $b->at($pk);
         $b->ret($b->call(self::SET, [$a, $b->ld($a, MemoryAbi::ARRAY_LENGTH_OFFSET), $v]));
         $b->at($hs);
-        $ni = $b->ld($a, MemoryAbi::ARRAY_NEXT_INT_OFFSET);
-        $b->st($b->addi($ni, 1), $a, MemoryAbi::ARRAY_NEXT_INT_OFFSET);
-        $b->ret($b->call(self::HINSERT, [$a, $ni, $v]));
+        $b->ret($b->call(self::HINSERT, [$a, $b->ld($a, MemoryAbi::ARRAY_NEXT_INT_OFFSET), $v]));
     }
 
     /** PACKED → HASHED: entry k = {INT, k, v}; len / next_int / rc / hint carried; same arena-ness. */
@@ -2321,6 +2326,12 @@ final class ArrayRuntime
         $b->at($conv);
         $b->call(self::RETAIN, [$a], false);
         $c = $b->call(self::CELLIFY, [$a]);
+        $cells = $b->block();
+        $raw = $b->block();
+        $b->cbr('eq', $hint, MemoryAbi::ARRAY_ELEM_HINT_CELL, true, $cells, $raw);
+        $b->at($cells);
+        $b->ret($c);
+        $b->at($raw);
         $flags = $b->ld($c, MemoryAbi::ARRAY_FLAGS_OFFSET);
         $len = $b->call(self::LIVE_LEN, [$c]);
         $h = self::hashed($b, $c);
@@ -2419,6 +2430,12 @@ final class ArrayRuntime
                         $b->emit(new LirOp('call', $fv, [$w], 0, false, CellRuntime::TO_FLOAT));
                         $b->emit(new LirOp('fbits', $v, [$fv]));
                     } else {
+                        // a null element (`array<int, ?string>`) stays null: the readable null string, not ''
+                        $this->rt->data[Runtime::NULL_STR] = Runtime::literal('');
+                        $b->mov($v, $b->adr(Runtime::NULL_STR, MemoryAbi::STRING_HEADER_SIZE));
+                        $conv = $b->block();
+                        $b->cbr('eq', $w, $b->k(MemoryAbi::CELL_NULL), false, $done, $conv);
+                        $b->at($conv);
                         $b->mov($v, $b->call(CellRuntime::STR, [$w]));
                         $land = $b->block();
                         $ok = $b->block();
@@ -2962,7 +2979,9 @@ final class ArrayRuntime
         $next = $b->block();
         $b->cbr('eq', self::lsr($b, $k, MemoryAbi::CELL_TAG_SHIFT), $b->k((MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_PTR) >> MemoryAbi::CELL_TAG_SHIFT) & 0xFFFF), false, $str, $int);
         $b->at($str);
+        $old = $b->call(self::GET_C, [$res, $k]);
         $b->mov($res, $b->call(self::SET_C, [$res, $k, $w]));
+        $b->call(self::ELEM_DROP, [$old, $b->k(MemoryAbi::ARRAY_ELEM_HINT_CELL)], false);
         $b->br($next);
         $b->at($int);
         $b->mov($res, $b->call(self::APPEND, [$res, $w]));
@@ -3001,13 +3020,23 @@ final class ArrayRuntime
         $map = [MemoryAbi::ARRAY_ELEM_HINT_INT => CellRuntime::K_INT, MemoryAbi::ARRAY_ELEM_HINT_FLOAT => CellRuntime::K_FLOAT,
             MemoryAbi::ARRAY_ELEM_HINT_BOOL => CellRuntime::K_BOOL, MemoryAbi::ARRAY_ELEM_HINT_STR => CellRuntime::K_STR,
             MemoryAbi::ARRAY_ELEM_HINT_CELL => CellRuntime::K_CELL];
+        // a null `?object` element is the 0 word, a null `?string` one that or Runtime::NULL_STR: both compare as null
+        $this->rt->data[Runtime::NULL_STR] = Runtime::literal('');
+        $nul = $b->block();
         foreach ($map as $h => $kind) {
             $y = $b->block();
             $n = $b->block();
             $b->cbr('eq', $hint, $h, true, $y, $n);
             $b->at($y);
             $b->mov($ok, $b->k($kind));
-            $b->br($done);
+            if ($kind === CellRuntime::K_STR) {
+                $set2 = $b->block();
+                $b->cbr('eq', $ow, 0, true, $nul, $set2);
+                $b->at($set2);
+                $b->cbr('eq', $ow, $b->adr(Runtime::NULL_STR, MemoryAbi::STRING_HEADER_SIZE), false, $nul, $done);
+            } else {
+                $b->br($done);
+            }
             $b->at($n);
         }
         $arr = $b->block();
@@ -3019,6 +3048,9 @@ final class ArrayRuntime
         $b->cbr('eq', $hint, MemoryAbi::ARRAY_ELEM_HINT_OBJ, true, $obj, $bad);
         // an object element compares as its cell (the object compare behind the cell helpers)
         $b->at($obj);
+        $set = $b->block();
+        $b->cbr('eq', $w, 0, true, $nul, $set);
+        $b->at($set);
         $b->mov($ow, $b->op('orr', self::andk($b, $w, MemoryAbi::CELL_PAYLOAD_MASK), $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ))));
         $b->mov($ok, $b->k(CellRuntime::K_CELL));
         $b->br($done);
@@ -3027,6 +3059,10 @@ final class ArrayRuntime
         $b->trap();
         $b->at($arr);
         $b->mov($ow, $b->op('orr', self::andk($b, $w, MemoryAbi::CELL_PAYLOAD_MASK), $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_ARRAY))));
+        $b->mov($ok, $b->k(CellRuntime::K_CELL));
+        $b->br($done);
+        $b->at($nul);
+        $b->mov($ow, $b->k(MemoryAbi::CELL_NULL));
         $b->mov($ok, $b->k(CellRuntime::K_CELL));
         $b->at($done);
     }

@@ -59,6 +59,9 @@ trait LowerRefs
     /** @var int[] a nullable `?array` conversion: vreg of the fresh buffer a null cell went in as (0 when not null; -1 none) */
     private array $postNull = [];
 
+    /** {@see postNull} of an S local that went in converted from an array holding cells below its top level: converted back to its own type. */
+    private const CELLS_BACK = -2;
+
     private function isRef(string $name): bool
     {
         return isset($this->rp->addressed[$name]);
@@ -199,9 +202,11 @@ trait LowerRefs
                 }
             }
         }
+        $dynBound = false;
         while ($st !== []) {
             $n = \array_pop($st);
             if ($n instanceof \Compile\Mir\RefAddr_) {
+                $dynBound = $dynBound || $n->lvalue instanceof \Compile\Mir\DynProp_;
                 $this->trefMark($n->lvalue);
             } elseif ($n instanceof \Compile\Mir\RefCell_) {
                 $this->trefMark($n->refSource);
@@ -222,6 +227,10 @@ trait LowerRefs
             foreach ($n->children() as $c) {
                 $st[] = $c;
             }
+        }
+        foreach ($dynBound ? $this->module->dynRefProps : [] as $key => $_) {
+            [$c, $p] = \explode('::', $key, 2);
+            $this->trefMark(new \Compile\Mir\PropertyAccess_(new LoadLocal('this', Type::obj($c)), $p, Type::cell()));
         }
         if (Program::$tref !== []) {
             // a typed slot holds a REF cell once referenced: every cell read derefs
@@ -619,6 +628,11 @@ trait LowerRefs
                 } elseif ($b === '' && $a !== '') {
                     $this->localKind[$pr[1]] = $a;
                     $grew = true;
+                } elseif ($a !== $b && ($a === 'c' || $b === 'c') && isset($this->paramBoxes[$pr[$a === 'c' ? 1 : 0]])) {
+                    // a by-value param aliased to a cell name (`$e = &$m; $e = &$e[$k];`): its box holds a cell
+                    $this->rp->binding[$pr[$a === 'c' ? 1 : 0]] = Type::cell();
+                    $this->localKind[$pr[$a === 'c' ? 1 : 0]] = 'c';
+                    $grew = true;
                 } elseif ($a !== $b && $b === 'c' && $this->widensToCell($pr[0], $a)) {
                     // a typed local aliased to a cell one: a cell local (its typed stores box, its typed reads unbox)
                     $this->localKind[$pr[0]] = 'c';
@@ -629,6 +643,16 @@ trait LowerRefs
                 } elseif ($a !== $b) {
                     $this->reject('reference $' . $pr[0] . ' = &$' . $pr[1] . ' across value classes', $a . '/' . $b);
                 }
+            }
+        }
+        foreach ($this->rp->refCellLit + $this->rp->cellBound as $name => $_) {
+            // a by-value param (or a typed local) `[&$a]` references, or one `=&` binds to a cell slot: its box holds a cell
+            $k = $this->localKind[$name] ?? '';
+            if ($k !== 'c' && isset($this->paramBoxes[$name])) {
+                $this->rp->binding[$name] = Type::cell();
+                $this->localKind[$name] = 'c';
+            } elseif ($k !== 'c' && isset($this->rp->refCellLit[$name]) && $this->widensToCell((string)$name, $k)) {
+                $this->localKind[$name] = 'c';
             }
         }
         foreach ($this->rp->addressed as $name => $_) {
@@ -1179,6 +1203,8 @@ trait LowerRefs
                 $a = $lv instanceof ArrayAccess_ ? $this->elemBox($lv, $n) : $this->propBox($lv, $n);
                 $this->call(RefRuntime::RETAIN, [$a], '');
             }
+        } elseif ($lv instanceof \Compile\Mir\DynProp_ && $this->localKind[$t] === 'c') {
+            $a = $this->dynPropBox($lv);
         } elseif ($lv instanceof \Compile\Mir\StaticProp_) {
             $a = $this->staticBox($lv, $this->localKind[$t], $n);
         } else {
@@ -1597,17 +1623,9 @@ trait LowerRefs
             }
             return $addr;
         }
-        $bc = $obj instanceof LoadLocal && self::kind($obj->type) === 'o' ? $this->objClass($obj) : '';
-        if ($bc !== '' && $this->ct->has($bc) && $this->ct->classes[$bc]->propertyOffset($p->property) < 0 && $this->ct->classes[$bc]->hasBag
-            && ($k === '' || $k === 'c') && $this->magicFn($obj->type, $p->property, '__get') === '' && !$this->freshObj($obj)) {
-            // a dynamic property (`$inc($std->p)`): its bag element promoted to a REF box, whose value word is the slot
-            $o = $this->expr($obj);
-            $this->nullGuard($obj, $o, 'Attempt to modify property "' . $p->property . '" on null');
-            $this->late[self::BAGSLOT] = true;
-            $s = $this->call(self::BAGSLOT, [$o], 'i');
-            $box = $this->call(RefRuntime::BOX . '_s', [$s, $this->lit($p->property)], 'i');
-            $this->stamp($this->ldw($s, 0), MemoryAbi::ARRAY_ELEM_HINT_CELL);
-            return $box;
+        if ($obj instanceof LoadLocal && ($k === '' || $k === 'c') && $this->refBagProp($p)) {
+            // (its box's value word is the slot)
+            return $this->bagBox($p);
         }
         if (!($obj instanceof LoadLocal || $obj instanceof \Compile\Mir\ArrayAccess_ || $obj instanceof \Compile\Mir\PropertyAccess_) || self::kind($obj->type) !== 'o' || $this->freshObj($obj)
             || $this->magicFn($obj->type, $p->property, '__get') !== '' || $this->hookFn($obj->type, $p->property, 'get') !== ''
@@ -1633,6 +1651,24 @@ trait LowerRefs
             $this->slotDeref($a);
         }
         return $a;
+    }
+
+    /** Is `$p` a dynamic property ({@see LowerBags::bagProp}) a reference can bind (no `__get`)? */
+    private function refBagProp(\Compile\Mir\PropertyAccess_ $p): bool
+    {
+        return $this->bagProp($p->object->type, $p->property) && $this->magicFn($p->object->type, $p->property, '__get') === '' && !$this->freshObj($p->object);
+    }
+
+    /** The box of dynamic property `$p` ({@see refBagProp}): its bag element promoted to a REF cell. */
+    private function bagBox(\Compile\Mir\PropertyAccess_ $p): int
+    {
+        $o = $this->expr($p->object);
+        $this->nullGuard($p->object, $o, 'Attempt to modify property "' . $p->property . '" on null');
+        $this->late[self::BAGSLOT] = true;
+        $s = $this->call(self::BAGSLOT, [$o], 'i');
+        $box = $this->call(RefRuntime::BOX . '_s', [$s, $this->lit($p->property)], 'i');
+        $this->stamp($this->ldw($s, 0), MemoryAbi::ARRAY_ELEM_HINT_CELL);
+        return $box;
     }
 
     /** A cell slot address `$a` holding a REF becomes its box's value word. */
@@ -1662,6 +1698,9 @@ trait LowerRefs
             || $this->hookFn($obj->type, $p->property, 'set') !== '') {
             $this->reject('reference to property ' . $p->property . ' of ' . $obj->kind, $at->kind);
         }
+        if ($this->refBagProp($p)) {
+            return $this->bagBox($p);
+        }
         $c = $this->objClass($obj);
         if (self::kind($this->slotType($c, $p->property)) !== 'c') {
             $this->reject('reference to typed property ' . $c . '::$' . $p->property, $this->slotType($c, $p->property)->toString());
@@ -1676,6 +1715,118 @@ trait LowerRefs
             return $this->call(RefRuntime::T_SLOT, [$a, $this->adrSym($this->trefSym($c, $p->property))], 'i');
         }
         return $this->call(RefRuntime::SLOT_BOX, [$a], 'i');
+    }
+
+    /**
+     * `$t = &$o->$name` of a by-ref foreach (`$o` a local): the box (+1) of the array property the name picks in the
+     * receiver's class ({@see \Compile\Mir\Module::$dynRefProps}: a cell slot), or of its bag element. Any other name (a
+     * scalar or invisible property, `__get`, undefined) gives a fresh box of what reading it answers, as php binds a
+     * temporary: the loop then raises for what is no array.
+     */
+    private function dynPropBox(\Compile\Mir\DynProp_ $n): int
+    {
+        $obj = $n->object;
+        $mark = \count($this->tmpV);
+        $cls = $obj->type->kind === Type::KIND_OBJ && !$this->reboundThis($obj) ? \ltrim($obj->type->class ?? '', '\\') : '';
+        $c = $this->cellOf($obj);
+        [$nm, $fresh] = $this->dynName($n->name);
+        /** @var array<string, array<string, string>> $slots class → prop → its arm: 's' the slot, 'v' a read, else php's Error text */
+        $slots = [];
+        $key = function (string $k) use (&$slots): string {
+            $cd = $this->ct->classes[$k];
+            $sig = $cd->hasBag && $this->ct->methodFn($k, '__get') === '' ? 'bag' : '';
+            $slots[$k] = [];
+            foreach ($cd->propertyNames as $p) {
+                $meta = $cd->propertyMeta[$p] ?? null;
+                $arm = 'v';
+                if (($meta === null || $this->visibleFrom($meta->visibility, $meta->declaringClass)) && !isset($cd->virtualProps[$p])) {
+                    $at = $cd->display() . '::$' . $cd->propDisplayName($p);
+                    if ($cd->propertyReadonly[$p] ?? false) {
+                        $arm = 'Cannot indirectly modify readonly property ' . $at;
+                    } elseif (($cd->propHooks[$p] ?? []) !== []) {
+                        $arm = 'Indirect modification of ' . $at . ' is not allowed';
+                    } elseif (\Compile\Mir\Passes\VivifyRefArgs::bindsArray($this->ct->classes, $cd, (string)$p)) {
+                        $arm = 's';
+                        if ($cd->propertyWidth($p) !== 8 || self::kind($this->slotType($k, $p)) !== 'c') {
+                            $this->reject('reference to property ' . $at . ' by a computed name', $this->slotType($k, $p)->toString());
+                        }
+                    }
+                }
+                $slots[$k][$p] = $arm;
+                if ($arm !== 'v' || $sig !== '') {
+                    $sig .= '|' . $cd->propDisplayName($p) . ':' . $arm;
+                    $sig .= $arm !== 's' ? '' : (string)$cd->propertyOffset($p)
+                        . (isset(Program::$tref[$k . '::' . $p]) ? $this->trefSym($k, $p) : '') . ($cd->initChecked($p) ? $k : '');
+                }
+            }
+            return $sig;
+        };
+        $box = $this->cellObjSwitch($c, 'i', $key, function (string $k, Node $recv, int $cid) use (&$slots, $nm): int {
+            $cd = $this->ct->classes[$k];
+            $bag = $cd->hasBag && $this->ct->methodFn($k, '__get') === '';
+            $d = $this->f->newVreg();
+            $join = $this->f->newBlock();
+            $o = $this->expr($recv);
+            foreach ($slots[$k] as $p => $arm) {
+                $p = (string)$p;
+                if ($arm === 'v' && !$bag) {
+                    continue;
+                }
+                $hit = $this->f->newBlock();
+                $next = $this->f->newBlock();
+                $this->strIsLit($nm, $cd->propDisplayName($p), $hit, $next);
+                $this->start($hit);
+                if ($arm === 's') {
+                    $this->refInit($k, $p, $o);
+                    $a = $this->f->newVreg();
+                    $this->emit(new LirOp('addi', $a, [$o], $this->slotOf($k, $p), true));
+                    $b = isset(Program::$tref[$k . '::' . $p])
+                        ? $this->call(RefRuntime::T_SLOT, [$a, $this->adrSym($this->trefSym($k, $p))], 'i')
+                        : $this->call(RefRuntime::SLOT_BOX, [$a], 'i');
+                    $this->call(RefRuntime::RETAIN, [$b], '');
+                    $this->emit(new LirOp('mov', $d, [$b]));
+                } else {
+                    if ($arm !== 'v') {
+                        $this->raiseText($arm);
+                    }
+                    $this->emit(new LirOp('const', $d, [], 0));
+                }
+                $this->br($join);
+                $this->start($next);
+            }
+            if ($bag) {
+                $this->late[self::BAGSLOT] = true;
+                $s = $this->call(self::BAGSLOT, [$o], 'i');
+                $b = $this->call(RefRuntime::BOX . '_s', [$s, $nm], 'i');
+                $this->stamp($this->ldw($s, 0), MemoryAbi::ARRAY_ELEM_HINT_CELL);
+                $this->call(RefRuntime::RETAIN, [$b], '');
+                $this->emit(new LirOp('mov', $d, [$b]));
+            } else {
+                $this->emit(new LirOp('const', $d, [], 0));
+            }
+            $this->br($join);
+            $this->start($join);
+            return $d;
+        }, function () use ($c, $nm): int {
+            $this->raiseParts('Error', [[$this->lit('Attempt to modify property "'), 's'], [$nm, 's'], [$this->lit('" on '), 's'], [$c, 'v']]);
+            $this->start($this->f->newBlock());
+            return $this->kInt(0);
+        }, '', $this->ct->has($cls) ? $cls : '');
+        $copy = $this->f->newBlock();
+        $go = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$box], 0, true, '', 'eq', $copy->id, $go->id));
+        $this->start($copy);
+        $read = new \Compile\Mir\DynProp_($obj, $this->strLocal($nm), Type::cell());
+        [$v, $raw] = $this->boxNode($read);
+        $this->cellCoOwn($read, $v, $raw);
+        $this->emit(new LirOp('mov', $box, [$this->call(RefRuntime::NEW, [$v], 'i')]));
+        $this->br($go);
+        $this->start($go);
+        $this->truncTmp($mark);
+        if ($fresh) {
+            $this->release($nm);
+        }
+        return $box;
     }
 
     /**
@@ -2013,6 +2164,31 @@ trait LowerRefs
 
     private function refArg(Param $p, Node $a, ?FunctionDef $ctx = null, int $pi = 0, int $line = 0): int
     {
+        $addr = $this->refArgAddr($p, $a, $ctx, $pi, $line);
+        if ($ctx === null || self::kind($a->type) !== 'c' || !isset(self::$cellArrayRef[$ctx->name . ':' . $p->name])) {
+            return $addr;
+        }
+        // an `array` parameter natively a cell ({@see LowerClosures::cellAliased}): php's TypeError for another value
+        $c = $this->cellElemRead($this->ldw($addr, 0));
+        $ok = $this->f->newBlock();
+        $bad = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT)], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_ARRAY) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $ok->id, $bad->id));
+        $nul = $p->nullHinted || $p->default instanceof \Compile\Mir\NullConst;
+        if ($nul) {
+            $this->start($bad);
+            $bad = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$c, $this->kInt(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $ok->id, $bad->id));
+        }
+        $saved = $this->enterCold($bad);
+        $this->raiseVal('TypeError', $this->fnDisplay($ctx) . '(): Argument #' . (string)($pi + 1) . ' ($' . $p->name . ') must be of type ' . ($nul ? '?' : '') . 'array, ', $c,
+            ' given' . (!$ctx->isPrelude && $this->fd->file !== '' && $line > 0 ? ', called in ' . $this->fd->file . ' on line ' . (string)$line : ''));
+        $this->cur = $saved;
+        $this->start($ok);
+        return $addr;
+    }
+
+    private function refArgAddr(Param $p, Node $a, ?FunctionDef $ctx, int $pi, int $line): int
+    {
         $pk = self::kind($p->type);
         $a = $this->hoistRefKeys($a);
         $root = $a;
@@ -2027,6 +2203,15 @@ trait LowerRefs
             // a cell static (`static::$stack`) into a typed param (`array_pop`'s array): converted through a scratch,
             // written back as a cell ({@see refConvert})
             return $this->refConvert($this->staticBox($root, 'c', $a), $p, $ctx, $pi, $line);
+        }
+        if ($root instanceof \Compile\Mir\StaticProp_ && $levels === [] && $pk === 'c' && $this->staticKind($root->type, $root->global) !== 'c'
+            && !isset($this->globalBinding[$root->global]) && ($ctx === null || !RefPlan::keeps($ctx, $p))) {
+            // a typed static (`self::$list`) into a cell param: a box of its value, stored back under the static's own type
+            $tv = '__bv' . (string)$this->biTmp++;
+            $this->localKind[$tv] = 'c';
+            [$slot, $at] = $this->pushCopyBack();
+            $this->postStore[$at] = [$tv, new \Compile\Mir\StoreStaticProp_($root->global, new LoadLocal($tv, Type::cell()), Type::void(), $root->type)];
+            return $this->copyBox($root, $this->fslot($slot));
         }
         if ($root instanceof \Compile\Mir\StaticProp_ && $levels === []) {
             $addr = $this->staticBox($root, $pk, $a);
@@ -2180,6 +2365,11 @@ trait LowerRefs
                 // a temporary (`f(g())` of `function f(&$x)`; php: a Notice, bound by value): a fresh box owning its value
                 return $this->tempBox($a, $pk, $rel, self::kind($a->type));
             }
+            if ($levels === [] && $pk !== '' && $pk !== 'c' && self::kind($a->type) === 'c' && !($a instanceof \Compile\Mir\StaticProp_) && !($a instanceof StoreLocal)) {
+                // a cell temporary (`$op->parse($p, $e, $this->token())`, an arm of another class's `parse(…, array &$refs)`): its
+                // fresh box converted through a scratch, php's TypeError when its value does not fit
+                return $this->refConvert($this->tempBox($a, 'c', (string)RefRuntime::relFor('cell'), 'c'), $p, $ctx, $pi, $line);
+            }
             if ($a instanceof StoreLocal && $levels === [] && $ctx !== null) {
                 // `f($t = g())` into a by-ref param: the assignment runs, then php's Error (an assignment is no variable)
                 $this->expr($a);
@@ -2234,6 +2424,15 @@ trait LowerRefs
             $sk = $this->localKind[$name];
             if ($sk === 'c' && $pk !== 'c') {
                 return $this->refConvert($this->boxAt($name), $p, $ctx, $pi, $line);
+            }
+            if ($pk === 'c' && \in_array($sk, ['i', 'f', 's', 'a', 'o'], true)) {
+                // a typed reference (`?array &$read` narrowed to an array) into a cell by-ref param: as a typed local, a temp box
+                // of its value, read back through the reference after the call
+                [$c, $raw] = $this->boxNode($a);
+                $this->cellCoOwn($a, $c, $raw);
+                $box = $this->call(RefRuntime::NEW, [$c], 'i');
+                $this->postPush(self::BOX_BACK . $name, -1, false, $box, $a->type);
+                return $box;
             }
             if ($sk !== $pk) {
                 $this->reject('by-ref argument $' . $name . ' of another value class than $' . $p->name, $a->type->toString());
@@ -2350,13 +2549,15 @@ trait LowerRefs
         }
         $slot = $this->slotTop++;
         $this->f->frameSlots = \max($this->f->frameSlots, $this->slotTop);
-        // a typed object / string / array list (`usort($pairs)` of rows the erased body writes back as cells) into a by-ref array param may come back cells (InferNodes types an object list
+        // a typed scalar / object / string / array list (`usort($pairs)` of rows the erased body writes back as cells) into a by-ref array param may come back cells (InferNodes types an object list
         // stored into it cell-elemented, and the callee cellifies, as LLVM's refStoreNeedsCellify): a CELL-hinted
         // buffer is converted back to the caller's class after the call
         $el = $a->type->isArray() ? $a->type->element : null;
         $back = $levels === [] && $bk === 'a' && $el !== null
-            && (($el->kind === Type::KIND_OBJ && self::enumOf($el) === null) || $el->kind === Type::KIND_STRING || $el->kind === Type::KIND_ARRAY) ? $a->type : null;
-        if ($levels === [] && $bk === 'a' && !$conv && $a->type->isArray() && self::cellElems($a->type) && self::typedElems($p->type)) {
+            && (($el->kind === Type::KIND_OBJ && self::enumOf($el) === null) || $el->kind === Type::KIND_STRING || $el->kind === Type::KIND_ARRAY
+                || $el->kind === Type::KIND_INT || $el->kind === Type::KIND_FLOAT || $el->kind === Type::KIND_BOOL) ? $a->type : null;
+        $cells = false;
+        if ($levels === [] && $bk === 'a' && !$conv && self::typedElems($p->type) && self::cellsBelow($a->type, $p->type)) {
             // a cell-element local into a typed-element by-ref param (`uksort($order, …)` bound to a specialization for
             // `Type[]` while the local erased to cells): the callee reads words of its class, so the local's buffer is
             // converted first and boxed back after the call (a cell-element marker in the post list)
@@ -2364,9 +2565,11 @@ trait LowerRefs
             $tv = $this->typedConv($orig, $p->type, $this->convPre($p->type), $this->lit(' given'));
             $this->arrRelease($orig);
             $this->emit(new LirOp('mov', $orig, [$tv]));
-            $back = Type::vec(Type::cell());
+            // (cells below the top level, `array<string, vec[cell]>`: the local's own type, converted level by level)
+            $cells = !self::cellElems($a->type);
+            $back = $cells ? $a->type : Type::vec(Type::cell());
         }
-        $this->postPush($name, $slot, $levels !== [] || $conv, -1, $back);
+        $this->postPush($name, $slot, $levels !== [] || $conv, -1, $back, $cells ? self::CELLS_BACK : -1);
         $fs = $this->fslot($slot);
         $this->emit(new LirOp($bk === 'f' ? 'stf' : 'st', -1, [$this->locals[$name], $fs], 0));
         if ($levels === []) {
@@ -2505,7 +2708,7 @@ trait LowerRefs
                     $this->call(ObjectRuntime::RETAIN, [$v], '');
                 }
             } elseif ($pk === 'a') {
-                if (!self::freshArr($a)) {
+                if (!$this->freshArr($a)) {
                     $this->call(ArrayRuntime::RETAIN, [$v], '');
                 }
             } elseif ($pk === 'c') {
@@ -2862,7 +3065,7 @@ trait LowerRefs
             if (\str_starts_with($name, self::BOX_BACK)) {
                 // ({@see refArg}: a typed local through a temp box) its value back, the box given back
                 $ll = new LoadLocal(\substr($name, \strlen(self::BOX_BACK)), $this->postPt[$i]);
-                $this->dynWriteBack([[$ll, $this->postSrc[$i], -1]], !$normal);
+                $this->dynWriteBack([[$ll, $this->postSrc[$i], $this->isRef($ll->name) ? -2 : -1]], !$normal);
                 $this->call((string)RefRuntime::relFor('cell'), [$this->postSrc[$i]], '');
                 continue;
             }
@@ -2911,6 +3114,12 @@ trait LowerRefs
                 // ({@see refArg}: a cell-element local that went in converted) boxed back, a fresh buffer of cells
                 $l = $this->locals[$name];
                 $this->emit(new LirOp('mov', $l, [$this->call(ArrayRuntime::CELLIFY, [$l], 'i')]));
+                $this->emit(new LirOp('st', -1, [$l, $fs], 0));
+            } elseif ($this->postNull[$i] === self::CELLS_BACK) {
+                $l = $this->locals[$name];
+                $t = $this->typedConv($l, $pt, $this->convPre($pt), $this->lit(' given'), true);
+                $this->arrRelease($l);
+                $this->emit(new LirOp('mov', $l, [$t]));
                 $this->emit(new LirOp('st', -1, [$l, $fs], 0));
             } elseif ($normal && $pt->isArray() && $pt->element !== null) {
                 $this->cellHintBack($fs, $pt, $this->locals[$name]);

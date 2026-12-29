@@ -1,8 +1,9 @@
 # Manticore
 
 Self-hosted PHP-to-native AOT compiler. Compiles a large subset of PHP 8.6+ to
-standalone native binaries (arm64 / x86_64) through LLVM IR — no PHP runtime, no
-interpreter, no extension loader. **The compiler is written in PHP and compiles itself
+standalone native binaries (arm64 / x86_64) — no PHP runtime, no
+interpreter, no extension loader. Programs go through Manticore's own code generator
+(Mach-O / ELF, no LLVM) by default; `--backend=llvm` selects the LLVM path. **The compiler is written in PHP and compiles itself
 to a byte-identical fixpoint.**
 
 ```bash
@@ -24,11 +25,12 @@ the system libraries the stdlib rides on — PCRE2 (`preg_*`), OpenSSL 3
 (TLS, `hash`/`hmac`) and zlib (`gz*`) — and, on macOS, libiconv. A program that binds a native
 library through FFI (`PDO` → sqlite3, `curl_*` → libcurl, …) adds that library to
 its link line on demand. The *compiler* needs the same libraries as dev packages,
-plus a real toolchain, because it ends in `clang` and `cc`:
+plus a toolchain: programs link with `cc`; `clang` builds the compiler and libraries:
 
 | What | Version | Why |
 |---|---|---|
-| `clang` + `cc` on `PATH` | **LLVM ≥ 15** | Manticore emits opaque-pointer IR; clang 14 rejects it |
+| `cc` on `PATH` | — | links every binary |
+| `clang` on `PATH` | **LLVM ≥ 15** | builds the compiler, library targets and `--backend=llvm` programs (opaque-pointer IR; clang 14 rejects it). `manticore doctor` warns without it |
 | `php` | **8.6** | optional — only the `tools/difftest.sh` oracle (and a few Zend-hosted dev tools); building needs none |
 | libpcre2 (**dev** package) | 10.x | `preg_*` rides host PCRE2; needs `pcre2-config`; emitted binaries link it |
 | OpenSSL 3 (**dev** package) | 3.x | TLS, `hash`/`hmac`; needs `pkg-config`; emitted binaries link it |
@@ -41,7 +43,7 @@ a `-l<name>` resolves against — a runtime `libxml2.so.2` on its own does not l
 
 **Platforms:** macOS (arm64 / x86_64) and Linux (glibc ≥ 2.34 or musl / Alpine, arm64 /
 x86_64). Each builds the compiler and passes the full suite including the self-host
-fixpoint; Alpine has its own image tag (`:alpine`) and `linux-musl` tarballs. See
+fixpoint with the LLVM backend; the native backend is not yet verified on Linux. Alpine has its own image tag (`:alpine`) and `linux-musl` tarballs. See
 [`docs/install.md`](docs/install.md).
 
 ```bash
@@ -67,7 +69,7 @@ the toolchain above, tells you what is missing, then installs under `$MANTICORE_
 curl -fsSL https://raw.githubusercontent.com/manticorephp/compiler/main/install.sh | bash
 export PATH="$HOME/.manticore/bin:$PATH"
 
-manticore version        # manticore 0.18.0
+manticore version        # manticore 0.20.0
 ```
 
 Re-running the installer **upgrades in place**. Knobs: `MANTICORE_HOME`,
@@ -88,8 +90,9 @@ docker run --rm -v "$PWD":/work -u "$(id -u):$(id -g)" \
     ghcr.io/manticorephp/compiler manticore compile app.php -o app
 ```
 
-A tarball carries the compiler and its stdlib, not a toolchain: `manticore`
-assembles its IR with `clang`, links with `cc`, and the binaries it emits link the
+A tarball carries the compiler and its stdlib (object and sources), not a toolchain:
+`manticore` links with `cc` (and runs `clang` for libraries and `--backend=llvm`),
+and the binaries it emits link the
 host's pcre2, openssl, sqlite3 and curl. The image is the one artifact that brings
 all of that with it.
 
@@ -127,7 +130,8 @@ finds its runtime relative to itself:
 ```
 $MANTICORE_HOME/bin/manticore
 $MANTICORE_HOME/lib/manticore_stdlib.o(.sig)
-$MANTICORE_HOME/lib/prelude/*.php
+$MANTICORE_HOME/lib/prelude/**.php
+$MANTICORE_HOME/lib/stdlib/**.php
 ```
 
 ### Checking your install
@@ -139,9 +143,9 @@ manticore doctor --no-smoke    # skip compiling and running the hello-world
 ```
 
 Each line is `[ OK ]`, `[WARN]` or `[FAIL]`, with a hint for the last two. A FAIL means the
-compiler cannot work here (`clang` missing or older than 15, no `cc`, a missing runtime file,
+compiler cannot work here (no `cc`, a missing runtime file,
 a failed smoke test); `doctor` then exits `1`. A WARN is advisory (a host library not found, an
-install not managed by `install.sh`, an update available or unreachable) and exits `0`.
+install not managed by `install.sh`, `clang` missing or older than 15, an update available or unreachable) and exits `0`.
 
 `manticore version --check` mirrors `upgrade --check`: installed vs latest, exit `0` current,
 `1` update available, `2` error.
@@ -202,23 +206,25 @@ Everything else is inspection — every stage of the pipeline is dumpable:
 | `compile <file> -o <out>` | PHP source → native binary (file arg or stdin); `--check` stops after the front end |
 | `build [manticore.json]` | build all manifest targets (libraries + applications); `--check` stops after the front end |
 | `analyze <file>` | the static checks a compiler can make and an interpreter never gets to |
-| `dump-ast` / `dump-mir` / `dump-llvm-mir` | parse / typed MIR / LLVM IR |
+| `dump-ast` / `dump-mir` / `dump-llvm-mir` | parse / typed MIR / LLVM IR (LLVM backend) |
 | `dump-llvm` | LLVM IR from stdin |
 | `dump-sig <files>` | the module interface (exported symbol table) |
-| `split-ir` | split a staged `.ll` module into N parts (dev tool behind `build -j`) |
+| `split-ir` | split a staged `.ll` module into N parts (dev tool behind the LLVM split build) |
 | `stubs <paths>` | declaration-only stubs of PHP code (`-o out.php`); [`docs/cli.md`](docs/cli.md#stubs) |
 | `version` / `help` | — |
 
-Flags: `-o <out>`, `-O<0|1|2|3|s|z>` (clang opt level, default `-O2`),
+Flags: `-o <out>`, `--backend=native|llvm` (default `native`; libraries are always
+LLVM), `-O<0|1|2|3|s|z>` (clang opt level for LLVM, default `-O2`; native ignores it),
 `--emit-library` (a standalone `.o` with no `@main`), `--memory=rc|arena|hybrid`, and
 `--prelude` / `--effects` for the `dump-*` commands. `compile` **analyzes by default** and
 prints warnings without failing the build — `--no-analyze` turns it off, `--analyze-strict`
 makes error-severity findings fail the compile (rc=65). `analyze` adds `--deep` (also run the
 MIR type passes), `--json`, and `--baseline` / `--generate-baseline` to suppress known
-findings. `--backend=<mir|ast>` is still parsed but inert — MIR is the only backend.
+findings.
 `build` also takes `--libs-only` (build the library targets and stop) and `--keep-ir`
-(leave the generated `<output>.dbg.ll` / `.dbg.o` next to the target instead of staging
-them in `/tmp` and deleting them — pair with `-O0` to get a binary lldb can walk).
+(keep the intermediate files: the native object, or with `--backend=llvm` the
+`<output>.dbg.ll` / `.dbg.o`). For DWARF under the native backend use `compile -g`.
+A manifest whose application links user library targets is built with LLVM (and `build` says so); `--backend=native` refuses it.
 
 ⚠ The `dump-*` commands do **not** link the stdlib, so a call into it resolves as
 `unknown`. When that matters, read the final binary.
@@ -239,8 +245,8 @@ Full reference: [`docs/cli.md`](docs/cli.md).
 `auto` picks `live` when stderr is a terminal, `plain` when it is not but `CI` is set to
 a non-empty value, and `off` otherwise — piped builds stay silent. `live` redraws one line
 (`● EmitLlvm  1.2s  (total 4.0s) · functions 512/1881`) and ends with `✓ done in 7.1s`.
-Counters: `files`, `functions` and, for a split build (`MANTICORE_SPLIT_JOBS` with `-j 0`),
-`clang` (parts compiled so far / total, cache hits included).
+Counters: `files`, and with `--backend=llvm` also `functions` and, for a split build
+(`MANTICORE_SPLIT_JOBS` with `-j 0`), `clang` (parts compiled so far / total, cache hits included).
 
 Colour rules (`NO_COLOR`, `TERM=dumb`, `--color=always`), the `plain` line format and the
 `json` event table with examples are in [`docs/cli.md`](docs/cli.md#build-progress).
@@ -325,7 +331,7 @@ cross-unit calls without re-parsing sources, and a distributable compiler that s
 
 ## Performance
 
-Native AOT output vs the Zend interpreter on an Apple M1 Pro, `-O2`, PHP 8.5.11.
+Native AOT output vs the Zend interpreter on an Apple M1 Pro, LLVM backend (`-O2`), PHP 8.5.11.
 Each ordinary-PHP case is verified byte-for-byte against `php` before timing; loops
 are data-dependent and `$argc`-seeded so LLVM cannot fold them away. Times are seconds
 (lower is better); RSS is peak resident memory in MiB. Reproduce with
@@ -430,7 +436,7 @@ PHP source
   → ConstFold         │
   → DeadStore         │
   → InferTypes        │  MIR (src/Compile/Mir) — flat, typed, SSA-ish IR.
-  → VivifyRefArgs     │  The only backend. InferTypes re-runs after each pass
+  → VivifyRefArgs     │  Shared by both backends. InferTypes re-runs after each pass
   → ResolveMethodFcc  │
   → NarrowReturns     │
   → InlineClosures    │  that makes new types concrete, which is why
@@ -449,10 +455,14 @@ PHP source
   → InsertMemoryOps   │  (rc retain/release/CoW insertion)
   → OwnershipFlow     │  (per-program-point ownership of locals)
   → Verify           ─┘
-  → EmitLlvm          (src/Compile/Mir/Passes/EmitLlvm*) → LLVM IR text
-  → clang -c          IR → object
+  → Native            (src/Compile/Native) MIR → LIR → arm64 / x86_64 → .o   [default]
+  | EmitLlvm          (src/Compile/Mir/Passes/EmitLlvm*) → LLVM IR → clang -c [--backend=llvm, libraries]
   → cc                link (libc + pcre2 + openssl, + FFI-bound libraries on demand)
 ```
+
+The native backend compiles the stdlib from source with the program (`lib/stdlib`);
+the LLVM path links the prebuilt `lib/manticore_stdlib.o`. See
+[`docs/design/native/backend.md`](docs/design/native/backend.md).
 
 **Profiling** ([`docs/profiling.md`](docs/profiling.md)): where a compiled server spends a request, with one command.
 
@@ -474,7 +484,7 @@ lib/            prebuilt stdlib object + .sig + prelude (build artifacts, gitign
 prelude/        PHP injected into every program (Fiber, async runtime, Resource, …)
 src/Lexer/      tokenizer
 src/Parser/     recursive-descent + Pratt parser; AST node types
-src/Compile/    AST → MIR lowering, MIR passes, EmitLlvm backend
+src/Compile/    AST → MIR lowering, MIR passes, native backend (Native/), EmitLlvm
 src/Codegen/    low-level LLVM-IR text builders (no semantic logic)
 src/Analyze/    the static analyzer behind `analyze` and compile-time warnings
 src/Cli/        subcommand registry + argument parsing

@@ -239,6 +239,7 @@ trait LowerFns
             returnsByRef: !$isGen && (bool)($decl->returnsByRef ?? false),
         );
         $fn->isGenerator = $isGen;
+        $fn->yieldsByRef = $isGen && (bool)($decl->returnsByRef ?? false);
         $fn->usesFuncArgs = $usesFuncArgs;
         $fn->returnArrayHinted = $this->isBareArrayReturnHint($decl->returnType);
         $fn->returnNullHinted = $this->isNullableHint($decl->returnType);
@@ -649,6 +650,7 @@ trait LowerFns
             returnsByRef: !$isGenerator && $returnsByRef,
         );
         $clFn->isGenerator = $isGenerator;
+        $clFn->yieldsByRef = $isGenerator && $returnsByRef;
         $clFn->usesFuncArgs = $usesFuncArgs;
         $hasArrayReturnHint = $this->isBareArrayReturnHint($retHint);
         $clFn->returnArrayHinted = $forwardsErasedArray || $hasArrayReturnHint;
@@ -775,6 +777,7 @@ trait LowerFns
             $id = 281474976710656 + (int)\hexdec(\substr(\sha1($scope . '#' . (string)$ord), 0, 12));
             while (isset($this->userClosureIds[$id])) { $id = $id + 1; }
             $this->closureDisplay['__closure_' . (string)$id] = '__closure_' . (string)\count($this->userClosureIds);
+            $this->module->closureDisplay['__closure_' . (string)$id] = $this->closureDisplay['__closure_' . (string)$id];
             $this->userClosureIds[$id] = true;
             return $id;
         }

@@ -157,6 +157,12 @@ final class VivifyRefArgs implements Pass
     /** @var array<string, bool> every local the current function reads */
     private array $reads = [];
 
+    /** @var array<string, true> locals written so far, in source order, in the current function */
+    private array $written = [];
+
+    /** @var array<string, true> locals handed to a by-reference parameter before any write of them */
+    private array $early = [];
+
     /** @var array<string, true> locals php auto-vivifies as an ARRAY (`$x[] = v`) */
     private array $autoviv = [];
 
@@ -181,6 +187,9 @@ final class VivifyRefArgs implements Pass
     /** @var array<string, bool> {@see Module::$refStoredProps} */
     private array $storedPropKeys = [];
 
+    /** @var array<string, array<int, bool>> native: fn → its by-ref params that are cells: an element handed to one is a cell, as one the callee keeps */
+    private array $cellRefs = [];
+
     /** Some element argument was marked {@see \Compile\Mir\ArrayAccess_::$refStored}. */
     private bool $storedElems = false;
 
@@ -204,6 +213,7 @@ final class VivifyRefArgs implements Pass
         $this->refMasks = [];
         $this->paramTypes = [];
         $this->nullRefused = [];
+        $this->cellRefs = [];
         $this->anyByRef = false;
         /** @var array<string, bool[]> $methodMasks */
         $methodMasks = [];
@@ -215,6 +225,9 @@ final class VivifyRefArgs implements Pass
                 if ($p->byRef && !$fn->isPrelude && !$fn->isExtern && !$p->refOut && !$p->nullHinted && !($p->default instanceof NullConst)
                     && ($k === Type::KIND_INT || $k === Type::KIND_FLOAT || $k === Type::KIND_BOOL || $k === Type::KIND_STRING)) {
                     $this->nullRefused[$fn->name][\count($mask)] = true;
+                }
+                if ($p->byRef && $k === Type::KIND_CELL && \Manticore\CompileArgs::$backend === 'native') {
+                    $this->cellRefs[$fn->name][\count($mask)] = true;
                 }
                 $mask[] = $p->byRef;
                 // A declared `array` / `?array` lowers to KIND_UNKNOWN, which
@@ -272,6 +285,18 @@ final class VivifyRefArgs implements Pass
         $this->closureCaptures = $module->closureCaptures;
         $this->closureRefUnion = \Compile\Mir\FunctionSignatures::closureRefUnion(
             $module->functions, $module->closureCaptures);
+        $union = 0;
+        if (\Manticore\CompileArgs::$backend === 'native') {
+            $union = $this->closureRefUnion;
+            foreach ([$this->refMasks, $methodMasks] as $masks) {
+                foreach ($masks as $mask) {
+                    foreach ($mask as $i => $byRef) {
+                        if ($byRef && $i < 63) { $union |= 1 << $i; }
+                    }
+                }
+            }
+        }
+        \Compile\Mir\VecCopyOnAssign::$dynRefUnion = $union;
         $this->internalClo = [];
         do {
             $grew = false;
@@ -304,12 +329,16 @@ final class VivifyRefArgs implements Pass
         }
         $this->closureProps = [];
         $this->mixedProps = [];
+        $this->arrayProps = [];
         $this->classParent = [];
         $this->propDeclarers = [];
         foreach ($module->classes as $cname => $cd) {
             foreach ($cd->propertyMeta as $pn => $pm) {
                 $this->propDeclarers[(string)$pn][] = (string)$cname;
                 if ($pm->typeHint === '' || $pm->typeHint === 'mixed') { $this->mixedProps[$cname . '::' . $pn] = true; }
+                if (self::bindsArray($module->classes, $cd, (string)$pn)) {
+                    $this->arrayProps[$cname . '::' . $pn] = $pm->visibility === 'private' || $pm->visibility === 'protected' ? $pm->visibility . ' ' . $pm->declaringClass : '';
+                }
                 if (\strtolower(\ltrim($pm->typeHint, '?\\')) === 'closure') { $this->closureProps[(string)$pn][(string)$cname] = true; }
             }
             $this->classParent[$cname] = $cd->parent;
@@ -320,10 +349,12 @@ final class VivifyRefArgs implements Pass
         $this->storedProps = [];
         $this->storedPropKeys = [];
         $this->elemPropKeys = [];
+        $this->dynRefKeys = [];
         foreach ($module->functions as $fn) {
             $this->vivifyFunction($fn, $module);
         }
         $module->refElemProps = $this->elemPropKeys;
+        $module->dynRefProps = $this->dynRefKeys;
         $module->refStoredPropNames = $this->storedProps;
         $module->refStoredProps = $this->storedPropKeys;
         foreach ($module->functions as $fn) {
@@ -533,6 +564,71 @@ final class VivifyRefArgs implements Pass
         }
     }
 
+    /**
+     * May a by-ref foreach over a computed name bind property `$prop` of `$cd`: one whose hint admits an array? Those
+     * the runtime's own classes declare are not php's (`Exception::$traceArgs`), and the runtime writes them raw.
+     * @param array<string, \Compile\Mir\ClassDef> $classes
+     */
+    public static function bindsArray(array $classes, \Compile\Mir\ClassDef $cd, string $prop): bool
+    {
+        $pm = $cd->propertyMeta[$prop] ?? null;
+        if ($pm === null || $pm->isStatic) { return false; }
+        $of = $classes[$pm->declaringClass] ?? $cd;
+        if ($of->isPreludeClass || $of->isInternal) { return false; }
+        $h = \strtolower($pm->typeHint);
+        return $h === '' || $h === 'mixed' || \str_contains($h, 'array') || \str_contains($h, 'iterable');
+    }
+
+    /**
+     * `$t = &$o->$name` of a by-ref foreach may bind any array property of a class the receiver can hold ('' = any), and
+     * its elements become references: every class sharing such a slot keeps cells in it. One the function may not see is
+     * out of reach.
+     */
+    private function bindDynProp(string $cls): void
+    {
+        /** @var array<string, bool> $slots topmost declarer of a reached slot */
+        $slots = [];
+        foreach ($this->arrayProps as $key => $decl) {
+            $cut = (int)\strpos($key, '::');
+            $c = \substr($key, 0, $cut);
+            if ($cls !== '' && !$this->extendsOrIs($c, $cls)) { continue; }
+            if ($decl !== '') {
+                $sp = (int)\strpos($decl, ' ');
+                $of = \substr($decl, $sp + 1);
+                if ($this->fnClass !== $of && (\substr($decl, 0, $sp) === 'private'
+                    || (!$this->extendsOrIs($this->fnClass, $of) && !$this->extendsOrIs($of, $this->fnClass)))) { continue; }
+            }
+            $slots[$this->slotTop($c, \substr($key, $cut + 2))] = true;
+        }
+        foreach ($this->arrayProps as $key => $unused) {
+            $cut = (int)\strpos($key, '::');
+            if (!isset($slots[$this->slotTop(\substr($key, 0, $cut), \substr($key, $cut + 2))])) { continue; }
+            if (isset($this->mixedProps[$key])) { $this->storedPropKeys[$key] = true; }
+            $this->elemPropKeys[$key] = true;
+            $this->dynRefKeys[$key] = true;
+        }
+    }
+
+    private function extendsOrIs(string $c, string $of): bool
+    {
+        for ($g = 0; $g < 64 && $c !== ''; $g = $g + 1) {
+            if ($c === $of) { return true; }
+            $c = $this->classParent[$c] ?? '';
+        }
+        return false;
+    }
+
+    /** `Top::prop`: the topmost ancestor of `$c` that has `$prop` too. */
+    private function slotTop(string $c, string $prop): string
+    {
+        for ($g = 0; $g < 64; $g = $g + 1) {
+            $up = $this->classParent[$c] ?? '';
+            if ($up === '' || !isset($this->arrayProps[$up . '::' . $prop])) { break; }
+            $c = $up;
+        }
+        return $c . '::' . $prop;
+    }
+
     /** `f($o->$name)` by reference binds any property of the class ({@see storeDynProp}); only a known class. */
     private function byRefDynProp(Node $a): void
     {
@@ -620,6 +716,15 @@ final class VivifyRefArgs implements Pass
     /** @var array<string, bool> {@see Module::$refElemProps} */
     private array $elemPropKeys = [];
 
+    /** @var array<string, bool> {@see Module::$dynRefProps} */
+    private array $dynRefKeys = [];
+
+    /** @var array<string, string> `Class::prop` that may hold an array → `private C` / `protected C` (its declaring class), '' if public */
+    private array $arrayProps = [];
+
+    /** The class of the method being walked, '' in a function. */
+    private string $fnClass = '';
+
     /** @param Node[] $args */
     private function holdShimArgs(string $method, array $args): void
     {
@@ -673,12 +778,16 @@ final class VivifyRefArgs implements Pass
     private function vivifyFunction(FunctionDef $fn, Module $module): void
     {
         $this->defined = DefinedLocals::collect($fn);
-        $this->internalFn = $this->internal($fn);
         $this->candidates = [];
+        $this->internalFn = $this->internal($fn);
+        $this->fnClass = $fn->params !== [] && $fn->params[0]->name === 'this' ? ($fn->params[0]->type->class ?? '') : '';
         $this->autoviv = [];
         $this->holds = [];
         $this->slotHolds = [];
         $this->reads = [];
+        $this->written = [];
+        $this->early = [];
+        foreach ($fn->params as $p) { $this->written[$p->name] = true; }
         $this->walk($fn->body);
         if ($this->slotHolds !== []) {
             // a by-ref foreach variable is rebound to each element slot: it is a reference already
@@ -714,7 +823,10 @@ final class VivifyRefArgs implements Pass
                 // is a null, so a real value is never retyped out from under
                 // its own stores.
                 $this->retypeNullInits($fn->body, $name, $declared);
-                continue;
+                if (!isset($this->early[$name])) { continue; }
+                // `fill($m); read $m;` on one path, `$m = …` on another: no store reaches that read, so the
+                // local is php's null there and needs the entry init, a cell (the callee and the stores differ)
+                $declared = Type::cell();
             }
             $init = new StoreLocal($name, new NullConst(Type::null_()), $declared);
             $init->declaredType = $declared;
@@ -835,6 +947,9 @@ final class VivifyRefArgs implements Pass
         if ($k === Node::KIND_STORE_DYN_PROP && !$this->internalFn) {
             $dp = $this->asStoreDynProp($n);
             if ($dp->value->kind === Node::KIND_REF_CELL) { $this->storeDynProp($dp->object->type->class ?? ''); }
+        }
+        if ($n instanceof \Compile\Mir\RefAddr_ && $n->lvalue instanceof \Compile\Mir\DynProp_) {
+            $this->bindDynProp($n->lvalue->object->type->class ?? '');
         }
         if ($k === Node::KIND_CALL) {
             $c = $this->asCall($n);
@@ -981,7 +1096,18 @@ final class VivifyRefArgs implements Pass
                 $this->holdAnyStoring($iv->args);
             }
         }
+        if ($n instanceof \Compile\Mir\Foreach_) {
+            $this->written[$n->valueVar] = true;
+            if ($n->keyVar !== null) { $this->written[$n->keyVar] = true; }
+        } elseif ($n instanceof \Compile\Mir\TryCatch_) {
+            foreach ($n->catches as $c) { if ($c->var !== null) { $this->written[$c->var] = true; } }
+        } elseif ($n instanceof \Compile\Mir\StaticLocalDecl_) {
+            $this->written[$n->name] = true;
+        } elseif ($n instanceof \Compile\Mir\RefAlias_ || $n instanceof \Compile\Mir\RefBind_ || $n instanceof \Compile\Mir\RefAddr_) {
+            $this->written[$n->target] = true;
+        }
         foreach (Walk::children($n) as $c) { $this->walk($c); }
+        if ($k === Node::KIND_STORE_LOCAL) { $this->written[$this->asStoreLocal($n)->name] = true; }
     }
 
     /**
@@ -1022,7 +1148,7 @@ final class VivifyRefArgs implements Pass
                 $this->storeProp($this->asPropAccess($a));
                 continue;
             }
-            if ($a->kind === Node::KIND_ARRAY_ACCESS && $this->storesAt($fnName, $pi, $method)) {
+            if ($a->kind === Node::KIND_ARRAY_ACCESS && (isset($this->cellRefs[$fnName][$pi]) || $this->storesAt($fnName, $pi, $method))) {
                 $this->asArrayAccess($a)->refStored = true;
                 $this->storedElems = true;
                 continue;
@@ -1034,6 +1160,7 @@ final class VivifyRefArgs implements Pass
             if ($a->kind !== Node::KIND_LOAD_LOCAL) { continue; }
             $ll = $this->asLoadLocal($a);
             if ($ll->name !== 'this' && $this->storesAt($fnName, $pi, $method)) { $this->holds[$ll->name] = true; }
+            if (!isset($this->written[$ll->name])) { $this->early[$ll->name] = true; }
             if (isset($this->candidates[$ll->name])) { continue; }
             // an undefined variable is null, which such a parameter refuses (TypeError): a cell slot, so the
             // call site's own check sees the null instead of a zero of the parameter's type

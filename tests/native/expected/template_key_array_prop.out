@@ -1,0 +1,48 @@
+string(2) "q1"
+string(2) "q2"
+array(3) {
+  [0]=>
+  string(2) "q3"
+  [1]=>
+  string(2) "q3"
+  [2]=>
+  array(1) {
+    [0]=>
+    string(2) "q3"
+  }
+}
+array(3) {
+  [0]=>
+  int(4)
+  [1]=>
+  int(4)
+  [2]=>
+  array(1) {
+    [0]=>
+    int(4)
+  }
+}
+int(5)
+array(2) {
+  [0]=>
+  string(2) "x1"
+  [1]=>
+  string(1) "v"
+}
+array(2) {
+  [0]=>
+  int(0)
+  [1]=>
+  string(1) "a"
+}
+en=ven
+uk=vuk
+ro=vro
+fr=vfr
+en=ven
+uk=vuk
+en=ven
+pl=vpl
+cz=vcz
+en=ven
+ro=vro

@@ -119,6 +119,12 @@ final class VecCopyOnAssign
                 }
             }
         }
+        if ($statics && $n instanceof \Compile\Mir\Invoke_) {
+            // a computed callee (`$f($a[0])`): which target runs is known only at run time
+            foreach ($n->args as $i => $arg) {
+                if ((self::$dynRefUnion >> $i & 1) !== 0 && $arg->kind === Node::KIND_ARRAY_ACCESS && self::rootedAt($arg, $name)) { return true; }
+            }
+        }
         if ($statics && $n instanceof NewObj) {
             // a constructor's by-ref parameter (`new Section($a[1])` of `__construct(array &$sections)`), any declarer's
             $mask = self::$methodRefMasks['__construct'] ?? null;
@@ -174,6 +180,9 @@ final class VecCopyOnAssign
      * @var array<string, bool[]>
      */
     public static array $refMasks = [];
+
+    /** Bit `i`: some function, method or closure takes argument `i` by reference (native dynamic calls; 0 otherwise). */
+    public static int $dynRefUnion = 0;
 
     /**
      * Method name → by-ref mask over its ARGUMENTS (no `$this`), OR'd over every declaring class.
@@ -348,6 +357,9 @@ final class VecCopyOnAssign
                     $i = $i + 1;
                 }
             }
+        }
+        if ($n->kind === Node::KIND_INVOKE) {
+            foreach ($n->args as $a) { self::markElemBase($a, $out, $anyType); }
         }
         if ($n->kind === Node::KIND_METHOD_CALL) {
             foreach ($n->args as $a) { self::markElemBase($a, $out, $anyType); }

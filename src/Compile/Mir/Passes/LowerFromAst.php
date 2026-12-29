@@ -821,6 +821,8 @@ final class LowerFromAst implements Pass
     /** Name prefix of a hoisted foreach subject — the one owner of the
      *  convention. {@see LowerStmts::hoistForeachSubject} makes them. */
     public const FE_SUBJ_PREFIX = '__fe_subj_';
+    /** A local bound to the slot a by-ref foreach's computed property name picks ({@see lowerForeachDynRef}). */
+    public const FE_DYN_REF_PREFIX = '__fe_dref_';
 
     private ?Module $module = null;
 
@@ -1633,7 +1635,10 @@ final class LowerFromAst implements Pass
                 // the prelude may be shadowed by a later unit, so each side is checked on its own
                 $once = ($isPrelude ? 'p:' : 'u:') . \strtolower(\ltrim($stmt->decl->name, '\\'));
                 if (isset($loweredFns[$once])) {
-                    $this->declFail('Cannot redeclare function ' . \ltrim($stmt->decl->name, '\\') . '()', $stmt->decl->span);
+                    // native: the stdlib unit's body comes first and a program's twin of it (`src/` itself) loses
+                    if (!isset(self::$internalFns['f:' . \strtolower(\ltrim($stmt->decl->name, '\\'))])) {
+                        $this->declFail('Cannot redeclare function ' . \ltrim($stmt->decl->name, '\\') . '()', $stmt->decl->span);
+                    }
                     continue;
                 }
                 $loweredFns[$once] = true;
@@ -2065,11 +2070,63 @@ final class LowerFromAst implements Pass
     private function bindRefTakenForeachVars(Module $module): void
     {
         foreach ($module->functions as $fd) {
+            if ($fd->yieldsByRef && \Manticore\CompileArgs::$backend === 'native') { $this->yieldRefs($fd); }
             /** @var array<string, true> $taken */
             $taken = [];
             self::collectRefTakenNames($fd->body, $taken);
             $this->rebindRefTakenForeach($fd->body, $taken, $fd);
         }
+    }
+
+    /**
+     * A by-ref generator yields a REF cell of the variable, element or property it names (anything else, its value). A
+     * by-value `foreach` whose value or key is yielded so binds a name of its own and assigns: the consumer writes the
+     * variable through the reference, so it is a cell, never the raw element.
+     */
+    private function yieldRefs(\Compile\Mir\FunctionDef $fd): void
+    {
+        /** @var array<string, true> $names */
+        $names = [];
+        $this->wrapYields($fd->body, $names);
+        if ($names !== []) { $this->assignYieldedForeachVars($fd->body, $names); }
+    }
+
+    /** @param array<string, true> $names the locals yielded by reference */
+    private function wrapYields(Node $n, array &$names): void
+    {
+        foreach (Walk::children($n) as $c) { $this->wrapYields($c, $names); }
+        if (!($n instanceof \Compile\Mir\Yield_) || $n->value === null) { return; }
+        $v = $n->value;
+        if ($v instanceof LoadLocal) {
+            if ($v->name === 'this' || \str_starts_with($v->name, '__yf_')) { return; }
+            $names[$v->name] = true;
+        } elseif (!($v instanceof ArrayAccess_) && !($v instanceof \Compile\Mir\PropertyAccess_) && !($v instanceof \Compile\Mir\StaticProp_)) {
+            return;
+        }
+        $n->value = new \Compile\Mir\RefCell_($v, Type::cell());
+        $this->module->hasRefCells = true;
+    }
+
+    /** @param array<string, true> $names */
+    private function assignYieldedForeachVars(Node $n, array $names): void
+    {
+        foreach (Walk::children($n) as $c) { $this->assignYieldedForeachVars($c, $names); }
+        if (!($n instanceof \Compile\Mir\Foreach_) || $n->byRef) { return; }
+        /** @var Node[] $binds */
+        $binds = [];
+        if (isset($names[$n->valueVar])) {
+            $t = '__yr_v' . (string)$this->destrCounter;
+            $binds[] = new StoreLocal($n->valueVar, new LoadLocal($t, Type::unknown()), Type::unknown());
+            $n->valueVar = $t;
+        }
+        if ($n->keyVar !== null && isset($names[$n->keyVar])) {
+            $t = '__yr_k' . (string)$this->destrCounter;
+            $binds[] = new StoreLocal($n->keyVar, new LoadLocal($t, Type::unknown()), Type::unknown());
+            $n->keyVar = $t;
+        }
+        if ($binds === []) { return; }
+        $this->destrCounter = $this->destrCounter + 1;
+        $n->body->stmts = \array_merge($binds, $n->body->stmts);
     }
 
     /**
@@ -2168,7 +2225,14 @@ final class LowerFromAst implements Pass
                     // a property / element / static property subject is never scoped (its elements may stay
                     // references): bound per element too
                     || $fe->array->kind === Node::KIND_PROPERTY_ACCESS || $fe->array->kind === Node::KIND_ARRAY_ACCESS
-                    || $fe->array->kind === Node::KIND_STATIC_PROP)) {
+                    || $fe->array->kind === Node::KIND_STATIC_PROP
+                    // a reference to a computed property: its elements are seen through the property
+                    || ($fe->array->kind === Node::KIND_LOAD_LOCAL
+                        && \str_starts_with(self::asLoadLocalNode($fe->array)->name, self::FE_DYN_REF_PREFIX))
+                    // any other subject is a temporary (`[1, 2]`, `$b = $a`): natively bound per element over a local
+                    // holding it (a new object goes through its iterator); LLVM's write-back form reaches nothing but the
+                    // temporary
+                    || ($fe->array->kind !== Node::KIND_LOAD_LOCAL && $fe->array->kind !== Node::KIND_NEW_OBJ && \Manticore\CompileArgs::$backend === 'native'))) {
                     $stmts[$i] = $this->foreachBindRef($fe->array, $fe->keyVar, $fe->valueVar, $fe->body);
                 }
             }
@@ -3752,6 +3816,7 @@ final class LowerFromAst implements Pass
             returnsByRef: !$isGen && (bool)($m->returnsByRef ?? false),
         );
         $mfn->isGenerator = $isGen;
+        $mfn->yieldsByRef = $isGen && (bool)($m->returnsByRef ?? false);
         $mfn->usesFuncArgs = $usesFuncArgs;
         $mfn->returnArrayHinted = $this->isBareArrayReturnHint($mrh);
         $mfn->returnNullHinted = $this->isNullableHint($mrh);
@@ -4299,6 +4364,15 @@ final class LowerFromAst implements Pass
      */
     private function lowerClosure(\Parser\Ast\Closure $expr): Node
     {
+        $id = \spl_object_id($expr);
+        if (!isset($this->closureStatics[$id])) {
+            /** @var array<string, \Parser\Ast\StaticLocalDecl> $decls */
+            $decls = [];
+            $this->collectStaticDecls($expr->body->statements, $decls);
+            if ($decls !== []) {
+                return $this->lowerExpr($this->staticsFactory[$id] ??= $this->closureStaticsFactory($expr, $decls));
+            }
+        }
         $key = (string)\spl_object_id($expr) . '|' . $this->currentLowerClass;
         if ($this->inLsbCopy && isset($this->lsbFreeClosures[$key])) {
             return $this->closureValue($this->lsbFreeClosures[$key][0], $this->lsbFreeClosures[$key][1], []);
@@ -4308,6 +4382,85 @@ final class LowerFromAst implements Pass
         $node = $this->lowerClosureFresh($expr);
         $this->noteLsbFreeClosure($key, $saved);
         return $node;
+    }
+
+    /**
+     * Closures whose statics are captures ({@see closureStaticsFactory}), by object id: static name → whether its initialiser
+     * runs on the first call. The factories hold the closures, so an id is never reused.
+     * @var array<int, array<string, bool>>
+     */
+    private array $closureStatics = [];
+
+    /** @var array<int, \Parser\Ast\Invoke> */
+    private array $staticsFactory = [];
+
+    /** @var array<int, bool> the factory closures themselves: invisible in `__FUNCTION__` */
+    private array $isStaticsFactory = [];
+
+    /** @var array<string, bool> {@see $closureStatics} of the closure body being lowered */
+    private array $boundStatics = [];
+
+    /**
+     * Each closure OBJECT has its own `static` variables, so they cannot be one global of the body. `function () use ($u) {
+     * static $s = I; … }` lowers as `(function () use ($u) { $s = I; return function () use ($u, &$s) { … }; })()`: a
+     * fresh box per evaluation of the literal. An initialiser that is no literal runs on the first call, under a flag.
+     *
+     * ponytail: bindTo() / clone share the box, php copies the current values; needs a copying bind to differ.
+     *
+     * @param array<string, \Parser\Ast\StaticLocalDecl> $decls
+     */
+    private function closureStaticsFactory(\Parser\Ast\Closure $c, array $decls): \Parser\Ast\Expr
+    {
+        $span = $c->span;
+        $uses = $c->uses;
+        $stmts = [];
+        /** @var array<string, bool> $late */
+        $late = [];
+        foreach ($decls as $name => $d) {
+            $k = $d->default === null ? 'NullLiteral' : $d->default->kind;
+            $late[$name] = !\str_ends_with($k, 'Literal');
+            $init = $d->default === null || $late[$name] ? \Parser\Ast\Expr::null($span) : $d->default;
+            $stmts[] = \Parser\Ast\Stmt::expression(\Parser\Ast\Expr::assign(\Parser\Ast\Expr::variable($name, $span), $init, $span), $span);
+            $uses[] = new \Parser\Ast\ClosureUse($name, true, $span);
+            if ($late[$name]) {
+                $flag = '__stf_' . $name;
+                $stmts[] = \Parser\Ast\Stmt::expression(\Parser\Ast\Expr::assign(\Parser\Ast\Expr::variable($flag, $span), \Parser\Ast\Expr::bool(false, $span), $span), $span);
+                $uses[] = new \Parser\Ast\ClosureUse($flag, true, $span);
+            }
+        }
+        $inner = \Parser\Ast\Expr::closure($c->isStatic, $c->params, $uses, $c->returnType, $c->body, $span, $c->returnsByRef);
+        $this->closureStatics[\spl_object_id($inner)] = $late;
+        $stmts[] = \Parser\Ast\Stmt::return_($inner, $span);
+        $outer = \Parser\Ast\Expr::closure($c->isStatic, [], $c->uses, '\\Closure', new \Parser\Ast\Block($stmts, $span), $span);
+        $this->isStaticsFactory[\spl_object_id($outer)] = true;
+        return \Parser\Ast\Expr::invoke($outer, [], $span);
+    }
+
+    /**
+     * The `static` declarations of a body, nested blocks included; a nested closure, function or class has its own.
+     * @param \Parser\Ast\Stmt[] $stmts
+     * @param array<string, \Parser\Ast\StaticLocalDecl> $out
+     */
+    private function collectStaticDecls(array $stmts, array &$out): void
+    {
+        foreach ($stmts as $s) {
+            $k = $s->kind;
+            if ($s instanceof \Parser\Ast\StaticLocalStmt) {
+                foreach ($s->decls as $d) { $out[$d->name] = $d; }
+            } elseif ($s instanceof \Parser\Ast\IfStmt) {
+                $this->collectStaticDecls($s->then->statements, $out);
+                foreach ($s->elseifs as $ei) { $this->collectStaticDecls($ei->body->statements, $out); }
+                if ($s->else !== null) { $this->collectStaticDecls($s->else->statements, $out); }
+            } elseif ($k === 'While' || $k === 'DoWhile' || $k === 'For' || $k === 'Foreach') {
+                $this->collectStaticDecls($s->body->statements, $out);
+            } elseif ($s instanceof \Parser\Ast\TryCatchStmt) {
+                $this->collectStaticDecls($s->try->statements, $out);
+                foreach ($s->catches as $c) { $this->collectStaticDecls($c->body->statements, $out); }
+                if ($s->finally !== null) { $this->collectStaticDecls($s->finally->statements, $out); }
+            } elseif ($s instanceof \Parser\Ast\SwitchStmt) {
+                foreach ($s->cases as $c) { $this->collectStaticDecls($c->body, $out); }
+            }
+        }
     }
 
     /**
@@ -4354,7 +4507,9 @@ final class LowerFromAst implements Pass
         $savedHasThis = $this->currentLowerFnHasThis;
         if ($expr->isStatic) { $this->currentLowerFnHasThis = false; }
         $savedClosureMagic = $this->closureMagic;
-        $this->closureMagic = $this->closureMagicName($expr->span);
+        if (!isset($this->isStaticsFactory[\spl_object_id($expr)])) { $this->closureMagic = $this->closureMagicName($expr->span); }
+        $savedBoundStatics = $this->boundStatics;
+        $this->boundStatics = $this->closureStatics[\spl_object_id($expr)] ?? [];
         $savedInStaticClosure = $this->lowerInStaticClosure;
         $this->lowerInStaticClosure = (bool)$expr->isStatic;
         $this->lowerClosureDepth = $this->lowerClosureDepth + 1;
@@ -4364,6 +4519,7 @@ final class LowerFromAst implements Pass
         $this->lowerClosureDepth = $this->lowerClosureDepth - 1;
         $this->lowerInStaticClosure = $savedInStaticClosure;
         $this->closureMagic = $savedClosureMagic;
+        $this->boundStatics = $savedBoundStatics;
         $this->currentLowerFnHasThis = $savedHasThis;
         $isGen = $this->sawYield;
         $this->sawYield = $savedSawYield;
@@ -4748,7 +4904,9 @@ final class LowerFromAst implements Pass
             // stored value — the pipe / direct-call paths handle those).
             [$mir, $loads] = $this->fccParamsAndArgs(null);
             $body = new Call($this->resolveCallName($fnName), $loads, Type::unknown());
-            return $this->buildClosureNode($mir, [], [], [], $body, Type::unknown());
+            $node = $this->buildClosureNode($mir, [], [], [], $body, Type::unknown());
+            $this->tagFcc('f:' . \strtolower($this->resolveCallName($fnName)));
+            return $node;
         }
         $callArgs = [];
         foreach ($decl->params as $p) {
@@ -4757,7 +4915,54 @@ final class LowerFromAst implements Pass
         $ret = $this->lowerTypeHint($decl->returnType);
         $call = new Call($target, $callArgs, $ret);
         $body = new Block([new Return_($call, Type::void())], Type::void());
-        return $this->finishClosure([], $decl->params, $body, $decl->returnType);
+        $node = $this->finishClosure([], $decl->params, $body, $decl->returnType);
+        $this->tagFcc('f:' . \strtolower($target));
+        return $node;
+    }
+
+    /**
+     * `Closure::fromCallable([$recv, 'm'])` over an untyped local: an
+     * OBJECT receiver builds the same method shim `$recv->m(...)` does — php's
+     * fake closure, `==` to it — and a class-name string takes the runtime
+     * wrapper. The receiver is evaluated once. Null for any other argument.
+     */
+    private function fromCallableArrayLit(\Parser\Ast\Expr $arg): ?Node
+    {
+        if ($arg->kind !== 'ArrayLit') { return null; }
+        $els = $this->arrayLitElements($arg);
+        if (\count($els) !== 2) { return null; }
+        $recvE = $this->elemValue($els[0]);
+        $methE = $this->elemValue($els[1]);
+        if ($methE->kind !== 'StringLiteral' || $recvE->kind !== 'Variable') { return null; }
+        $recvN = $this->lowerExpr($recvE);
+        // A typed receiver whose method lowering could not resolve (`__call`)
+        // keeps the runtime wrapper's by-name dispatch.
+        if (($recvN->type->class ?? '') !== '') { return null; }
+        $m = $this->strLitValue($methE);
+        $tmp = '__fcr_' . (string)$this->destrCounter;
+        $this->destrCounter = $this->destrCounter + 1;
+        $cond = new Call('is_object', [new StoreLocal($tmp, $recvN, $recvN->type)], Type::bool_());
+        $fake = $this->synthMethodClosure(new LoadLocal($tmp, $recvN->type), $m);
+        $this->needsClosureFrom = true;
+        $arr = $this->lowerExpr(\Parser\Ast\Expr::arrayLit([
+            new \Parser\Ast\ArrayElement(null, \Parser\Ast\Expr::variable($tmp, $arg->span)),
+            new \Parser\Ast\ArrayElement(null, $methE),
+        ], $arg->span));
+        $rt = new Call('__mc_closure_from', [$arr], Type::closure());
+        // The shim passes through the same identity call, so both arms are
+        // `closure`: an `obj<__closure_N>` arm joined the ternary to unknown,
+        // and `==` on an unknown word compares carriers.
+        return new Ternary($cond, new Call('__mc_closure_from', [$fake], Type::closure()), $rt, Type::closure());
+    }
+
+    /**
+     * Mark the closure just built as php's FAKE closure (first-class callable /
+     * Closure::fromCallable) of `$id`: two of them are `==` when the ids and the
+     * captured receiver agree ({@see FunctionDef::$fccIdentity}).
+     */
+    private function tagFcc(string $id): void
+    {
+        $this->module->functions[\count($this->module->functions) - 1]->fccIdentity = $id;
     }
 
     /**
@@ -4816,6 +5021,7 @@ final class LowerFromAst implements Pass
             $this->methodDeclaresErasedArray($class, $method));
         $this->module->functions[\count($this->module->functions) - 1]->fccTarget = $method;
         $this->module->functions[\count($this->module->functions) - 1]->fccTargetClass = $class;
+        $this->tagFcc('s:' . \strtolower(\ltrim($class, '\\')) . '::' . \strtolower($method));
         return $node;
     }
 
@@ -4855,6 +5061,7 @@ final class LowerFromAst implements Pass
             $node = $this->buildClosureNode($mir, ['__frecv'], [$recv->type], [$recv], $body, Type::unknown());
             $this->module->functions[\count($this->module->functions) - 1]->fccMethod = $method;
             $this->module->functions[\count($this->module->functions) - 1]->fccTarget = $method;
+            $this->tagFcc('m:' . \strtolower($method));
             return $node;
         }
         [$mir, $loads] = $this->fccParamsAndArgs($declParams, $cls);
@@ -4863,6 +5070,7 @@ final class LowerFromAst implements Pass
             $cls !== '' && $this->methodDeclaresErasedArray($cls, $method), $declParams);
         $this->module->functions[\count($this->module->functions) - 1]->fccTarget = $method;
         $this->module->functions[\count($this->module->functions) - 1]->fccTargetClass = $cls;
+        $this->tagFcc('m:' . \strtolower($method));
         return $node;
     }
 
@@ -4963,7 +5171,7 @@ final class LowerFromAst implements Pass
         if ($cls !== null) {
             return new StaticCall_($cls, $m, $args, Type::unknown(), $cls);
         }
-        return new MethodCall_($this->lowerExpr($recvE), $m, $args, Type::unknown());
+        return $this->unboundCall($this->lowerExpr($recvE), $m, $args);
     }
 
     private function elemValue(\Parser\Ast\ArrayElement $e): \Parser\Ast\Expr { return $e->value; }
@@ -6023,6 +6231,18 @@ final class LowerFromAst implements Pass
             : $this->currentLowerFn;
         $nodes = [];
         foreach ($stmt->decls as $d) {
+            if (isset($this->boundStatics[$d->name])) {
+                if ($this->boundStatics[$d->name] && $d->default !== null) {
+                    $sp = $stmt->span;
+                    $flag = \Parser\Ast\Expr::variable('__stf_' . $d->name, $sp);
+                    $run = new \Parser\Ast\Block([
+                        \Parser\Ast\Stmt::expression(\Parser\Ast\Expr::assign($flag, \Parser\Ast\Expr::bool(true, $sp), $sp), $sp),
+                        \Parser\Ast\Stmt::expression(\Parser\Ast\Expr::assign(\Parser\Ast\Expr::variable($d->name, $sp), $d->default, $sp), $sp),
+                    ], $sp);
+                    $nodes[] = $this->lowerStmt(\Parser\Ast\Stmt::if_(\Parser\Ast\Expr::unary('!', $flag, $sp), $run, [], null, $sp));
+                }
+                continue;
+            }
             $this->cellDecls[$this->currentLowerClass . '::' . $this->currentLowerFn][$d->name] = true;
             // `@__sl_` first: `@<fn>__sl_<name>` of a function named `g` read as the global cell `@g__sl_t` of `$_sl_t`
             $cell = '@__sl_' . $this->sanitizeSym($rawBase . '__' . $d->name);
@@ -6780,6 +7000,32 @@ final class LowerFromAst implements Pass
         return new Block($stmts, Type::void());
     }
 
+    private static function holdsNoArray(Type $t): bool
+    {
+        return \in_array($t->kind, [Type::KIND_INT, Type::KIND_FLOAT, Type::KIND_BOOL, Type::KIND_STRING], true);
+    }
+
+    /** `$tmp = &C::${name}`: `$tmp` bound to the static slot the name picks; php's Error for any other. */
+    private function lowerDynStaticRef(\Parser\Ast\DynamicStaticProp $dyn, string $tmp): Node
+    {
+        $cls = $this->resolveStaticClass($this->dynStaticPropClass($dyn));
+        $names = $this->dynStaticCandidates($cls);
+        $nameTmp = '__dynsp_f' . (string)$this->destrCounter;
+        $this->destrCounter = $this->destrCounter + 1;
+        $chain = new Block([$this->dynStaticThrow($cls, $nameTmp)], Type::void());
+        for ($i = \count($names) - 1; $i >= 0; $i = $i - 1) {
+            $lv = $this->lowerExpr(\Parser\Ast\Expr::staticAccess($cls, '$' . $names[$i], $dyn->span));
+            $chain = new Block([new If_(
+                new Cmp(new LoadLocal($nameTmp, Type::string_()), new StringConst($names[$i], Type::string_()), '==='),
+                // (a slot that holds no array: looping over it raises)
+                new Block([self::holdsNoArray($lv->type) ? new Foreach_($lv, null, $tmp . '_v', false, new Block([], Type::void()))
+                    : new RefAddr_($tmp, $lv, $lv->type)], Type::void()),
+                $chain,
+            )], Type::void());
+        }
+        return new Block([new StoreLocal($nameTmp, $this->lowerExpr($this->dynStaticPropNameExpr($dyn)), Type::string_()), $chain], Type::void());
+    }
+
     private function varName(\Parser\Ast\Variable $v): string { return $v->name; }
 
     /**
@@ -6941,7 +7187,7 @@ final class LowerFromAst implements Pass
         // (`$var[0]`) — `[$o,"m"]` binds `$o`'s value at array creation, so this
         // stays correct even if `$o` is later reassigned.
         $recv = new ArrayAccess_(new LoadLocal($var, Type::unknown()), new IntConst(0, Type::int_()), Type::cell());
-        return new MethodCall_($recv, $info["method"], $args, Type::unknown());
+        return $this->unboundCall($recv, $info["method"], $args);
     }
 
     /**
@@ -9803,6 +10049,18 @@ final class LowerFromAst implements Pass
         return new Ternary($cond, new NullConst(Type::null_()), $this->lowerExpr($rebuilt), Type::unknown());
     }
 
+    /**
+     * A method call whose arguments were lowered as written, against no signature ({@see MethodCall_::$argsUnbound}).
+     * @param Node[] $args
+     */
+    private function unboundCall(Node $recv, string $method, array $args): MethodCall_
+    {
+        $mc = new MethodCall_($recv, $method, $args, Type::unknown());
+        $mc->argsUnbound = true;
+        $mc->srcArgc = \count($args);
+        return $mc;
+    }
+
     private function lowerMethodCall(\Parser\Ast\MethodCallExpr $expr): Node
     {
         if (!$this->mcNullsafe($expr)) {
@@ -9832,12 +10090,7 @@ final class LowerFromAst implements Pass
             $cond = new Cmp($store, new NullConst(Type::null_()), '===');
             $args = [];
             foreach ($expr->args as $a) { $args[] = $this->lowerExpr($a); }
-            $call = new MethodCall_(
-                new LoadLocal($tmp, $obj->type),
-                $expr->method,
-                $args,
-                Type::unknown(),
-            );
+            $call = $this->unboundCall(new LoadLocal($tmp, $obj->type), $expr->method, $args);
             return new Ternary($cond, new NullConst(Type::null_()), $call, Type::unknown());
         }
         // Default-fill only when the receiver class is statically known
@@ -9955,7 +10208,7 @@ final class LowerFromAst implements Pass
         $mc = new MethodCall_($obj, $expr->method, $args, Type::unknown());
         $mc->argsUnbound = $argsUnbound;
         $mc->srcArgc = \count($expr->args);
-        if ($byName) {
+        if ($params !== null && $params !== [] && ($byName || $this->paramVariadic($params[\count($params) - 1]))) {
             $mc->packedFixed = \min(\count($params) - 1, \count($expr->args));
         }
         return $mc;
@@ -10088,6 +10341,8 @@ final class LowerFromAst implements Pass
             && \count($expr->args) === 1) {
             $conv = $this->coerceCallableArg(Type::closure(), $expr->args[0]);
             if ($conv !== null) { return $conv; }
+            $fake = $this->fromCallableArrayLit($expr->args[0]);
+            if ($fake !== null) { return $fake; }
             // A RUNTIME callable (an array or a name in an erased slot) passed
             // through stayed an array: `instanceof \Closure` and is_callable of a
             // protected `[$this, 'm']` answered false outside its class (symfony

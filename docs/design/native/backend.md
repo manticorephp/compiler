@@ -1,8 +1,8 @@
 # Native backend probe (arm64)
 
-Status: **spike** (`spike/native-backend`). Question it answers: how fast is a
-Go-style backend (MIR → machine code → `.o`, no LLVM) at compile time, and how
-far behind LLVM `-O2` is the code it produces.
+Status: **shipped**, the default backend of `compile` / `build` (`--backend=llvm` selects LLVM; libraries are
+always LLVM; Linux not yet verified). Started as a spike (`spike/native-backend`): how fast is a Go-style backend
+(MIR → machine code → `.o`, no LLVM) at compile time, and how far behind LLVM `-O2` is the code it produces.
 Exceptions: steps 1-7 landed (`x28` pending-exception register, prelude Throwable objects, raise sites with php's messages, pads with the ownership plan's drops, try/catch/finally, nothrow by LIR fixpoint); see `exceptions.md`.
 Exceptions step 8 landed: throwing destructors (release bracket, chaining, shutdown order), line / file, shadow-stack traces when a program queries one, `set_exception_handler`, EH_ASSERT naming the callee; see `exceptions.md`.
 References: steps 0, 0d, 1–6 landed (by-ref params with frame-slot copy-in/out, module cells as static boxes, `=&` / `&f()` / by-ref returns over concrete kinds, element by-ref args, scoped by-ref foreach; REF cells / property refs / closures refused); see `references.md`.
@@ -196,14 +196,14 @@ written backwards into the destination) with `itoa` (+ arena twin) built from th
 `ftoa` (+ arena twin) / `out_float` over `Native\FloatRuntime`, `out` / `out_str` /
 `out_int` / `flush` / `write_all` (a 64 KiB stdout buffer in
 `__bss`, flushed when full and by `main` after `__main`; `write(2)`
-loops on short writes), `strtoupper`, `str_repeat`, `peak` (getrusage
-`ru_maxrss`), and the arena: `arena_alloc` (bump in 64 KiB chunks chained and
+loops on short writes), `strtoupper`, `str_repeat`, and the arena:
+`arena_alloc` (bump in 64 KiB chunks chained and
 reused, never freed), `arena_enter` / `arena_leave` (a mark stack in `__bss`),
 `arena_cur` / `arena_used` / `arena_restore`. Every string header field comes
 from `MemoryAbi` (offsets, `STRING_RC_IMMORTAL`, and the literal hash
 `MemoryAbi::stringHash`, now shared with EmitLlvm), so a literal or a runtime
 string has exactly the LLVM path's layout and the helpers can move into PHP
-unchanged. libc calls: malloc, realloc, free, memcpy, memset, write, getrusage; no
+unchanged. libc calls: malloc, realloc, free, memcpy, memset, write; no
 formatter.
 
 ### Strings: fused concat
@@ -574,7 +574,7 @@ Rules that keep the passes correct on phase-4 LIR:
 | retarget | `Retarget` | `t = op; mov d,t` → `d = op` (ternary joins, call results into locals) |
 | LICM | `Licm` | constants of call-free loops → the loop's single outside predecessor (≤4, widest first) |
 | ranges | `Ranges` | exact live ranges with holes (replaced the hull `Liveness`) |
-| allocator | `RangeScan` | linear scan over ranges, two register files; crossing a call is a per-range-point test; X hints: param → x_i, call arg → x_k, call result / `ret` → x0; `mov` partners in both classes; non-crossing pools x9–15, x7…x0, x19–27 / d16–31, d8–15; crossing x19–27 / d8–15 (x28 is the pending-exception register). Replaced `LinearScan` (deleted; no switch) |
+| allocator | `RangeScan` | spill weights by loop depth from the control flow (`Loops`; a raise path weighs 1); linear scan over ranges, two register files; crossing a call is a per-range-point test; X hints: param → x_i, call arg → x_k, call result / `ret` → x0; `mov` partners in both classes; non-crossing pools x9–15, x7…x0, x19–27 / d16–31, d8–15; crossing x19–27 / d8–15 (x28 is the pending-exception register). Replaced `LinearScan` (deleted; no switch) |
 | isel | `Arm64\Isel` | X params and call args as parallel moves (cycle via x8), float ones as plain `fmov`; leaf functions get no frame / no x29,x30; callee-saved X saved with `stp/ldp` pairs, d8–d15 with `str/ldr` |
 
 New `Inst` ops (Encoder + AsmText + `tools/native_probe_encoder_test.php`): `lsli lsri asri

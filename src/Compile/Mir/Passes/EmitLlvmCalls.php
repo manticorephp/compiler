@@ -124,13 +124,7 @@ trait EmitLlvmCalls
     {
         if ($c === 'fwrite') { return 2; }
         if ($c === 'puts') { return 3; }
-        return \in_array($c, [
-            'write', 'read', 'fread', 'fgets', 'popen', 'pclose', 'fork', 'waitpid', 'execv', 'execvp',
-            '_exit', 'kill', 'flock', 'connect', 'accept', 'recv', 'recvfrom', 'recvmsg', 'poll',
-            'usleep', 'nanosleep', 'sigwait', 'getaddrinfo', 'getnameinfo', 'epoll_wait', 'kevent',
-            'curl_easy_perform', 'curl_multi_perform', 'curl_multi_poll',
-            'SSL_accept', 'SSL_connect', 'SSL_read',
-        ], true) ? 1 : 0;
+        return \in_array($c, \Compile\Mir\RuntimeLibrary::OUT_SYNC_SYMS, true) ? 1 : 0;
     }
 
     /**
@@ -4381,6 +4375,9 @@ trait EmitLlvmCalls
     /** Meta-word bit of a closure that reads func_get_args(). */
     private const CLOSURE_META_FUNC_ARGS = 2;
 
+    /** Meta-word bit of php's FAKE closure: its identity hash sits at entry - 48 ({@see closureMetaPrefix}). */
+    private const CLOSURE_META_FCC = 4;
+
     /** The declared arity of a closure whose surplus arguments a dynamic invoke hands over, or -1. */
     private function closureFuncArgsArity(string $cname, int $capCnt): int
     {
@@ -4453,7 +4450,7 @@ trait EmitLlvmCalls
      * body (`array_walk_recursive`) coalesced from one part compared against
      * an address no closure built in another part ever carried.
      */
-    private function closureMetaPrefix(string $cname, int $capCnt): string
+    private function closureMetaPrefix(string $cname, int $capCnt, string $fccId = ''): string
     {
         $mask = $this->closureOwnRefMask($cname, $capCnt);
         $raw = $this->closureOwnRefMask($cname, $capCnt, true);
@@ -4468,6 +4465,20 @@ trait EmitLlvmCalls
         // which a dynamic invoke knows what is surplus ({@see emitDynFuncArgsSurplus}).
         $faArity = $this->closureFuncArgsArity($cname, $capCnt);
         if ($faArity >= 0) { $rr = $rr | self::CLOSURE_META_FUNC_ARGS | (($faArity + 1) << 8); }
+        if ($fccId !== '') {
+            // php's FAKE closure: a sixth word, the identity hash, ahead of the
+            // (possibly zero) row pair, flagged in the tag word. `__mir_obj_compare`
+            // reads it off the code pointer — the code pointer itself is per
+            // site and per split part, never an identity.
+            $reflected = isset($this->reflClosureMeta[$cname]);
+            return ' prefix [6 x i64] [i64 ' . (string)$this->fnvHash64($fccId)
+                . ', i64 ' . ($reflected ? (string)self::CLOSURE_ROW_MAGIC : '0')
+                . ', i64 ' . ($reflected
+                    ? 'sub (i64 ptrtoint (ptr @__mc_fnmeta_' . $this->mangle($cname) . ' to i64), i64 ptrtoint (ptr @manticore_' . $this->mangle($cname) . ' to i64))'
+                    : '0')
+                . ', i64 ' . (string)(self::CLOSURE_META_MAGIC | $rr | self::CLOSURE_META_FCC)
+                . ', i64 ' . (string)$mask . ', i64 ' . (string)$raw . ']';
+        }
         if (isset($this->reflClosureMeta[$cname])) {
             // A reflected closure carries its metadata row in front of its entry:
             // the code pointer is no identity across split parts (each part has

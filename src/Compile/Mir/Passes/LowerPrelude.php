@@ -480,6 +480,7 @@ trait LowerPrelude
      */
     private function dumpObjectSrc(): string
     {
+        $native = \Manticore\CompileArgs::$backend === 'native';
         $names = $this->walkableClassesDerivedFirst();
         $body = '';
         $sawDebugInfo = false;
@@ -647,6 +648,7 @@ PHP;
             . "    echo 'object(', get_class(\$v), ')#', (string)spl_object_id(\$v), ' (', (string)count(\$view), \") {\\n\";\n"
             . "    foreach (\$view as \$k => \$val) {\n"
             . "      echo \$pad, '  [', __mir_dump_debug_key((string)\$k), \"]=>\\n\", \$pad, '  ';\n"
+            . ($native ? "      if (__nat_elem_ref(\$view, \$k)) { echo '&'; }\n" : '')
             . "      __mir_var_dump(\$val, \$indent + 1);\n"
             . "    }\n"
             . "    echo \$pad, \"}\\n\"; return;\n"
@@ -655,6 +657,7 @@ PHP;
             . "  echo 'object(stdClass)#', (string)spl_object_id(\$v), ' (', (string)count(\$arr), \") {\\n\";\n"
             . "  foreach (\$arr as \$k => \$val) {\n"
             . "    echo \$pad, '  [\"', \$k, \"\\\"]=>\\n\", \$pad, '  ';\n"
+            . ($native ? "    if (__nat_elem_ref(\$arr, \$k)) { echo '&'; }\n" : '')
             . "    __mir_var_dump(\$val, \$indent + 1);\n"
             . "  }\n"
             . "  echo \$pad, \"}\\n\";\n}\n";
@@ -684,7 +687,9 @@ PHP;
                 . "  \$n = substr(\$k, \$p + 1);\n"
                 . "  if (\$c === '*') { return '\"' . \$n . '\":protected'; }\n"
                 . "  return '\"' . \$n . '\":\"' . \$c . '\":private';\n}\n";
-        return $body . $dispatch;
+        $src = $body . $dispatch;
+        // native's walk prints php's `&` before a shared reference element (prelude/native/printers.php, the only caller)
+        return $native ? \str_replace('__mir_var_dump(', '__nat_var_dump(', $src) : $src;
     }
 
     /**

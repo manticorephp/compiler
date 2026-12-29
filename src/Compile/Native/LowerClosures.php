@@ -211,6 +211,25 @@ trait LowerClosures
     }
 
     /**
+     * Byte offset of a closure descriptor's fake-closure word ({@see \Compile\Mir\FunctionDef::$fccIdentity}, hashed; 0 = a
+     * real closure; bit 0 = the first capture is the bound receiver): two of one word and receiver are `==`.
+     */
+    public static function fccAt(): int
+    {
+        return ClassTable::ccAt() + 8;
+    }
+
+    private static function fccWord(string $id): int
+    {
+        if ($id === '') {
+            return 0;
+        }
+        // (48 bits of the digest over a non-zero low nibble: never 0, bit 0 free for the flag)
+        $h = (int)\hexdec(\substr(\sha1($id), 0, 12));
+        return ($h << 4) | 2 | (\str_starts_with($id, 'm:') ? 1 : 0);
+    }
+
+    /**
      * Closure functions some bind / bindTo / call may rebind to an object outside their `$this` class tree
      * ({@see reboundScan}): every member access on their `$this` dispatches on the run-time class (the cell-receiver
      * arms) and their rebind fn takes any object.
@@ -273,6 +292,8 @@ trait LowerClosures
         self::$unscoped = $m->unscopedClosures;
         $capN = self::captureCounts($m);
         self::$closureAliasStores = [];
+        self::$borrowedConds = [];
+        self::$closureNarrowed = [];
         foreach ($m->functions as $fd) {
             /** @var array<string, bool> $cellParams params the front end left untyped (php: mixed): cells */
             $cellParams = [];
@@ -290,7 +311,7 @@ trait LowerClosures
                 $n = \array_pop($stack);
                 if ($n instanceof StoreLocal && $n->value instanceof LoadLocal
                     && \Compile\Mir\Passes\InsertMemoryOps::arrayAliasCoOwns($n->value->type, $n->type, [], [])) {
-                    self::$closureAliasStores[\spl_object_id($n)] = true;
+                    self::$closureAliasStores[MirFixups::note($n)] = true;
                 }
                 $e = self::eraseType($n->type);
                 if ($e !== null && $e->kind === Type::KIND_CELL && $n instanceof \Compile\Mir\StaticProp_) {
@@ -303,10 +324,10 @@ trait LowerClosures
                 }
                 if ($e !== null) {
                     if ($n instanceof LoadLocal && $n->type->kind === Type::KIND_OBJ) {
-                        self::$closureNarrowed[\spl_object_id($n)] = true;
+                        self::$closureNarrowed[MirFixups::note($n)] = true;
                     }
                     if ($e->kind === Type::KIND_CELL && \Compile\Mir\CondOwn::isConditional($n)) {
-                        self::$borrowedConds[\spl_object_id($n)] = true;
+                        self::$borrowedConds[MirFixups::note($n)] = true;
                     }
                     $n->type = $e;
                 } elseif ($n instanceof LoadLocal && $n->type->kind === Type::KIND_UNKNOWN && isset($cellParams[$n->name])) {
@@ -396,6 +417,74 @@ trait LowerClosures
             return false;
         }
         return !\in_array(\strtolower($c), ['generator', 'closure', 'ffi\\ptr', 'fiber', 'weakreference', 'weakmap'], true);
+    }
+
+    /** @var array<string, bool> `function:param` of the by-ref `array` parameters {@see cellArrayRefs} made cells */
+    public static array $cellArrayRef = [];
+
+    /**
+     * `function f(array &$t) { $e = &$t; $e = &$e[$k]; }`: one box holds `$t` and what `$e` walks to, so the parameter is
+     * a cell (after the last inference, which types a by-ref `array` parameter an array). The caller checks the `array` hint
+     * ({@see LowerRefs::refArg}). ponytail: a by-ref closure capture keeps its class (refused when an alias disagrees).
+     */
+    public static function cellArrayRefs(Module $m): void
+    {
+        self::$cellArrayRef = [];
+        foreach ($m->functions as $fd) {
+            if (\str_starts_with($fd->name, '__closure_')) {
+                continue;
+            }
+            foreach ($fd->params as $p) {
+                if (self::nullArrayRef($p) || ($p->byRef && $p->arrayHinted && $p->type->isArray() && self::cellAliased($fd->body, $p->name))) {
+                    $p->type = Type::cell();
+                    self::$cellArrayRef[$fd->name . ':' . $p->name] = true;
+                }
+            }
+        }
+    }
+
+    /**
+     * Every `?array &$x` parameter a cell from the start, as a `mixed &$x` is: native `[]` is the null buffer, so only a cell
+     * keeps its null apart from `[]` in the body and in the caller's variable. Before the first inference, so the
+     * callers' variables, elements and properties handed to it are typed for a cell.
+     */
+    public static function nullArrayRefParams(Module $m): void
+    {
+        foreach ($m->functions as $fd) {
+            foreach ($fd->params as $p) {
+                if (self::nullArrayRef($p)) {
+                    $p->type = Type::cell();
+                }
+            }
+        }
+    }
+
+    /** `?array &$x`; not an out parameter (`#[RefOut] ?array &$certs`), which starts null whatever the caller holds. */
+    private static function nullArrayRef(\Compile\Mir\Param $p): bool
+    {
+        return $p->byRef && $p->arrayHinted && !$p->refOut && !$p->variadic && ($p->nullHinted || $p->default instanceof NullConst);
+    }
+
+    /** Does an alias (`$e = &$name`, transitively) share `$name`'s box with a name the front end typed a cell? */
+    private static function cellAliased(Node $body, string $name): bool
+    {
+        $names = RefPlan::aliasNames($body, $name);
+        if (\count($names) < 2) {
+            return false;
+        }
+        /** @var Node[] $stack */
+        $stack = [$body];
+        while ($stack !== []) {
+            $n = \array_pop($stack);
+            if ($n instanceof LoadLocal ? $n->type->kind === Type::KIND_CELL && isset($names[$n->name])
+                : $n instanceof \Compile\Mir\RefAddr_ && $n->lvalue->type->kind === Type::KIND_CELL && isset($names[$n->target])) {
+                return true;
+            }
+            foreach ($n->children() as $c) {
+                $stack[] = $c;
+            }
+        }
+        return false;
     }
 
     public static function eraseUnknownParams(Module $m): bool
@@ -1885,7 +1974,7 @@ trait LowerClosures
             }
             foreach ($invokes as $iv) {
                 if (self::closureOnly($iv->callee, \array_diff_key($locals, $other), $props)) {
-                    self::$closureInvokes[\spl_object_id($iv)] = true;
+                    self::$closureInvokes[MirFixups::note($iv)] = true;
                 }
             }
         }
@@ -1961,7 +2050,7 @@ trait LowerClosures
         return false;
     }
 
-    /** @var array<int, array{0: Node, 1: int, 2: int}> plain locals / raw elements (at address [2], -1 for a local) of the dynamic call being lowered, read back from their temp box */
+    /** @var array<int, array{0: Node, 1: int, 2: int, 3?: int, 4?: int}> plain locals / raw elements (at address [2], -1 for a local) of the dynamic call being lowered, read back from their temp box (only when vreg [3] holds [4]) */
     private array $dynBack = [];
 
     /** A variable argument (a local, or an element / property / static property path) php may bind by reference. */
@@ -1972,6 +2061,57 @@ trait LowerClosures
             $root = $root->array;
         }
         return $root instanceof LoadLocal || $root instanceof \Compile\Mir\PropertyAccess_ || $root instanceof \Compile\Mir\StaticProp_;
+    }
+
+    /** `$cls::$p` on a run-time class: the front end's own ternary chain (`name === C ? C::$p : ... : null`). */
+    private static function staticChoice(Node $a): bool
+    {
+        // the outermost is the front end's desugaring (not source); its nested arms read as spelled
+        if (!($a instanceof \Compile\Mir\Ternary) || $a->source) {
+            return false;
+        }
+        while ($a instanceof \Compile\Mir\Ternary && $a->then !== null && self::unboxed($a->then) instanceof \Compile\Mir\StaticProp_) {
+            $a = self::unboxed($a->else_);
+        }
+        return self::isNull($a);
+    }
+
+    private static function unboxed(Node $n): Node
+    {
+        return $n instanceof \Compile\Mir\Box_ ? $n->value : $n;
+    }
+
+    /**
+     * {@see dynRefArg} of a {@see staticChoice}: the property of the class that matches, by reference; no match raises.
+     * Each typed property is a {@see dynBack} row guarded by the arm that ran.
+     */
+    private function dynRefStatic(int $i, \Compile\Mir\Ternary $a): int
+    {
+        $d = $this->cellMark($this->f->newVreg());
+        // which arm ran: a typed property is written back after the call, on its own arm only
+        $sel = $this->f->newVreg();
+        $this->emit(new LirOp('const', $sel, [], -1));
+        $join = $this->f->newBlock();
+        $arm = 0;
+        for ($n = $a; $n instanceof \Compile\Mir\Ternary; $n = self::unboxed($n->else_)) {
+            $yes = $this->f->newBlock();
+            $no = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$this->expr($n->cond)], 0, true, '', 'ne', $yes->id, $no->id));
+            $this->start($yes);
+            $back = \count($this->dynBack);
+            $this->emit(new LirOp('mov', $d, [$this->dynRefArg($i, self::unboxed($n->then))]));
+            if (\count($this->dynBack) !== $back) {
+                [$ll, $box, $addr] = \array_pop($this->dynBack);
+                $this->emit(new LirOp('const', $sel, [], $arm));
+                $this->dynBack[] = [$ll, $box, $addr, $sel, $arm];
+            }
+            $arm++;
+            $this->br($join);
+            $this->start($no);
+        }
+        $this->raise('Error', $this->lit('Access to undeclared static property'), false);
+        $this->start($join);
+        return $d;
     }
 
     /** May the call `$a` hand back a reference (`function &f()`)? By name for a method; an invoke's target is unknown,
@@ -2000,7 +2140,10 @@ trait LowerClosures
      */
     private function dynRefArg(int $i, Node $a): int
     {
-        if ($a instanceof \Compile\Mir\PropertyAccess_ && self::kind($a->object->type) === 'o' && $this->readonlyProp($this->objClass($a->object), $a->property)) {
+        if ($a instanceof \Compile\Mir\Ternary && self::staticChoice($a)) {
+            return $this->dynRefStatic($i, $a);
+        }
+        if($a instanceof \Compile\Mir\PropertyAccess_ && self::kind($a->object->type) === 'o' && $this->readonlyProp($this->objClass($a->object), $a->property)) {
             // a readonly property: no reference to it can exist, so the value; a target taking it by reference raises
             // ("must be passed by reference" where php says "Cannot modify readonly property")
             return -1;
@@ -2242,7 +2385,7 @@ trait LowerClosures
             $v = $k === 'f' ? $this->asF($c) : $this->expr($c);
             if ($k === 's' && !$this->freshStr($c)) {
                 $this->call(Runtime::RETAIN, [$v], '');
-            } elseif ($k === 'a' && !self::freshArr($c)) {
+            } elseif ($k === 'a' && !$this->freshArr($c)) {
                 $this->call(ArrayRuntime::RETAIN, [$v], '');
             } elseif ($k === 'o' && !$this->freshObj($c) && self::enumOf($c->type) === null) {
                 $this->call(ObjectRuntime::RETAIN, [$v], '');
@@ -2693,11 +2836,19 @@ trait LowerClosures
      * slot through its address, a raw element), converted as php's boundary does; a value of another class raises the
      * retype TypeError (references-m6-plan.md §13 item 4). `$silent`: the exception edge, an exception pending: the
      * same conversion, a retype TypeError taking the pending exception as its `previous` ({@see dynFits}).
-     * @param array<int, array{0: Node, 1: int, 2: int}> $back
+     * @param array<int, array{0: Node, 1: int, 2: int, 3?: int, 4?: int}> $back
      */
     private function dynWriteBack(array $back, bool $silent): void
     {
-        foreach ($back as [$ll, $box, $addr]) {
+        foreach ($back as $row) {
+            [$ll, $box, $addr] = $row;
+            $end = null;
+            if (isset($row[3])) {
+                $do = $this->f->newBlock();
+                $end = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$row[3]], $row[4], true, '', 'eq', $do->id, $end->id));
+                $this->start($do);
+            }
             $v = $this->cellElemRead($this->ldw($box, 0));
             $k = $addr >= 0 ? self::kind($ll->type) : $this->localKind[$ll->name];
             $t = $k === 'c' ? Type::cell() : $ll->type;
@@ -2738,6 +2889,10 @@ trait LowerClosures
             if ($skip !== null) {
                 $this->br($skip);
                 $this->start($skip);
+            }
+            if ($end !== null) {
+                $this->br($end);
+                $this->start($end);
             }
         }
     }
@@ -3067,6 +3222,8 @@ trait LowerClosures
         $mc->line = $n->line;
         $mc->ownLive = $n->ownLive;
         $mc->srcArgc = $n->srcArgc;
+        $mc->argsUnbound = $n->argsUnbound;
+        $mc->packedFixed = $n->packedFixed;
         $this->anyVis = true;
         $r = $this->cellMethodCall($mc);
         $this->anyVis = false;
@@ -3685,7 +3842,8 @@ trait LowerClosures
             }
             $size = MemoryAbi::OBJECT_HEADER_SIZE + 8 * \count($caps);
             $this->ptrData[$sym] = \pack('P', $this->ct->closureId) . \str_repeat("\0", ClassTable::descriptorSize() - 8)
-                . \pack('P', ObjectRuntime::poolClass($size)) . \pack('P', 0) . \pack('P', 0) . \pack('P', 0) . \pack('P', 0);
+                . \pack('P', ObjectRuntime::poolClass($size)) . \pack('P', 0) . \pack('P', 0) . \pack('P', 0) . \pack('P', 0)
+                . \pack('P', self::fccWord(($this->callees['__closure_' . (string)$id] ?? null)?->fccIdentity ?? ''));
             /** @var array<int, string> $rel */
             $rel = [];
             if ($b !== null) {

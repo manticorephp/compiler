@@ -35,20 +35,20 @@ _manticore() {
         '--help[Show this help text]' \
         '-o+[Output path (default a.out)]:path:_files' \
         '--memory=[Memory mode: rc|arena|hybrid (default: $MANTICORE_MEMORY)]:mode:' \
-        '--backend=[Codegen backend: llvm (default) | native (own arm64 / x86_64 backend, no LLVM; subset)]:name:' \
+        '--backend=[Codegen backend: native (default; own arm64 / x86_64 backend, no LLVM) | llvm; libraries are always llvm, and so is a build application that links one unless --backend says otherwise]:name:' \
         '--emit-asm[With --backend=native: emit text assembly and let cc assemble it (cross-checks the encoder); --keep-ir keeps the .s]' \
         '--os=[With --backend=native: target OS, linux (ELF) | darwin (Mach-O); default the host. A foreign OS writes the object at -o and does not link]:name:' \
         '--arch=[With --backend=native: target architecture, arm64 | x86_64; default the host. Darwin links a foreign arch with cc -arch; a foreign arch on Linux writes the object and does not link]:name:' \
-        '-O+[Optimisation level: 0|1|2|3|s|z (default 2)]:level:' \
+        '-O+[LLVM optimisation level: 0|1|2|3|s|z (default 2); the native backend ignores it]:level:' \
         '--prelude[dump-*: include the prelude in the dump]' \
         '--effects[dump-mir: show inferred effects]' \
         '--emit-library[Emit a library object instead of an executable]' \
         '--runtime[With --emit-library: this library is the bundled stdlib]' \
         '--allow-undefined-traps[Cap reachable undeclared classes, functions and constants at a warning (they throw if run); allow undefined-function traps in a library]' \
         '--strip[With --backend=native: the linker drops local symbols and debug sections]' \
-        '--keep-ir[Keep the intermediate .ll files]' \
+        '--keep-ir[Keep the intermediates: LLVM .ll files, or the native object (.s with --emit-asm)]' \
         '--strict=[Comma-separated strict checks: shapes (closed array shapes), analyze]:list:' \
-        '-j+[Parallel clang jobs; 0 = one per core]:n:' \
+        '-j+[Parallel jobs (native workers, or clang jobs under LLVM); 0 = one per core]:n:' \
         '--analyze[Run the analyzer (default)]' \
         '--no-analyze[Skip the analyzer]' \
         '--check[Report every front-end error (parse, lowering, declarations) and stop before type inference and codegen]' \
@@ -66,20 +66,20 @@ _manticore() {
       _arguments \
         '--help[Show this help text]' \
         '--memory=[Memory mode: rc|arena|hybrid (default: $MANTICORE_MEMORY)]:mode:' \
-        '--backend=[Codegen backend: llvm (default) | native (own arm64 / x86_64 backend, no LLVM; subset)]:name:' \
+        '--backend=[Codegen backend: native (default; own arm64 / x86_64 backend, no LLVM) | llvm; libraries are always llvm, and so is a build application that links one unless --backend says otherwise]:name:' \
         '--emit-asm[With --backend=native: emit text assembly and let cc assemble it (cross-checks the encoder); --keep-ir keeps the .s]' \
         '--os=[With --backend=native: target OS, linux (ELF) | darwin (Mach-O); default the host. A foreign OS writes the object at -o and does not link]:name:' \
         '--arch=[With --backend=native: target architecture, arm64 | x86_64; default the host. Darwin links a foreign arch with cc -arch; a foreign arch on Linux writes the object and does not link]:name:' \
-        '-O+[Optimisation level: 0|1|2|3|s|z (default 2)]:level:' \
+        '-O+[LLVM optimisation level: 0|1|2|3|s|z (default 2); the native backend ignores it]:level:' \
         '--prelude[dump-*: include the prelude in the dump]' \
         '--effects[dump-mir: show inferred effects]' \
         '--emit-library[Emit a library object instead of an executable]' \
         '--runtime[With --emit-library: this library is the bundled stdlib]' \
         '--allow-undefined-traps[Cap reachable undeclared classes, functions and constants at a warning (they throw if run); allow undefined-function traps in a library]' \
         '--strip[With --backend=native: the linker drops local symbols and debug sections]' \
-        '--keep-ir[Keep the intermediate .ll files]' \
+        '--keep-ir[Keep the intermediates: LLVM .ll files, or the native object (.s with --emit-asm)]' \
         '--strict=[Comma-separated strict checks: shapes (closed array shapes), analyze]:list:' \
-        '-j+[Parallel clang jobs; 0 = one per core]:n:' \
+        '-j+[Parallel jobs (native workers, or clang jobs under LLVM); 0 = one per core]:n:' \
         '--libs-only[Build library targets and stop (cold seed)]' \
         '--apps-only[Build application targets only]' \
         '--no-analyze[Accepted for compile parity; build does not run the analyzer]' \
@@ -96,20 +96,20 @@ _manticore() {
         '--help[Show this help text]' \
         '-o+[Output path (default a.out)]:path:_files' \
         '--memory=[Memory mode: rc|arena|hybrid (default: $MANTICORE_MEMORY)]:mode:' \
-        '--backend=[Codegen backend: llvm (default) | native (own arm64 / x86_64 backend, no LLVM; subset)]:name:' \
+        '--backend=[Codegen backend: native (default; own arm64 / x86_64 backend, no LLVM) | llvm; libraries are always llvm, and so is a build application that links one unless --backend says otherwise]:name:' \
         '--emit-asm[With --backend=native: emit text assembly and let cc assemble it (cross-checks the encoder); --keep-ir keeps the .s]' \
         '--os=[With --backend=native: target OS, linux (ELF) | darwin (Mach-O); default the host. A foreign OS writes the object at -o and does not link]:name:' \
         '--arch=[With --backend=native: target architecture, arm64 | x86_64; default the host. Darwin links a foreign arch with cc -arch; a foreign arch on Linux writes the object and does not link]:name:' \
-        '-O+[Optimisation level: 0|1|2|3|s|z (default 2)]:level:' \
+        '-O+[LLVM optimisation level: 0|1|2|3|s|z (default 2); the native backend ignores it]:level:' \
         '--prelude[dump-*: include the prelude in the dump]' \
         '--effects[dump-mir: show inferred effects]' \
         '--emit-library[Emit a library object instead of an executable]' \
         '--runtime[With --emit-library: this library is the bundled stdlib]' \
         '--allow-undefined-traps[Cap reachable undeclared classes, functions and constants at a warning (they throw if run); allow undefined-function traps in a library]' \
         '--strip[With --backend=native: the linker drops local symbols and debug sections]' \
-        '--keep-ir[Keep the intermediate .ll files]' \
+        '--keep-ir[Keep the intermediates: LLVM .ll files, or the native object (.s with --emit-asm)]' \
         '--strict=[Comma-separated strict checks: shapes (closed array shapes), analyze]:list:' \
-        '-j+[Parallel clang jobs; 0 = one per core]:n:' \
+        '-j+[Parallel jobs (native workers, or clang jobs under LLVM); 0 = one per core]:n:' \
         '*:file:_files'
       ;;
     dump-ast)
@@ -117,20 +117,20 @@ _manticore() {
         '--help[Show this help text]' \
         '-o+[Output path (default a.out)]:path:_files' \
         '--memory=[Memory mode: rc|arena|hybrid (default: $MANTICORE_MEMORY)]:mode:' \
-        '--backend=[Codegen backend: llvm (default) | native (own arm64 / x86_64 backend, no LLVM; subset)]:name:' \
+        '--backend=[Codegen backend: native (default; own arm64 / x86_64 backend, no LLVM) | llvm; libraries are always llvm, and so is a build application that links one unless --backend says otherwise]:name:' \
         '--emit-asm[With --backend=native: emit text assembly and let cc assemble it (cross-checks the encoder); --keep-ir keeps the .s]' \
         '--os=[With --backend=native: target OS, linux (ELF) | darwin (Mach-O); default the host. A foreign OS writes the object at -o and does not link]:name:' \
         '--arch=[With --backend=native: target architecture, arm64 | x86_64; default the host. Darwin links a foreign arch with cc -arch; a foreign arch on Linux writes the object and does not link]:name:' \
-        '-O+[Optimisation level: 0|1|2|3|s|z (default 2)]:level:' \
+        '-O+[LLVM optimisation level: 0|1|2|3|s|z (default 2); the native backend ignores it]:level:' \
         '--prelude[dump-*: include the prelude in the dump]' \
         '--effects[dump-mir: show inferred effects]' \
         '--emit-library[Emit a library object instead of an executable]' \
         '--runtime[With --emit-library: this library is the bundled stdlib]' \
         '--allow-undefined-traps[Cap reachable undeclared classes, functions and constants at a warning (they throw if run); allow undefined-function traps in a library]' \
         '--strip[With --backend=native: the linker drops local symbols and debug sections]' \
-        '--keep-ir[Keep the intermediate .ll files]' \
+        '--keep-ir[Keep the intermediates: LLVM .ll files, or the native object (.s with --emit-asm)]' \
         '--strict=[Comma-separated strict checks: shapes (closed array shapes), analyze]:list:' \
-        '-j+[Parallel clang jobs; 0 = one per core]:n:' \
+        '-j+[Parallel jobs (native workers, or clang jobs under LLVM); 0 = one per core]:n:' \
         '--tolerant[Recover from syntax errors; print the tree and every error]' \
         '--ranges[Print spans as start-end ranges]' \
         '--names[Print the written-name table instead of the tree]' \
@@ -144,20 +144,20 @@ _manticore() {
         '--help[Show this help text]' \
         '-o+[Output path (default a.out)]:path:_files' \
         '--memory=[Memory mode: rc|arena|hybrid (default: $MANTICORE_MEMORY)]:mode:' \
-        '--backend=[Codegen backend: llvm (default) | native (own arm64 / x86_64 backend, no LLVM; subset)]:name:' \
+        '--backend=[Codegen backend: native (default; own arm64 / x86_64 backend, no LLVM) | llvm; libraries are always llvm, and so is a build application that links one unless --backend says otherwise]:name:' \
         '--emit-asm[With --backend=native: emit text assembly and let cc assemble it (cross-checks the encoder); --keep-ir keeps the .s]' \
         '--os=[With --backend=native: target OS, linux (ELF) | darwin (Mach-O); default the host. A foreign OS writes the object at -o and does not link]:name:' \
         '--arch=[With --backend=native: target architecture, arm64 | x86_64; default the host. Darwin links a foreign arch with cc -arch; a foreign arch on Linux writes the object and does not link]:name:' \
-        '-O+[Optimisation level: 0|1|2|3|s|z (default 2)]:level:' \
+        '-O+[LLVM optimisation level: 0|1|2|3|s|z (default 2); the native backend ignores it]:level:' \
         '--prelude[dump-*: include the prelude in the dump]' \
         '--effects[dump-mir: show inferred effects]' \
         '--emit-library[Emit a library object instead of an executable]' \
         '--runtime[With --emit-library: this library is the bundled stdlib]' \
         '--allow-undefined-traps[Cap reachable undeclared classes, functions and constants at a warning (they throw if run); allow undefined-function traps in a library]' \
         '--strip[With --backend=native: the linker drops local symbols and debug sections]' \
-        '--keep-ir[Keep the intermediate .ll files]' \
+        '--keep-ir[Keep the intermediates: LLVM .ll files, or the native object (.s with --emit-asm)]' \
         '--strict=[Comma-separated strict checks: shapes (closed array shapes), analyze]:list:' \
-        '-j+[Parallel clang jobs; 0 = one per core]:n:' \
+        '-j+[Parallel jobs (native workers, or clang jobs under LLVM); 0 = one per core]:n:' \
         '--deep[Also run the compiler'\''s MIR type passes (heavier)]' \
         '--json[Machine-readable output]' \
         '--baseline=[Suppress findings listed in this baseline file]:path:_files' \
@@ -170,20 +170,20 @@ _manticore() {
         '--help[Show this help text]' \
         '-o+[Output path (default a.out)]:path:_files' \
         '--memory=[Memory mode: rc|arena|hybrid (default: $MANTICORE_MEMORY)]:mode:' \
-        '--backend=[Codegen backend: llvm (default) | native (own arm64 / x86_64 backend, no LLVM; subset)]:name:' \
+        '--backend=[Codegen backend: native (default; own arm64 / x86_64 backend, no LLVM) | llvm; libraries are always llvm, and so is a build application that links one unless --backend says otherwise]:name:' \
         '--emit-asm[With --backend=native: emit text assembly and let cc assemble it (cross-checks the encoder); --keep-ir keeps the .s]' \
         '--os=[With --backend=native: target OS, linux (ELF) | darwin (Mach-O); default the host. A foreign OS writes the object at -o and does not link]:name:' \
         '--arch=[With --backend=native: target architecture, arm64 | x86_64; default the host. Darwin links a foreign arch with cc -arch; a foreign arch on Linux writes the object and does not link]:name:' \
-        '-O+[Optimisation level: 0|1|2|3|s|z (default 2)]:level:' \
+        '-O+[LLVM optimisation level: 0|1|2|3|s|z (default 2); the native backend ignores it]:level:' \
         '--prelude[dump-*: include the prelude in the dump]' \
         '--effects[dump-mir: show inferred effects]' \
         '--emit-library[Emit a library object instead of an executable]' \
         '--runtime[With --emit-library: this library is the bundled stdlib]' \
         '--allow-undefined-traps[Cap reachable undeclared classes, functions and constants at a warning (they throw if run); allow undefined-function traps in a library]' \
         '--strip[With --backend=native: the linker drops local symbols and debug sections]' \
-        '--keep-ir[Keep the intermediate .ll files]' \
+        '--keep-ir[Keep the intermediates: LLVM .ll files, or the native object (.s with --emit-asm)]' \
         '--strict=[Comma-separated strict checks: shapes (closed array shapes), analyze]:list:' \
-        '-j+[Parallel clang jobs; 0 = one per core]:n:' \
+        '-j+[Parallel jobs (native workers, or clang jobs under LLVM); 0 = one per core]:n:' \
         '*:file:_files'
       ;;
     dump-llvm-mir)
@@ -191,20 +191,20 @@ _manticore() {
         '--help[Show this help text]' \
         '-o+[Output path (default a.out)]:path:_files' \
         '--memory=[Memory mode: rc|arena|hybrid (default: $MANTICORE_MEMORY)]:mode:' \
-        '--backend=[Codegen backend: llvm (default) | native (own arm64 / x86_64 backend, no LLVM; subset)]:name:' \
+        '--backend=[Codegen backend: native (default; own arm64 / x86_64 backend, no LLVM) | llvm; libraries are always llvm, and so is a build application that links one unless --backend says otherwise]:name:' \
         '--emit-asm[With --backend=native: emit text assembly and let cc assemble it (cross-checks the encoder); --keep-ir keeps the .s]' \
         '--os=[With --backend=native: target OS, linux (ELF) | darwin (Mach-O); default the host. A foreign OS writes the object at -o and does not link]:name:' \
         '--arch=[With --backend=native: target architecture, arm64 | x86_64; default the host. Darwin links a foreign arch with cc -arch; a foreign arch on Linux writes the object and does not link]:name:' \
-        '-O+[Optimisation level: 0|1|2|3|s|z (default 2)]:level:' \
+        '-O+[LLVM optimisation level: 0|1|2|3|s|z (default 2); the native backend ignores it]:level:' \
         '--prelude[dump-*: include the prelude in the dump]' \
         '--effects[dump-mir: show inferred effects]' \
         '--emit-library[Emit a library object instead of an executable]' \
         '--runtime[With --emit-library: this library is the bundled stdlib]' \
         '--allow-undefined-traps[Cap reachable undeclared classes, functions and constants at a warning (they throw if run); allow undefined-function traps in a library]' \
         '--strip[With --backend=native: the linker drops local symbols and debug sections]' \
-        '--keep-ir[Keep the intermediate .ll files]' \
+        '--keep-ir[Keep the intermediates: LLVM .ll files, or the native object (.s with --emit-asm)]' \
         '--strict=[Comma-separated strict checks: shapes (closed array shapes), analyze]:list:' \
-        '-j+[Parallel clang jobs; 0 = one per core]:n:' \
+        '-j+[Parallel jobs (native workers, or clang jobs under LLVM); 0 = one per core]:n:' \
         '*:file:_files'
       ;;
     split-ir)
@@ -217,20 +217,20 @@ _manticore() {
         '--help[Show this help text]' \
         '-o+[Output path (default a.out)]:path:_files' \
         '--memory=[Memory mode: rc|arena|hybrid (default: $MANTICORE_MEMORY)]:mode:' \
-        '--backend=[Codegen backend: llvm (default) | native (own arm64 / x86_64 backend, no LLVM; subset)]:name:' \
+        '--backend=[Codegen backend: native (default; own arm64 / x86_64 backend, no LLVM) | llvm; libraries are always llvm, and so is a build application that links one unless --backend says otherwise]:name:' \
         '--emit-asm[With --backend=native: emit text assembly and let cc assemble it (cross-checks the encoder); --keep-ir keeps the .s]' \
         '--os=[With --backend=native: target OS, linux (ELF) | darwin (Mach-O); default the host. A foreign OS writes the object at -o and does not link]:name:' \
         '--arch=[With --backend=native: target architecture, arm64 | x86_64; default the host. Darwin links a foreign arch with cc -arch; a foreign arch on Linux writes the object and does not link]:name:' \
-        '-O+[Optimisation level: 0|1|2|3|s|z (default 2)]:level:' \
+        '-O+[LLVM optimisation level: 0|1|2|3|s|z (default 2); the native backend ignores it]:level:' \
         '--prelude[dump-*: include the prelude in the dump]' \
         '--effects[dump-mir: show inferred effects]' \
         '--emit-library[Emit a library object instead of an executable]' \
         '--runtime[With --emit-library: this library is the bundled stdlib]' \
         '--allow-undefined-traps[Cap reachable undeclared classes, functions and constants at a warning (they throw if run); allow undefined-function traps in a library]' \
         '--strip[With --backend=native: the linker drops local symbols and debug sections]' \
-        '--keep-ir[Keep the intermediate .ll files]' \
+        '--keep-ir[Keep the intermediates: LLVM .ll files, or the native object (.s with --emit-asm)]' \
         '--strict=[Comma-separated strict checks: shapes (closed array shapes), analyze]:list:' \
-        '-j+[Parallel clang jobs; 0 = one per core]:n:' \
+        '-j+[Parallel jobs (native workers, or clang jobs under LLVM); 0 = one per core]:n:' \
         '*:file:_files'
       ;;
     version)

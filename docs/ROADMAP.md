@@ -94,12 +94,15 @@ link it only in programs that use it; where php warns and carries on, Manticore 
 
 ## 3. Compile time and memory
 
-Reference point: compiling symfony-demo (79k functions, 1.1 GB of LLVM IR) takes about
+Reference point (LLVM backend): compiling symfony-demo (79k functions, 1.1 GB of LLVM IR) takes about
 33 minutes and 4.7 GiB at peak. The compiler rebuilds itself in 1–2 minutes.
 
 - [x] Compiler self-build peak memory cut from 4.1 GB to ~0.5 GB (escape analysis by SCC)
 - [x] Dynamic-name calls dispatch through a table instead of a comparison chain
       (−12 % IR, −31 % build time)
+- [x] Native arm64 / x86_64 backend ([design](design/native/backend.md)), default for `compile` / `build`
+- [ ] Verify the native backend on Linux
+- [ ] Native library builds (`--emit-library`, user libraries); LLVM is planned for removal later
 - [x] Content-addressed object cache for split builds
 - [x] Shared generics: large prelude bodies compiled once per variant and reused across
       programs (`docs/design/shared-generics.md`); warm-cache compile CPU −57 % on the AOT
@@ -166,8 +169,6 @@ Known semantic gaps in detail: [`gaps.md`](gaps.md).
 
 ## Not planned
 
-- A custom machine-code backend — LLVM is the healthiest component; the real costs are in
-  the middle end ([rationale](design/backend-and-build-strategy.md)).
 - C extensions, PECL, `php.ini`. Native libraries come in through FFI and manifest targets.
 - Emulating Zend warnings: where php warns and continues, Manticore throws.
 

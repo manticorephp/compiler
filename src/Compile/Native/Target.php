@@ -22,9 +22,22 @@ final class Target
         self::$x64 = $on;
     }
 
+    /**
+     * Prefix of an external symbol an `#[Ffi\\Weak]` binding references: a weak undefined symbol, 0 when no linked library
+     * has it (an older ICU).
+     */
+    public const WEAK = 'weak:';
+
+    /** `$sym` without {@see WEAK}. */
+    public static function plain(string $sym): string
+    {
+        return \str_starts_with($sym, self::WEAK) ? \substr($sym, \strlen(self::WEAK)) : $sym;
+    }
+
     /** Object-file name of a global symbol: Mach-O prefixes `_`, ELF does not. */
     public static function sym(string $name): string
     {
+        $name = self::plain($name);
         return self::$linux ? $name : '_' . $name;
     }
 
@@ -52,19 +65,28 @@ final class Target
         return self::$linux ? 1 : 6;
     }
 
+    /** 100 ms in the echo tick's clock units: ns, but mach ticks (24 MHz) on Darwin arm64. */
+    public static function out100ms(): int
+    {
+        return self::$linux || self::$x64 ? 100000000 : 2400000;
+    }
+
     /**
      * Does the target's libc lack C symbol `$sym`? Only the OS-specific ones `#[Ffi\\Weak]` bindings name: their callers
      * test the OS first (io_poll's backends, the signal watch), so a call the target cannot link is never reached.
      */
     public static function lacks(string $sym): bool
     {
-        return \in_array($sym, self::$linux ? ['kqueue', 'kevent', '__error'] : ['epoll_create1', 'epoll_ctl', 'epoll_wait', 'signalfd', 'sendfile64', '__errno_location'], true);
+        return \in_array($sym, self::$linux ? ['kqueue', 'kevent', '__error', 'malloc_zone_statistics'] : ['epoll_create1', 'epoll_ctl', 'epoll_wait', 'signalfd', 'sendfile64', '__errno_location'], true);
     }
 
-    /** getrusage ru_maxrss unit: bytes on Darwin, KiB on Linux. */
-    public static function maxrssScale(): int
+    /**
+     * The C symbol to reference for `$sym`. musl links no `sendfile64` (the native object's reference is strong), and on
+     * 64-bit Linux `sendfile` is the same function on both libcs.
+     */
+    public static function linkName(string $sym): string
     {
-        return self::$linux ? 1024 : 1;
+        return self::$linux && $sym === 'sendfile64' ? 'sendfile' : $sym;
     }
 
     public static function encoder(): CodeEncoder

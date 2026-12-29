@@ -36,17 +36,33 @@ final class MirFixups
     /** @var array<int, string> a field read of a parameter {@see shapeParams} re-typed (spl_object_id): the shape its error names */
     public static array $shapeWhere = [];
 
+    /** @var Node[] the nodes {@see note} gave a key to */
+    public static array $noted = [];
+
+    /**
+     * The key of `$n` in a map that outlives its body: its spl_object_id, with the node kept alive until the lowering
+     * ends. A body is released once lowered ({@see Lower::releaseMir}), and a node the lowering makes afterwards would
+     * take the freed id and answer to the stale entry.
+     */
+    public static function note(Node $n): int
+    {
+        self::$noted[] = $n;
+        return \spl_object_id($n);
+    }
+
     public static function run(Module $m): void
     {
         $fe = 0;
         /** @var ?ClassTable $ct */
         $ct = null;
+        Lower::cellArrayRefs($m);
         self::noValueReturns($m);
         self::erasedFuncArgs($m);
         ClassTable::$throwableStr = false;
         ReflData::$lits = [];
         self::reflectScan($m);
         self::$rebinds = false;
+        self::$noted = [];
         self::$quietReads = [];
         self::$shapeWhere = [];
         /** @var array<int, int> $lateThis closure id → index of its untyped `$this` capture */
@@ -1078,10 +1094,25 @@ final class MirFixups
         $fields = [];
         /** @var array<int, bool> $memOps loads a memory op names (spl_object_id): no read of the value */
         $memOps = [];
+        /** @var array<string, bool> $kept locals whose whole value is stored, returned or captured: the holder was typed
+         *  with the shape's element, so the buffer must really have it */
+        $kept = [];
         /** @var Node[] $st */
         $st = [$fd->body];
         while ($st !== []) {
             $x = \array_pop($st);
+            $k = $x->kind;
+            if ($k === Node::KIND_ARRAY_LIT || $k === Node::KIND_STORE_LOCAL || $k === Node::KIND_STORE_ELEMENT
+                || $k === Node::KIND_STORE_PROPERTY || $k === Node::KIND_STORE_STATIC_PROP || $k === Node::KIND_RETURN
+                || $k === Node::KIND_CLOSURE) {
+                $holders = $x->children();
+                if ($x instanceof \Compile\Mir\ArrayLit) {
+                    foreach ($x->elements as $el) { $holders[] = $el->value; }
+                }
+                foreach ($holders as $c) {
+                    if ($c instanceof LoadLocal) { $kept[$c->name] = true; }
+                }
+            }
             if ($x instanceof StoreLocal) {
                 $written[$x->name] = true;
             } elseif ($x instanceof \Compile\Mir\Unset_) {
@@ -1166,6 +1197,7 @@ final class MirFixups
                 if (!$bad) {
                     // a shape: any read but a foreach walk (its value var keeps the field-blind element)
                     $shape = $orig[$nm]->isShape();
+                    $bad = $shape && isset($kept[$nm]);
                     foreach ($loads[$nm] ?? [] as $l) {
                         if (isset($memOps[\spl_object_id($l)])) {
                             continue;
@@ -1189,7 +1221,7 @@ final class MirFixups
         foreach ($fields as $x) {
             $nm = $x->array instanceof LoadLocal ? $x->array->name : '';
             if (isset($erase[$nm])) {
-                self::$shapeWhere[\spl_object_id($x)] = $orig[$nm]->phpString();
+                self::$shapeWhere[self::note($x)] = $orig[$nm]->phpString();
             }
         }
         foreach ($fd->params as $p) {
@@ -1210,7 +1242,7 @@ final class MirFixups
         if (!$t->isArray() || $t->element === null || $t->element->kind === Type::KIND_CELL) {
             return null;
         }
-        if ($t->isShape()) {
+        if ($t->isShape() && $t->declared) {
             return $t->isAssoc() ? Type::assoc(Type::string_(), Type::cell()) : Type::vec(Type::cell());
         }
         $e = self::shapeErased($t->element);
@@ -1362,7 +1394,7 @@ final class MirFixups
                         $arms[] = $t->then;
                     }
                 } elseif ($t instanceof \Compile\Mir\PropertyAccess_ && ($t === $st->value || ($t->object instanceof LoadLocal && \str_starts_with($t->object->name, '__ns_')))) {
-                    self::$quietReads[\spl_object_id($t)] = true;
+                    self::$quietReads[self::note($t)] = true;
                 }
             }
         }

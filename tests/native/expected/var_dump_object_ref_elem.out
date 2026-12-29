@@ -1,0 +1,52 @@
+array(2) {
+  ["x"]=>
+  &string(1) "a"
+  ["y"]=>
+  string(1) "b"
+}
+array(2) {
+  [1]=>
+  &string(1) "b"
+  [2]=>
+  string(1) "c"
+}
+object(A)#1 (2) {
+  ["l"]=>
+  array(2) {
+    [0]=>
+    &string(1) "a"
+    [1]=>
+    string(1) "b"
+  }
+  ["u"]=>
+  array(2) {
+    [0]=>
+    &string(1) "a"
+    [1]=>
+    string(1) "b"
+  }
+}
+array(2) {
+  [0]=>
+  &string(1) "a"
+  [1]=>
+  string(1) "b"
+}
+array(1) {
+  [0]=>
+  &string(1) "a"
+}
+object(A)#1 (2) {
+  ["l"]=>
+  array(1) {
+    [0]=>
+    &string(1) "a"
+  }
+  ["u"]=>
+  array(2) {
+    [0]=>
+    &string(1) "a"
+    [1]=>
+    string(1) "b"
+  }
+}

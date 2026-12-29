@@ -17,14 +17,21 @@ array header §4.1, REF box, cells).
 
 ## 2. Design
 
-**Nodes are objects** (classes, closures — natively a closure is an object — and nothing else). Every object carries
+**Nodes are objects** (classes, closures — natively a closure is an object) **and shared arrays**. Every object carries
 the `MemoryAbi` rc word (rc low 32 bits signed, colour bits 56–60, buffered bit 63, root slot bits 32–55), so the
 collector's state lives where the LLVM path keeps it and no layout changes.
 
-**Containers are transparent edges.** An array buffer, a REF box (a by-ref capture or a REF cell) has no colour bits.
-When the collector meets one from a node's slot and the container's count is exactly 1 — the slot is its only holder —
-the container's counted elements are that node's children; with a count above 1 (shared, COW) it is not entered, so
-whatever it reaches keeps an external count and survives (a leak, never a premature free). Arena arrays, the immortal
+**A container held once is a transparent edge.** When the collector meets an array buffer or a REF box (a by-ref
+capture or a REF cell) from a node's slot and its count is exactly 1 — the slot is its only holder — its counted
+elements are that node's children. A REF box with a count above 1 is not entered, so whatever it reaches keeps an
+external count and survives (a leak, never a premature free).
+
+**A shared array (COW, count above 1) is a node**, as in php: a collection's elements and its snapshot are one buffer
+two slots hold (Doctrine's `PersistentCollection`), and an entity its elements point back to was never freed while the
+buffer was not entered. Its trial count and colour live in its own rc word, the colour in the bits an object's word
+keeps it in, for the length of one pass: `nrt_cc_sh` lists the coloured buffers, and the pass clears them before it
+returns, so no destructor, drop or COW test sees one. It is never garbage itself: the drops of its dead holders free
+it. A buffer of scalars or strings has no edges and is skipped by its hint. Arena arrays, the immortal
 empty array and static boxes are never entered. An object reached through a cell is a node only when its tag word is
 `RC_TAG_MAGIC` (enum singletons and markers are skipped).
 
@@ -65,7 +72,7 @@ next `gc_collect_cycles()` (the allocation helpers stay nothrow; php raises it a
 `gc_collect_cycles()` raises what its destructors threw (the first, later ones chained as its previous) after it.
 
 **Not traversed** (their cycles leak, as before): generators (no edge table), `Manticore\Ds` / `SplFixedArray`
-buffers (natively a handle into a static PHP registry, so the elements are held by a root), shared containers.
+buffers (natively a handle into a static PHP registry, so the elements are held by a root), shared REF boxes.
 
 ## 3. Cost
 
@@ -87,7 +94,7 @@ runs there). Generations (LLVM's old/young buffers) are not ported.
 ## 4. Limits
 
 - **A cycle whose last external reference was an array or a shared buffer** is found only once one of its objects is
-  decremented again: arrays carry no colour bits, so an array decrement roots nothing (a REF box decrement roots its
+  decremented again: an array decrement roots nothing (a REF box decrement roots its
   object value). php buffers arrays as roots too.
 - `Manticore\Ds` / `SplFixedArray` cycles (`ds_vec_cycle_leak`, `ds_map_cycle_leak`, `splfixed_cycle_leak`): natively
   the elements live in a static PHP registry (`Buf.php`, `HMap.php` twins), which is an external holder. The path is

@@ -39,20 +39,22 @@ final class Checks
         return new Result(Result::WARN, 'install', \Cli\Install::owner(\Manticore\self_dir()), 'update it with that installer');
     }
 
+    /** Only libraries and `--backend=llvm` run clang, so its absence is a warning. */
     public static function clang(): Result
     {
+        $need = ' (needed for libraries and --backend=llvm)';
         if (self::which('clang') === '') {
-            return new Result(Result::FAIL, 'clang', 'not found', self::installHint());
+            return new Result(Result::WARN, 'clang', 'not found' . $need, self::installHint());
         }
         $text = self::out('clang --version');
         $nl = \strpos($text, "\n");
         $line = $nl === false ? $text : \substr($text, 0, $nl);
         $m = [];
         if (\preg_match('/version (\d+)/', $line, $m) !== 1) {
-            return new Result(Result::FAIL, 'clang', 'cannot parse `' . $line . '`', 'need clang >= 15');
+            return new Result(Result::WARN, 'clang', 'cannot parse `' . $line . '`' . $need, 'need clang >= 15');
         }
         if ((int)$m[1] < 15) {
-            return new Result(Result::FAIL, 'clang', $line . ': needs >= 15 (opaque-pointer IR)', 'install clang >= 15');
+            return new Result(Result::WARN, 'clang', $line . ': needs >= 15 (opaque-pointer IR)' . $need, 'install clang >= 15');
         }
         return new Result(Result::OK, 'clang', $line);
     }
@@ -74,6 +76,8 @@ final class Checks
             'stdlib object' => \Manticore\find_stdlib_object(),
             'stdlib signature' => \Manticore\find_stdlib_sig(),
             'prelude' => \Manticore\find_prelude_src('array_fns.php') === '' ? '' : 'found',
+            'native prelude' => \Manticore\find_prelude_path('native/math.php'),
+            'stdlib sources' => \Compile\Native\StdlibSource::sourceDir(),
         ];
         $res = [];
         foreach ($items as $name => $path) {

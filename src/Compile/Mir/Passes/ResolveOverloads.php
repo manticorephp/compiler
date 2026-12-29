@@ -39,6 +39,15 @@ final class ResolveOverloads implements Pass
     /** @var array<string, \Compile\Mir\ClassDef> */
     private array $classes = [];
 
+    /** @var array<string, true> method functions a subclass also declares while private in their class */
+    private array $privates = [];
+
+    /** The class of the method being visited, '' in a function or closure. */
+    private string $scope = '';
+
+    /** The visited function's late-static-binding suffix (`__lsbC`), or ''. */
+    private string $lsb = '';
+
     public function name(): string { return self::NAME; }
 
     /** @return string[] */
@@ -53,20 +62,26 @@ final class ResolveOverloads implements Pass
             if ($fn->overloadOf === '') { continue; }
             $this->overloads[$fn->overloadOf][] = $fn;
         }
-        if ($this->overloads !== [] || $this->claimed !== []) {
-            $this->classes = $module->classes;
+        $this->classes = $module->classes;
+        $this->privates = $this->shadowedPrivates();
+        if ($this->overloads !== [] || $this->claimed !== [] || $this->privates !== []) {
             foreach ($module->functions as $fn) {
                 // The canonical body and the overloads themselves call each
                 // other by name on purpose; leave their calls as written. An
                 // erased thunk checks its claimed args itself.
                 if ($fn->overloadOf !== '' || isset($this->overloads[$fn->name])) { continue; }
                 if (\str_ends_with($fn->name, '$erased')) { continue; }
+                $cut = (int)\strpos($fn->name, '__');
+                $this->scope = $cut > 0 ? \substr($fn->name, 0, $cut) : '';
+                $p = \strpos($fn->name, '__lsb');
+                $this->lsb = $p === false ? '' : \substr($fn->name, $p);
                 $this->visit($fn->body);
             }
         }
         $this->overloads = [];
         $this->claimed = [];
         $this->classes = [];
+        $this->privates = [];
         $module->markPassApplied(self::NAME);
         return $module;
     }
@@ -82,7 +97,46 @@ final class ResolveOverloads implements Pass
     private function resolveClaim(MethodCall_ $mc): void
     {
         $route = self::claimRoute($mc, $this->claimed, $this->classes);
+        if ($route === '') { $route = $this->privateRoute($mc); }
         if ($route !== '') { $mc->direct = $route; }
+    }
+
+    /**
+     * A call from class S on an object that is an S, where S declares the method private, runs S's method whatever the
+     * object's class declares under that name: it is bound here, not dispatched.
+     */
+    private function privateRoute(MethodCall_ $mc): string
+    {
+        $fn = $this->scope . '__' . $mc->method;
+        if (!isset($this->privates[$fn]) || $mc->object->type->kind !== Type::KIND_OBJ) { return ''; }
+        $c = $mc->object->type->class ?? '';
+        for ($g = 0; $g < 64 && $c !== '' && $c !== $this->scope; $g = $g + 1) {
+            $c = isset($this->classes[$c]) ? $this->classes[$c]->parent : '';
+        }
+        if ($c === '') { return ''; }
+        return isset($this->privates[$fn . $this->lsb]) ? $fn . $this->lsb : $fn;
+    }
+
+    /**
+     * `S__m` (and its late-static-binding copies) for each private instance method `m` of S that a subclass declares too.
+     *
+     * @return array<string, true>
+     */
+    private function shadowedPrivates(): array
+    {
+        $out = [];
+        foreach ($this->classes as $cd) {
+            foreach ($cd->methodMeta as $name => $mm) {
+                if ($mm->declaringClass !== $cd->name) { continue; }
+                $c = $cd->parent;
+                for ($g = 0; $g < 64 && $c !== '' && isset($this->classes[$c]); $g = $g + 1) {
+                    $m = $this->classes[$c]->methodMeta[$name] ?? null;
+                    if ($m !== null && $m->declaringClass === $c && $m->visibility === 'private' && !$m->isStatic) { $out[$c . '__' . $m->name] = true; }
+                    $c = $this->classes[$c]->parent;
+                }
+            }
+        }
+        return $out;
     }
 
     /**
