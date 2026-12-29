@@ -59,6 +59,8 @@ final class StdlibSource
     private int $nNative = 0;
     /** The library whose functions the program calls instead of compiling them */
     private ?PrebuiltStdlib $prebuilt = null;
+    /** @var array<int, string[]> {@see demand} */
+    private array $demanded = [];
     /** @var array<string, int[]> like byName, for the prelude's units (kind `p`: dependencies only, no text) */
     private array $pByName = [];
 
@@ -567,6 +569,10 @@ final class StdlibSource
     /** The demand keys of a published unit: what the adapters its code needs name, the classes its code does. @return string[] */
     private function demand(int $u): array
     {
+        // (a body is reached once, a unit walked in every round)
+        if (isset($this->demanded[$u])) {
+            return $this->demanded[$u];
+        }
         /** @var array<string, bool> $keys */
         $keys = [];
         foreach ($this->prebuilt->take($this->unitKey($u), $keys) as $k) {
@@ -588,7 +594,7 @@ final class StdlibSource
                 }
             }
         }
-        return \array_map(\strval(...), \array_keys($keys));
+        return $this->demanded[$u] = \array_map(\strval(...), \array_keys($keys));
     }
 
     /**
@@ -822,8 +828,8 @@ final class StdlibSource
             $own[\strtolower($c->fqn())] = true;
         }
         foreach (PrebuiltStdlib::$building ? NativeLib::$bodies : [] as $fn => $_) {
-            // (one body in the program, which has the prelude's)
-            if ($lib->inPrelude(\strtolower((string)$fn))) {
+            // (one body in the program, which has the prelude's; one a builtin replaces is called by nobody)
+            if ($lib->inPrelude(\strtolower((string)$fn)) || \str_starts_with((string)$fn, '__mc_hmap_') || NbufRuntime::op((string)$fn) !== '') {
                 unset($own[\strtolower((string)$fn)], NativeLib::$bodies[$fn]);
             }
         }
