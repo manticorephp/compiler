@@ -43,8 +43,9 @@ manticore build --libs-only  # build only the library targets, skip apps
 
 Libraries are built by the native backend, without LLVM: the `.o` holds the library's own code, and the
 application linking it supplies the runtime and the stdlib. The application may extend the library's
-classes and implement its interfaces. The native backend cannot hold traits, generic classes, property
-hooks, generators, a return by reference, `func_get_args()` or a class, method or property named at run
+classes and implement its interfaces. A library may name other libraries in a `"libraries"` list of its own; the application
+must link them too. The native backend cannot hold traits, generic classes, property
+hooks, generators, a return by reference, `func_get_args()` or a static member of a class named at run
 time in a library yet (all of it: [`design/native/libraries.md`](design/native/libraries.md)). `build` then compiles all the manifest's libraries, and the applications linking
 them, with LLVM and prints the reason; with an explicit `--backend=native` it is an error and the previous
 `.o` / `.sig` pair stays. One application never mixes objects of the two backends. The bundled stdlib's
