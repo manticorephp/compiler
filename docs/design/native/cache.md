@@ -268,3 +268,25 @@ cold. `Native\BackendId`:
 - **What still starts cold**: an edit that changes backend code, and an edit elsewhere that changes the code the backend
   shares: a class added (ids shift), a reference-counted property added (the class's drop function), a stdlib function
   the backend calls.
+
+**Measured**, self-compile (`compile --backend=native --no-analyze src`), macOS arm64, 10 cores, shared machine (load 20–60; CPU
+time is the steadier number). `--no-cache` and warm binaries are byte-identical (same sha1).
+
+| | wall | user CPU |
+|---|---|---|
+| `-j 8`, `--no-cache` / cold | 110–116 s | 203–206 s |
+| `-j 8`, warm | 97–107 s | 111–121 s |
+| `-j 3` (a 4-core CI runner's default), cold | 130 s | 191 s |
+| `-j 3`, warm | 97 s | 109 s |
+
+The front end is ~60 s of it and lowering with its reachability walk ~25–30 s, both serial for the most part and run every time;
+the cacheable inline-to-selection loop is 16 s wall at `-j 8` and 31 s at `-j 3`.
+
+`bin/build --native` chains (each generation built by the one before):
+
+| edit | cache | chunks hit | functions missed |
+|---|---|---|---|
+| a statement in `DeadStore::run` | same id | 1140 / 1162 | 12 |
+| a method and an array property on `ConstFold` | same id for this build, a new one after it | 959 / 1162 | 14555 (the class's drop function is inlined widely) |
+| a statement in `LocalOpt` (backend), built by a compiler rebuilt after a `Lower` edit | same id | 1144 / 1162 | 27 |
+| the edits reverted, built by the compiler with the edited `LocalOpt` | new id | 0 / 1162 | all; the binary equals the one before the edits |
