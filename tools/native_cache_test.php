@@ -1,13 +1,19 @@
 <?php
 // Native compile cache (docs/design/native/cache.md):
 //   php -d xdebug.mode=off tools/native_cache_test.php [--e2e]
-// Always: the LIR / machine-code codec round-trips exactly. --e2e (needs bin/manticore): a few native cases compiled
+// Always: the LIR / machine-code codec round-trips exactly, and the compiler's backend id covers what link reaches. --e2e (needs bin/manticore): a few native cases compiled
 // without the cache, cold, warm, -j 4 cold and -j 4 warm give the same object bytes (ELF arm64 and x86_64, Mach-O);
 // a warm compile is all hits; --no-cache writes nothing.
 foreach (['LirFunc', 'LirBlock', 'LirOp', 'PartCache', 'Inline'] as $c) {
     require __DIR__ . "/../src/Compile/Native/$c.php";
 }
-use Compile\Native\{LirFunc, LirBlock, LirOp, PartCache};
+spl_autoload_register(function (string $c): void {
+    $p = __DIR__ . '/../src/' . str_replace('\\', '/', $c) . '.php';
+    if (is_file($p)) {
+        require_once $p;
+    }
+});
+use Compile\Native\{BackendId, CodePiece, Inst, LirFunc, LirBlock, LirOp, Lower, PartCache, Program, Runtime};
 
 $bad = 0;
 $check = function (bool $ok, string $what) use (&$bad): void {
@@ -54,6 +60,32 @@ $empty = new LirFunc('e', 'e');
 $h = new LirFunc('e', 'e');
 PartCache::decodeLir(PartCache::encodeLir($empty), $h);
 $check(serialize($empty) === serialize($h), 'empty LIR round trip');
+// The identity of the compiler's code generation (BackendId): what link reaches counts, nothing else does
+$id = function (array $code, array $data = ['tab' => 'T'], int $mark = 0): string {
+    $wires = [];
+    foreach ($code + ['link' => 'L', 'emitObjects' => 'E', 'help' => 'H', 'front' => 'F', '__main' => 'M'] as $fn => $bytes) {
+        $sym = Lower::symbol(in_array($fn, ['link', 'emitObjects'], true) ? "Compile\\Native\\Program__$fn" : $fn);
+        $refs = ['link' => [Lower::symbol('help'), 'tab', 'nrt_ctab0', 'memcpy'], '__main' => [Lower::symbol('front')]][$fn] ?? [];
+        $wires[$sym] = (new CodePiece($bytes, array_keys($refs), $refs, [$mark], [new Inst('loc', [], $mark, '')], 1))->wire();
+    }
+    (new ReflectionProperty(Program::class, 'idWire'))->setValue(null, $wires);
+    $p = new Program();
+    $p->data = $data;
+    $p->relocs = ['tab' => [0 => Lower::symbol('viaData')]];
+    return BackendId::digest($p);
+};
+$base = $id([]);
+$check(preg_match('/^[0-9a-f]{40}$/', $base) === 1 && $id([]) === $base, 'backend id: stable');
+$check($id(['front' => 'F2'], mark: 7) === $base, 'backend id: code link does not reach, debug marks');
+$check($id(['help' => 'H2']) !== $base, 'backend id: a callee of link');
+$check($id([], ['tab' => 'T2']) !== $base, 'backend id: a table link reads');
+$check($id(['viaData' => 'V']) !== $base, 'backend id: a function a table names');
+$byName = fn(string $fn): array => ['tab' => 'T', 'nrt_ctab0' => $fn];
+$check($id([], $byName('a')) === $id([], $byName('b')), 'backend id: a by-name table');
+$check($id(['__main' => 'M2']) !== $base, 'backend id: static initialisers');
+$mark = str_repeat('@', 40);
+$slot = 's' . substr(sha1($mark), 0, 16);
+$check(BackendId::$code === $mark && BackendId::slot([$slot => Runtime::literal($mark)]) === $slot && BackendId::slot([]) === '', 'backend id: the placeholder');
 echo "codec: " . ($bad === 0 ? "PASS" : "FAIL") . "\n";
 
 if (in_array('--e2e', $argv, true)) {

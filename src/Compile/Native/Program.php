@@ -962,6 +962,8 @@ final class Program
         self::$members = [];
         self::$chunkHit = [];
         self::$chunkKey = [];
+        self::$idSlot = self::$objOn ? BackendId::slot($data) : '';
+        self::$idWire = [];
         /** @var array<string, list<string>> $pre chunk-cache hits: symbol → its bundle entry */
         $pre = self::$objOn && $cache !== null && self::$chunkOf !== [] ? self::chunkHits($lirs, $inl, $cache, $assert, $p) : [];
         \Compile\Stats::line('native chunk hits done');
@@ -1146,6 +1148,13 @@ final class Program
         $p->ptrData = $ptrData;
         $p->relocs = $relocs;
         $p->rwData = $rwData;
+        if (self::$idSlot !== '') {
+            $id = BackendId::digest($p);
+            if ($id !== '') {
+                $p->data[self::$idSlot] = Runtime::literal($id);
+            }
+            self::$idWire = [];
+        }
         if ($p->text !== null) {
             $p->instCount = $p->text->insts;
         } else {
@@ -2070,7 +2079,7 @@ final class Program
                 $members[self::$chunkOf[$lf->symbol]][] = $lf->symbol;
             }
         }
-        $ctx = "chunk\x1f" . (Debug::$machoDwarf ? 'dw' : '') . "\x1f" . ($assert ? 'assert' : '') . "\x1f" . self::$unit;
+        $ctx = "chunk\x1f" . (self::$idSlot !== '' ? 'id' : '') . (Debug::$machoDwarf ? 'dw' : '') . "\x1f" . ($assert ? 'assert' : '') . "\x1f" . self::$unit;
         /** @var array<string, list<string>> $out */
         $out = [];
         $hits = 0;
@@ -2133,8 +2142,23 @@ final class Program
         return $out;
     }
 
-    /** Fields of one function in a chunk's bundle: symbol, final size, function cache key, copyable LIR, code size, mark offsets, marks, scopes, instructions */
-    private const BUNDLE_FIELDS = 9;
+    /** The placeholder's data symbol while linking this compiler ({@see BackendId}), else '' */
+    private static string $idSlot = '';
+    /** @var array<string, string> with {@see $idSlot}: the program object's functions → machine code, encoded */
+    private static array $idWire = [];
+
+    /** Function `$sym`'s {@see BackendId::sum} after {@see layoutObjects}, '' when it is no function of the program */
+    public static function codeSum(string $sym): string
+    {
+        if (isset(self::$hitEnt[$sym])) {
+            return self::$hitEnt[$sym][9];
+        }
+        $w = self::$wire[$sym] ?? self::$idWire[$sym] ?? '';
+        return $w === '' ? '' : BackendId::sum($w);
+    }
+
+    /** Fields of one function in a chunk's bundle: symbol, final size, function cache key, copyable LIR, code size, mark offsets, marks, scopes, instructions, {@see BackendId::sum} when the program is this compiler */
+    private const BUNDLE_FIELDS = 10;
 
     /**
      * A function of a hit chunk made final without running {@see step}: its copyable body (decoded here, or kept as text
@@ -2200,6 +2224,9 @@ final class Program
             }
             if ($cn === null) {
                 unset(self::$wire[$sym]);
+                if (self::$idSlot !== '') {
+                    self::$idWire[$sym] = $w;
+                }
                 $text->put($sym, $text->fromWire($w));
             } else {
                 self::$wire[$sym] = $w;
@@ -2394,7 +2421,8 @@ final class Program
             $w = Wire::unpack(self::$wire[$sym]);
             $fs = self::finalSize($sym, $inl);
             \array_push($f, $sym, (string)$fs, self::$keys[$sym] ?? '', $inl->inlinable($sym, $fs) ? (self::$exports[$sym] ?? '') : '',
-                (string)\strlen($w[0]), $w[3], $w[4], self::scopesText($p->debug->scopes[$sym] ?? []), $w[5]);
+                (string)\strlen($w[0]), $w[3], $w[4], self::scopesText($p->debug->scopes[$sym] ?? []), $w[5],
+                self::$idSlot !== '' ? BackendId::sum(self::$wire[$sym]) : '');
         }
         if (self::$assertLeaves !== null) {
             /** @var list<string> $ea */

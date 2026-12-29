@@ -81,8 +81,8 @@ Chunk key = `PartCache::key` (target, knobs, compiler identity) over the chunk's
 in layout order, the Mach-O DWARF switch, `NBE_EH_ASSERT` and the program's unit (the DWARF compile unit name).
 
 Store: `PartCache`'s directory (same identity rule, same keep-N pruning of other compiler identities): `c-<key>.o`
-and `c-<key>` (format `ncb1`: per function its symbol, final size, function cache key, copyable body or empty, code
-size, marks, debug scopes, instruction count). A hit makes its functions final without running `step` (the `-j`
+and `c-<key>` (format `ncb2`: per function its symbol, final size, function cache key, copyable body or empty, code
+size, marks, debug scopes, instruction count, and in a self-compile its part of the backend id, cache.md §10). A hit makes its functions final without running `step` (the `-j`
 scheduler never sees them; their bodies and keys travel to the workers with the jobs like any final dep), and the
 link takes the cached object as it is. A bundle that lacks a body some call site of this program could now inline (a
 caller with more arguments widened `inlinable`) is a miss.
