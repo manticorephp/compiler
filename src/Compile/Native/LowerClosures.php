@@ -1255,7 +1255,14 @@ trait LowerClosures
             }
         }
         $cellOut = self::cellNameRound($byName, $ct);
-        if (!self::$dynCalls) {
+        if (NativeLib::$linked && isset($byName[self::DYN])) {
+            // a library calls what the program names
+            foreach (NativeLib::$imports as $rec) {
+                self::$dynCalls = self::$dynCalls || $rec[1] === self::DYN || $rec[1] === self::DYN_ARR;
+            }
+        }
+        if (!self::$dynCalls || NativeLib::$building) {
+            // (a library's closures have their thunks; what else a name reaches is the program's to know)
             return $cellOut;
         }
         $dyn = isset($byName[self::DYN]) && !self::$dynSeen ? [self::DYN] : [];
@@ -1268,7 +1275,7 @@ trait LowerClosures
         }
         foreach ($byName as $name => $fd) {
             $name = (string)$name;
-            if (isset(self::$thunkOf[$name]) || $fd->isPrelude || $fd->isExtern || self::hasClassPrefix($name, $classNames)
+            if (isset(self::$thunkOf[$name]) || $fd->isPrelude || ($fd->isExtern && !isset(NativeLib::$from[$name])) || self::hasClassPrefix($name, $classNames)
                 || \str_starts_with($name, '__') || \str_contains($name, '$')
                 || isset(StdlibSource::$internal['f:' . \strtolower($name)]) || isset(StdlibSource::$ownStd[\strtolower($name)]) || self::defersToBuiltin($fd)) {
                 continue;
@@ -1855,6 +1862,10 @@ trait LowerClosures
     {
         $closure = $closure && !self::$closureFromAny;
         $base = \strtolower(\explode('$', $fd->name)[0]);
+        if (NativeLib::$building && !$fd->isPrelude && !\str_ends_with($fd->name, '$t')) {
+            // any callable of the program
+            return \array_fill(0, 16, 0);
+        }
         if ($base === 'array_walk' || $base === 'array_walk_recursive') {
             // php's array_walk hands its callback the element by reference (the key and the extra by value)
             return [0 => 0];
@@ -1869,8 +1880,7 @@ trait LowerClosures
         if (isset(self::$refPosCache[$ck])) {
             return self::$refPosCache[$ck];
         }
-        /** @var array<int, int> $out */
-        $out = [];
+        $out = NativeLib::$refArgs;
         foreach (self::$thunks as $tn => $t) {
             if ($closure && !\str_starts_with((string)$tn, '__closure_')) {
                 continue;
@@ -2570,6 +2580,9 @@ trait LowerClosures
         if (!isset($this->callees[self::DYN])) {
             $this->reject('dynamic call (' . self::DYN . ' not loaded)', '');
         }
+        if (NativeLib::$building && $n->callee instanceof Call && $n->callee->function === '__nat_dyn_vis') {
+            $this->libraryRefuse($this->fn, 'a call of a method named at run time');
+        }
         $refPos = self::dynRefPos($this->fd, self::closureCallee($n));
         $this->dynBack = [];
         $post = \count($this->postName);
@@ -2683,6 +2696,10 @@ trait LowerClosures
      */
     private function dynCallIc(bool $meth, array $hv, string $scope, int $argc, int $argv): int
     {
+        if (NativeLib::$building) {
+            $z = $this->kInt(0);
+            return $this->call(self::symbol(self::DYN), [$hv[0], $this->kInt($argc), $argv, $z, $z, $z], 'i');
+        }
         $sym = 'nrt_ic_' . $this->f->symbol . '_' . (string)$this->f->nextVreg;
         // the entries, then the next entry to fill
         $this->rt->bss[$sym] = self::IC_ENTRY * self::IC_WAYS + 8;
@@ -2939,9 +2956,13 @@ trait LowerClosures
         $this->start($tagOk);
         $p = $this->aluK('andi', $v, MemoryAbi::CELL_PAYLOAD_MASK);
         if ($k === 'o') {
-            $cid = $this->ldw($this->ldw($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
             $hit = $this->f->newBlock();
-            $this->cidIn($cid, $this->ct->idsOf((string)$t->class), $hit, $bad, [(string)$t->class]);
+            if (NativeLib::$building) {
+                $this->importIsA((string)$t->class, $v, $hit, $bad);
+            } else {
+                $cid = $this->ldw($this->ldw($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
+                $this->cidIn($cid, $this->ct->idsOf((string)$t->class), $hit, $bad, [(string)$t->class]);
+            }
             $this->start($hit);
         }
         $this->br($ok);
@@ -3917,8 +3938,15 @@ trait LowerClosures
             $chk = $b->block();
             $b->cbr('eq', $nt, 0, true, $ok, $chk);
             $b->at($chk);
+            if (NativeLib::$building) {
+                // (which classes are a $cls: the program's to say)
+                $is = NativeLib::import(['i', \ltrim($cls, '\\'), 'bool', 'mixed']);
+                $next = $b->block();
+                $b->cbr('ne', $b->call(self::symbol($is), [$b->op('orr', $nt, $b->k(MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ)))]), 0, true, $ok, $next);
+                $b->at($next);
+            }
             $cid = $b->ld($b->ld($nt, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
-            foreach ($cls !== '' && $this->ct->has($cls) ? $this->ct->idsOf($cls) : [] as $cid0) {
+            foreach (!NativeLib::$building && $cls !== '' && $this->ct->has($cls) ? $this->ct->idsOf($cls) : [] as $cid0) {
                 $next = $b->block();
                 $b->cbr('eq', $cid, $cid0, true, $ok, $next);
                 $b->at($next);

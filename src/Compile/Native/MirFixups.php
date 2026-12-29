@@ -517,6 +517,10 @@ final class MirFixups
 
     private static function userCode(Module $m, \Compile\Mir\FunctionDef $fd): bool
     {
+        if (\str_starts_with($fd->name, NativeLib::PREFIX)) {
+            // what a library asks for
+            return true;
+        }
         // compiler-synthesized functions (`__mc_static_callable…`, the reflection allocators) spell every class as a string
         if ($fd->isPrelude || \str_starts_with($fd->name, '__mc_') || \str_starts_with($fd->name, '__mir_') || \str_starts_with($fd->name, '__nat_')
             || isset(StdlibSource::$internal['f:' . \strtolower($fd->name)])) {

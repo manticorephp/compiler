@@ -110,6 +110,11 @@ trait LowerObjects
         if (isset($this->rwData[$sym])) {
             return $sym;
         }
+        if (NativeLib::$building && \str_contains($g, '__sp_')) {
+            // (one cell in the whole program, beside the class: the program linking the library has both)
+            NativeLib::$uses["static\t" . $g . "\t" . $this->staticKind($this->globalUsed[$g] ?? Type::unknown(), $g)] = true;
+            return $sym;
+        }
         $def = $this->globalDefault[$g];
         $w = 0;
         if (!self::constDefault($def)) {
@@ -2153,6 +2158,9 @@ trait LowerObjects
             // `$email->address` on a `#[TypeDef]`: the value is the property
             return $this->exprOf($n->object);
         }
+        if ($this->openProp($n->object, $n->property) || (ClassTable::$open && $this->freshObj($n->object))) {
+            return $this->importProp($n);
+        }
         if (self::kind($n->object->type) === 'c') {
             return $this->cellPropRead($n);
         }
@@ -2269,6 +2277,9 @@ trait LowerObjects
      */
     private function storeProperty(StoreProperty $n): int
     {
+        if ($this->openProp($n->object, $n->property)) {
+            return $this->importPropStore($n);
+        }
         if (self::kind($n->object->type) === 'c') {
             return $this->cellPropStore($n);
         }
@@ -2289,7 +2300,7 @@ trait LowerObjects
             $k = self::kind($n->type);
             return $k === 'f' ? $this->fconst(0.0) : ($k === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : ($k === 's' ? $this->nullStr() : $this->kInt(0)));
         }
-        $roc = $this->ct->concreteOf($n->object->type) ?? [];
+        $roc = ClassTable::$open ? [] : ($this->ct->concreteOf($n->object->type) ?? []);
         if (\count($roc) === 1 && $this->ct->has($roc[0]) && $this->ct->classes[$roc[0]]->isReadonlyClass
             && $this->ct->classes[$roc[0]]->propertyOffset($n->property) < 0 && $this->ct->methodFn($roc[0], '__set') === '') {
             // a readonly class holds no dynamic property (php's Error)
@@ -2407,7 +2418,9 @@ trait LowerObjects
             $ref = $this->f->newBlock();
             $go = $this->f->newBlock();
             // a typed slot the front end retyped to a cell: php's check of its own type (the front end coerces only int / float / string)
-            $retyped = isset(Program::$tref[$c . '::' . $n->property]) && ($this->ct->classes[$c]->propertyTypes[$n->property] ?? null)?->kind === Type::KIND_CELL;
+            // (with libraries every typed slot may be one, whatever type the front end left it: a value it did not type is checked here)
+            $retyped = isset(Program::$tref[$c . '::' . $n->property]) && (($this->ct->classes[$c]->propertyTypes[$n->property] ?? null)?->kind === Type::KIND_CELL
+                || (NativeLib::general() && self::kind(self::under($n->value)->type) === 'c'));
             $plain = $retyped ? $this->f->newBlock() : $go;
             $v = $this->trefCopy($v);
             $this->refTest($w0, $ref, $plain);
@@ -2471,6 +2484,11 @@ trait LowerObjects
             return;
         }
         $bit = $cd->initMapBit($prop);
+        if (ClassTable::$open) {
+            $this->openInitCheck($c, $prop, $o);
+            $this->truncTmp($mark);
+            return;
+        }
         /** @var array<string, int[]> $byFn */
         $byFn = [];
         foreach ($this->ct->concreteOf(Type::obj($c)) ?? [$c] as $k) {
@@ -2628,6 +2646,10 @@ trait LowerObjects
     /** The class whose method is being lowered ('' for a function / `__main`): the longest class `C__` prefix. */
     private function fnClass(): string
     {
+        if (isset(NativeLib::$scope[$this->fn])) {
+            // an adapter acts for the library function that calls it
+            return NativeLib::$scope[$this->fn];
+        }
         $best = '';
         for ($i = \strpos($this->fn, '__', 1); $i !== false; $i = \strpos($this->fn, '__', $i + 1)) {
             $c = \substr($this->fn, 0, $i);
@@ -2685,7 +2707,12 @@ trait LowerObjects
     private function methodCall(MethodCall_ $n): int
     {
         if (NativeLib::$building) {
-            return $this->importMethod($n);
+            $own = $n->direct !== '' ? (isset(NativeLib::$own[$n->direct]) ? $n->direct : '')
+                : (self::kind($n->object->type) === 'o' ? $this->closedMethod(\ltrim((string)$n->object->type->class, '\\'), $n->method) : '');
+            if ($own === '') {
+                return $this->importMethod($n);
+            }
+            $n->direct = $own;
         }
         if ($n->object->type->kind === Type::KIND_OBJ && $n->object->type->class === 'Ffi\\Ptr' && !$this->ct->has('Ffi\\Ptr')) {
             // a pointer is its address natively (no class linked): `isNull()` / `offset(n)` inline, as LLVM's isPtrReceiver
@@ -2793,8 +2820,7 @@ trait LowerObjects
             $this->reject('method call receiver', $n->object->type->toString());
         }
         // closed world: only classes the program can make take an arm
-        $live = \array_values(\array_filter($cands, fn(string $k): bool => isset(self::$newClasses[$k]) || $this->ct->isA($k, 'Throwable')
-            || self::enumNamed($k) !== null));
+        $live = \array_values(\array_filter($cands, fn(string $k): bool => $this->isMade($k) || self::enumNamed($k) !== null));
         $cands = $live;
         $viaCall = $cands !== [];
         foreach ($cands as $k) {
@@ -3347,11 +3373,14 @@ trait LowerObjects
     /** `C::m(args)` / `parent::m()` / `self::m()`: one resolved body (an instance one already has `$this` as its first arg). */
     private function staticCall(StaticCall_ $n): int
     {
-        if (NativeLib::$building) {
-            return $this->importStatic($n);
-        }
         if (self::enumBuiltin($n)) {
             return $this->enumStatic($n);
+        }
+        if (NativeLib::$building && $this->ct->resolve($n->class, $n->method) !== '') {
+            $own = $this->ct->methodFn($n->class, $n->method, $n->staticClass);
+            if (!isset(NativeLib::$own[$own]) || isset(NativeLib::$late[$own])) {
+                return $this->importStatic($n);
+            }
         }
         if ($this->ct->has($n->class) && $this->ct->resolve($n->class, $n->method) === '' && $this->ct->resolve($n->class, '__callStatic') !== '') {
             // `C::undeclared(args)` → `C::__callStatic('undeclared', [args])`
@@ -3446,7 +3475,7 @@ trait LowerObjects
         }
         $c = \ltrim($n->class, '\\');
         $op = $n->operand;
-        return (\str_contains($c, '\\') || !\in_array(\strtolower($c), ['generator', 'fiber', 'weakreference', 'weakmap'], true)) && !$this->ct->has($c) && !$this->ct->isInterface($c) && \strcasecmp($c, 'Closure') !== 0
+        return !ClassTable::$open && (\str_contains($c, '\\') || !\in_array(\strtolower($c), ['generator', 'fiber', 'weakreference', 'weakmap'], true)) && !$this->ct->has($c) && !$this->ct->isInterface($c) && \strcasecmp($c, 'Closure') !== 0
             && $this->ct->idsOf($c) === [] && $this->instanceIds($c) === []
             && ($op instanceof \Compile\Mir\LoadLocal || $op instanceof PropertyAccess_ && $op->object instanceof \Compile\Mir\LoadLocal)
             && !Type::isClosureLike($op->type) && self::enumOf($op->type) === null;
@@ -4550,7 +4579,7 @@ trait LowerObjects
             $this->reject('clone with of an erased object', '');
         }
         if (self::kind($n->object->type) === 'c') {
-            return $this->cloneCell($n);
+            return NativeLib::$building ? $this->importCall('k', '', [$n->object], [], $n->type, $n) : $this->cloneCell($n);
         }
         $given = [Type::KIND_ARRAY => 'array', Type::KIND_STRING => 'string', Type::KIND_INT => 'int', Type::KIND_FLOAT => 'float', Type::KIND_NULL => 'null'][$n->object->type->kind] ?? '';
         if ($given !== '') {
@@ -4564,6 +4593,11 @@ trait LowerObjects
             $this->raise('TypeError', $this->lit('clone(): Argument #1 ($object) must be of type object, ' . $given . ' given'), false);
             $this->start($this->f->newBlock());
             return $this->kInt(0);
+        }
+        if (NativeLib::$building) {
+            $q = $this->importCall('k', '', [$n->object], [], $n->type, $n);
+            $this->cloneWith($n, $q);
+            return $q;
         }
         $cands = $this->ct->concreteOf($n->object->type);
         if ($cands === null || $cands === []) {
@@ -4610,21 +4644,27 @@ trait LowerObjects
         } elseif ($byFn !== []) {
             $this->dispatch($byFn, $q, [], '__clone', $this->stmtLive);
         }
-        if ($n->withProps !== []) {
-            // 8.5 clone-with: the overrides land last, each a property store on the copy (from the caller's scope)
-            $nm = "\0cw" . (string)$this->nCellRecv++;
-            $this->locals[$nm] = $q;
-            $this->localKind[$nm] = 'o';
-            foreach ($n->withProps as $pair) {
-                $this->stmt(new StoreProperty(new \Compile\Mir\LoadLocal($nm, $n->object->type), $pair->name, $pair->value, $pair->value->type));
-            }
-        }
+        $this->cloneWith($n, $q);
         $this->truncTmp($inner);
         $this->truncTmp($mark);
         if ($this->freshObj($n->object)) {
             $this->objRelease($o);
         }
         return $q;
+    }
+
+    /** 8.5 clone-with: the overrides land last, each a property store on the copy `$q` (from the caller's scope). */
+    private function cloneWith(\Compile\Mir\Clone_ $n, int $q): void
+    {
+        if ($n->withProps === []) {
+            return;
+        }
+        $nm = "\0cw" . (string)$this->nCellRecv++;
+        $this->locals[$nm] = $q;
+        $this->localKind[$nm] = 'o';
+        foreach ($n->withProps as $pair) {
+            $this->stmt(new StoreProperty(new \Compile\Mir\LoadLocal($nm, $n->object->type), $pair->name, $pair->value, $pair->value->type));
+        }
     }
 
     /**
@@ -5145,6 +5185,9 @@ trait LowerObjects
     /** `isset($o->p)`: a declared slot by its null / init state, an undeclared one through `__isset` (false without one). */
     private function propIsset(PropertyAccess_ $t): int
     {
+        if ($this->openProp($t->object, $t->property)) {
+            return $this->importCall('px', $t->property, [$t->object], [], Type::bool_(), $t, $this->scopeClass());
+        }
         if (self::kind($t->object->type) === 'c') {
             return $this->cellPropIsset($t);
         }
@@ -5286,6 +5329,10 @@ trait LowerObjects
     /** `unset($o->undeclared)` through `__unset`. */
     private function propUnset(PropertyAccess_ $t): void
     {
+        if (NativeLib::$building) {
+            $this->importCall('pu', $t->property, [$t->object], [], Type::void(), $t, $this->scopeClass());
+            return;
+        }
         if (self::kind($t->object->type) === 'c') {
             $this->cellPropUnset($t);
             return;
@@ -5402,7 +5449,11 @@ trait LowerObjects
     /** `$o(args)` on an object of a class with `__invoke`: a method call. */
     private function invokeObj(\Compile\Mir\Invoke_ $n): int
     {
-        $cands = $this->ct->concreteOf($n->callee->type);
+        $closure = \strcasecmp(\ltrim((string)($n->callee->type->class ?? ''), '\\'), 'Closure') === 0;
+        if (NativeLib::$building && !$closure) {
+            return $this->importInvoke($n);
+        }
+        $cands = $closure && NativeLib::$building ? [] : $this->ct->concreteOf($n->callee->type);
         if (($cands === null || $cands === []) && \strcasecmp(\ltrim((string)($n->callee->type->class ?? ''), '\\'), 'Closure') === 0) {
             // a value narrowed to `Closure` (`$a instanceof Closure`): the dynamic call over the boxed object
             $mark = \count($this->tmpV);
@@ -5461,7 +5512,9 @@ trait LowerObjects
      */
     private function protoCall(Type $t, int $recv, string $m, array $args, array $live): int
     {
-        $this->closedWorld('a call of ' . $m . '() on ' . $t->toString());
+        if (NativeLib::$building) {
+            return $this->importProto($t, $recv, $m, $args, $live);
+        }
         $route = $this->claimRoute($t, $m, $args);
         if ($route !== '') {
             // a reified receiver whose argument does not fit the binding's claim runs the origin's erased method
@@ -5473,7 +5526,7 @@ trait LowerObjects
         $cands = $this->ct->concreteOf($t) ?? [];
         foreach ($cands as $k) {
             $fn = $this->ct->methodFn($k, $m);
-            if ((\count($cands) > 1 || ($fn !== '' && !isset($this->callees[$fn]))) && !isset(self::$newClasses[$k]) && !$this->ct->isA($k, 'Throwable')) {
+            if ((\count($cands) > 1 || ($fn !== '' && !isset($this->callees[$fn]))) && !$this->isMade($k)) {
                 // closed world, as the method-call arms: a class the program never makes has no instance here (one whose
                 // method the walk never reached: a `?Map` subject that is only ever null)
                 continue;
@@ -5528,6 +5581,9 @@ trait LowerObjects
     /** The declared return type of protocol method `$m` on its first target for `$t` (the targets agree on its class). */
     private function protoRetType(Type $t, string $m): Type
     {
+        if (NativeLib::$building) {
+            return $this->openRetType($t, $m);
+        }
         foreach ($this->ct->concreteOf($t) ?? [] as $k) {
             $fd = $this->callees[$this->ct->methodFn($k, $m)] ?? null;
             if ($fd !== null) {
@@ -5540,6 +5596,9 @@ trait LowerObjects
     /** Value class a protocol method of `$t` answers: 'c' for mixed / untyped, and when its targets disagree. */
     private function protoKind(Type $t, string $m): string
     {
+        if (NativeLib::$building) {
+            return self::kind($this->openRetType($t, $m));
+        }
         $out = '';
         foreach ($this->ct->concreteOf($t) ?? [] as $k) {
             $fd = $this->callees[$this->ct->methodFn($k, $m)] ?? null;

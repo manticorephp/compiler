@@ -1461,7 +1461,7 @@ trait LowerArrays
     /** `$o->p` over an undeclared name the class answers through __isset: `??` asks it before reading. */
     private function asksIsset(Node $l): bool
     {
-        return $l instanceof \Compile\Mir\PropertyAccess_ && self::kind($l->object->type) === 'o' && self::pureRecv($l->object)
+        return $l instanceof \Compile\Mir\PropertyAccess_ && self::kind($l->object->type) === 'o' && self::pureRecv($l->object) && !$this->openProp($l->object, $l->property)
             && $this->magicFn($l->object->type, $l->property, '__isset') !== '';
     }
     private function coalesceViaCell(NullCoalesce_ $n, string $fk): int
@@ -2189,6 +2189,9 @@ trait LowerArrays
     private function storeElement(StoreElement $n): int
     {
         $base = $n->array;
+        if (NativeLib::$building && ($d = $this->openChain($base, $n)) !== null) {
+            return $d;
+        }
         // a nested write's computed key (`$a[$p . 'x'][] = v`): the write-back reads each level's key again, so the
         // keys are evaluated once, outermost first as php does, into synthetic locals
         /** @var ArrayAccess_[] $chain */
@@ -2710,6 +2713,9 @@ trait LowerArrays
                     continue;
                 }
                 $this->dynPropUnset($t);
+                continue;
+            }
+            if (NativeLib::$building && $t instanceof ArrayAccess_ && $this->openChain($t, null) !== null) {
                 continue;
             }
             if ($t instanceof ArrayAccess_ && ($pa = $this->cellSlotView($t->array)) !== null) {

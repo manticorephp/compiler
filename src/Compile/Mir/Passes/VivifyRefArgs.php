@@ -403,6 +403,11 @@ final class VivifyRefArgs implements Pass
             $this->arity[$fn->name] = $req - $this->argBase[$fn->name];
             $idx = $this->byRefParamIdx($fn);
             if (\count($idx) === 0) { continue; }
+            foreach (\Compile\Native\NativeLib::kept($fn->name) as $pi) {
+                // (a linked library's function: its body is not here)
+                $this->refStoring[$fn->name][$pi] = true;
+                $any = true;
+            }
             $names = [];
             $this->refCellSources($fn->body, $names);
             $names = \Compile\Mir\LocalSlots::closeRefCellsOverAliases($fn->body, $names);

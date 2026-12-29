@@ -95,7 +95,8 @@ final class Sig
             $first = false;
             $out = $out . self::emitFunction($fn);
         }
-        $out = $out . "],\"classes\":[" . self::emitTypes($module)
+        // (a native library publishes its classes as source, {@see \Compile\Native\LibSource})
+        $out = $out . "],\"classes\":[" . (\Compile\Native\NativeLib::$building ? '' : self::emitTypes($module))
             . "],\"constants\":[" . self::emitGlobalConsts($module)
             . "],\"libs\":[" . self::jsonStrList($libs)
             . "],\"weak\":[" . self::jsonStrList($weak)
@@ -790,8 +791,7 @@ final class Sig
     {
         // (a native library compiles the stdlib from source: not the library's own, nor are the trampolines of its classes;
         // a clone for argument types is called by the library alone)
-        if (\Compile\Native\StdlibSource::owns($fn->name) || (\Compile\Native\NativeLib::$building
-            && (\str_contains($fn->name, '$') || \str_starts_with($fn->name, '__mc_') || \str_ends_with($fn->name, '__mc_defaults')))) { return false; }
+        if (\Compile\Native\StdlibSource::owns($fn->name) || (\Compile\Native\NativeLib::$building && !\Compile\Native\NativeLib::publishes($fn->name))) { return false; }
         if ($fn->name === '__main') { return false; }
         if ($fn->isPrelude) { return false; }
         if ($fn->isExtern) { return false; }
@@ -826,14 +826,17 @@ final class Sig
 
     private static function emitFunction(FunctionDef $fn): string
     {
-        $out = "{\"name\":" . self::jsonStr($fn->name)
-            . ",\"symbol\":" . self::jsonStr('manticore_' . self::mangle($fn->name))
+        // a method of a native library's class: a function the class's declaration calls, `$this` its first parameter
+        $body = \Compile\Native\NativeLib::$bodies[$fn->name] ?? '';
+        $name = $body === '' ? $fn->name : $body;
+        $out = "{\"name\":" . self::jsonStr($name)
+            . ",\"symbol\":" . self::jsonStr('manticore_' . self::mangle($name))
             . ",\"params\":[";
         $first = true;
         foreach ($fn->params as $p) {
             if (!$first) { $out = $out . ","; }
             $first = false;
-            $out = $out . self::emitParam($p);
+            $out = $out . self::emitParam($p, $body !== '');
         }
         $out = $out . "],\"ret\":" . self::jsonStr(self::encodeReturn($fn));
         if ($fn->overloadOf !== "") { $out = $out . ",\"overload\":" . self::jsonStr($fn->overloadOf); }
@@ -843,21 +846,21 @@ final class Sig
     /** One parameter of a lowered signature — shared by the function and the
      *  method emitters so a method's calling convention can never drift from a
      *  free function's. */
-    private static function emitParam(\Compile\Mir\Param $p): string
+    private static function emitParam(\Compile\Mir\Param $p, bool $body = false): string
     {
-        $out = "{\"name\":" . self::jsonStr($p->name)
+        $out = "{\"name\":" . self::jsonStr($body && $p->name === 'this' ? 'self' : $p->name)
             . ",\"type\":" . self::jsonStr(self::encodeParam($p))
             . ",\"byref\":" . ($p->byRef || $p->refPack ? "true" : "false")
             . ",\"refout\":" . ($p->refOut ? "true" : "false")
             . ",\"cellarg\":" . ($p->cellArg ? "true" : "false")
             . ",\"variadic\":" . ($p->variadic ? "true" : "false");
-        $def = self::encodeDefault($p->default);
+        $def = $body ? '' : self::encodeDefault($p->default);
         if ($def !== "") { $out = $out . ",\"default\":" . $def; }
-        $val = $p->default === null ? '' : self::encodeValue($p->default);
+        $val = $p->default === null || $body ? $def : self::encodeValue($p->default);
         if ($val !== '' && $val !== $def) {
             // an array, under a key of its own: `default` is null for it, all a compiler before this key can read
             $out = $out . ",\"defarr\":" . $val;
-        } elseif ($val === '' && $p->default !== null && \Compile\Native\NativeLib::$building) {
+        } elseif ($val === '' && $p->default !== null && !$body && \Compile\Native\NativeLib::$building) {
             throw new \RuntimeException('a native library cannot hold a default of parameter $' . $p->name . ' that is no literal yet');
         }
         if ($p->nullRejectHint !== "") { $out = $out . ",\"nonnull\":" . self::jsonStr($p->nullRejectHint); }

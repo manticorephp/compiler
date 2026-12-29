@@ -674,6 +674,10 @@ trait LowerBuiltins
             }
             return $this->invokeResult($n, $fd->returnType, $this->userCall($this->synth($fn, $a, $fd->returnType, $n)));
         }
+
+        if (($name === 'is_a' || $name === 'is_subclass_of') && NativeLib::$building) {
+            return $this->importCall('f', $name, $a, [], Type::bool_(), $n);
+        }
         if (($name === 'is_a' || $name === 'is_subclass_of') && $argc === 3 && $a[2] instanceof BoolConst && $a[2]->value
             && self::kind($a[0]->type) === 's' && self::kind($a[1]->type) === 's') {
             // a class-name subject: the registry walks the parents and interfaces ({@see ReflData})
@@ -1344,11 +1348,16 @@ trait LowerBuiltins
             $sj = $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $ob->id, $ab->id));
             $this->start($ob);
-            $this->late[self::CARR] = true;
-            $this->late[self::OVIEW] = true;
-            $view = $this->call(self::CARR, [$c], 'i');
-            $this->emit(new LirOp('mov', $arr, [$this->call(ArrayRuntime::NAME_KEYS, [$view], 'i')]));
-            $this->br($sj);
+            if (NativeLib::$building) {
+                // (every object walked its iterator: {@see importIter})
+                $this->emit(new LirOp('trap'));
+            } else {
+                $this->late[self::CARR] = true;
+                $this->late[self::OVIEW] = true;
+                $view = $this->call(self::CARR, [$c], 'i');
+                $this->emit(new LirOp('mov', $arr, [$this->call(ArrayRuntime::NAME_KEYS, [$view], 'i')]));
+                $this->br($sj);
+            }
             $this->start($ab);
             // null or another scalar: php's warning text as the TypeError (warnings-are-exceptions)
             $this->emit(new LirOp('mov', $arr, [$this->cellArrayOr($c, 'foreach() argument must be of type array|object')]));

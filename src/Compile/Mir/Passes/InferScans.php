@@ -5414,7 +5414,8 @@ trait InferScans
             if ($p->name !== $name) { continue; }
             if ($p->variadic || !$this->isTypedElemArray($this->paramArrivalType($fn, $i))) { return false; }
             if ($p->byRef) {
-                if ($fn->isPrelude) { return false; }
+                // (an adapter keeps the element a native library was compiled for: the callee it names is cloned for it)
+                if ($fn->isPrelude || \Compile\Native\NativeLib::declared($fn->name)) { return false; }
                 $this->retypeByRefParamElems($fn, $name);
             }
             return true;

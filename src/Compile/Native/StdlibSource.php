@@ -292,18 +292,6 @@ final class StdlibSource
         return true;
     }
 
-    /** The first class, interface, trait or enum `$sources` declare at the top level, '' for none. @param string[] $sources */
-    public static function classIn(array $sources): string
-    {
-        $lib = new self($sources);
-        foreach ($lib->kind as $u => $k) {
-            if ($k === 'c') {
-                return ($lib->ns[$u] === '' ? '' : $lib->ns[$u] . '\\') . $lib->name[$u];
-            }
-        }
-        return '';
-    }
-
     /** A function (or class) unit is defined under bare lowercased name `$n`. */
     public function has(string $n, bool $global = false): bool
     {

@@ -96,7 +96,7 @@ trait LowerCycles
      */
     private function ccTargets(Type $t): ?array
     {
-        $cs = $this->ct->concreteOf($t);
+        $cs = NativeLib::$building ? null : $this->ct->concreteOf($t);
         if ($cs === null) {
             return null;
         }
@@ -242,7 +242,7 @@ trait LowerCycles
      */
     private function ccTable(string $key, string $sym, array $rows, bool $dtor): string
     {
-        if (!isset($this->ccCyclic()[$key])) {
+        if (!NativeLib::$building && !isset($this->ccCyclic()[$key])) {
             $rows = [];
         }
         if ($rows === [] && !$dtor) {

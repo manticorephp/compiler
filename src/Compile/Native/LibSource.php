@@ -1,0 +1,822 @@
+<?php
+
+namespace Compile\Native;
+
+use Lexer\Lexer;
+use Lexer\Token;
+use Lexer\TokenKind;
+
+/**
+ * The classes of a native library, read off its source: what its `.sig` publishes of them is their declaration, every
+ * method body replaced by a call of the compiled one ({@see declaration}); no body is published. The program linking the
+ * library compiles that declaration as a class of its own, so layouts, descriptors, defaults, constants, static properties
+ * and enum cases need no second encoding.
+ */
+final class LibSource
+{
+    /** @var LibClass[] */
+    public array $classes = [];
+    /** @var string[] the sources, `static` taken out of the classes' methods ({@see rebind}) */
+    public array $sources = [];
+    /** @var array<string, bool> `C::p` of every `static::$p` in class C */
+    public array $lateProps = [];
+
+    private string $src = '';
+    /** @var Token[] */
+    private array $t = [];
+    /** @var int[] */
+    private array $lines = [];
+    private string $path = '';
+    /** @var array<int, Token[]> */
+    private array $toks = [];
+    /** @var array<int, int[]> */
+    private array $starts = [];
+    /** @var array<int, array{0: int, 1: int, 2: string}[]> file → replacements: offset, length, text */
+    private array $edits = [];
+    private int $nAdded = 0;
+
+    /**
+     * @param string[] $sources
+     * @param string[] $paths
+     */
+    public function __construct(array $sources, array $paths)
+    {
+        $this->sources = $sources;
+        foreach ($sources as $i => $s) {
+            $this->src = $s;
+            $this->path = $paths[$i] ?? '';
+            try {
+                $this->t = (new Lexer())->scan($s);
+            } catch (\Throwable $e) {
+                // (the parser reports it)
+                continue;
+            }
+            $this->lines = [0];
+            $at = \strpos($s, "\n");
+            while ($at !== false) {
+                $this->lines[] = $at + 1;
+                $at = \strpos($s, "\n", $at + 1);
+            }
+            $this->toks[$i] = $this->t;
+            $this->starts[$i] = $this->lines;
+            foreach ($this->t as $k => $tok) {
+                // (the front end answers `$x::m()` by a chain over the classes it knows, which here are not all)
+                if ($tok->kind === TokenKind::DoubleColon && $this->word($k - 1) === '' && $this->word($k + 1) !== 'class') {
+                    throw new \RuntimeException('line ' . (string)$tok->line . ($this->path === '' ? '' : ' of ' . $this->path)
+                        . ' names a static member or constant of a class known at run time only: a native library cannot hold that yet');
+                }
+            }
+            $n = \count($this->classes);
+            $this->file();
+            for (; $n < \count($this->classes); $n++) {
+                $this->classes[$n]->file = $i;
+                foreach ($this->classes[$n]->members as $m) {
+                    $m->file = $i;
+                }
+            }
+        }
+        $this->rebind();
+        $this->t = [];
+        $this->toks = [];
+        $this->starts = [];
+        $this->edits = [];
+        $this->src = '';
+    }
+
+    private function open(int $file): void
+    {
+        $this->t = $this->toks[$file];
+        $this->lines = $this->starts[$file];
+        $this->src = $this->sources[$file];
+    }
+
+    // ── late static binding ───────────────────────────────────────────
+
+    /** What {@see rebind} calls the methods it adds */
+    public const ADDED = '__mclsb_';
+
+    /**
+     * The called class is one the program knows, so what names it runs there: each `new static(…)`, `static::m(…)` and
+     * `static::C` of a library's method becomes a call of a method added to its class, whose body is that expression and is
+     * published with the class's declaration. A static method learns its called class from the one the program compiled for it
+     * ({@see declaration}, `__mc_lsb`); a call `self::` / `parent::` of a method that asks passes the called class on, as php
+     * does. In a class nothing extends `static` is `self`.
+     */
+    private function rebind(): void
+    {
+        /** @var array<string, bool> $late the static methods that ask, by name */
+        $late = [];
+        do {
+            $more = false;
+            foreach ($this->classes as $c) {
+                foreach ($c->members as $m) {
+                    if ($m->kind !== 'method' || $m->bare || $m->lateBound || $c->final) {
+                        continue;
+                    }
+                    $this->open($m->file);
+                    if ($this->asks($m, $late)) {
+                        $m->lateBound = true;
+                        if ($m->static) {
+                            $late[\strtolower($m->name)] = true;
+                            $more = true;
+                        }
+                    }
+                }
+            }
+        } while ($more);
+        foreach ($this->classes as $c) {
+            if ($c->kind === 'trait') {
+                continue;
+            }
+            foreach ($c->members as $m) {
+                if ($m->kind === 'method' && !$m->bare) {
+                    $this->open($m->file);
+                    $this->rebindMethod($c, $m, $late);
+                }
+            }
+            if ($c->added !== '') {
+                $this->open($c->file);
+                $this->edits[$c->file][] = [$this->offset($c->end), 0, \str_replace("\n", ' ', $c->added)];
+            }
+        }
+        foreach ($this->edits as $file => $edits) {
+            \usort($edits, static fn(array $a, array $b): int => $b[0] <=> $a[0]);
+            $s = $this->sources[$file];
+            foreach ($edits as [$at, $len, $to]) {
+                $s = \substr($s, 0, $at) . $to . \str_repeat("\n", \substr_count(\substr($s, $at, $len), "\n")) . \substr($s, $at + $len);
+            }
+            $this->sources[$file] = $s;
+        }
+    }
+
+    /** `static::`, `self::`, `parent::` at token `$i`, '' for anything else. */
+    private function scope(int $i): string
+    {
+        $w = $this->word($i);
+        return ($w === 'static' || $w === 'self' || $w === 'parent') && $this->kind($i + 1) === TokenKind::DoubleColon ? $w : '';
+    }
+
+    /** @param array<string, bool> $late */
+    private function asks(LibMember $m, array $late): bool
+    {
+        for ($i = $m->from; $i < $m->to; $i++) {
+            $w = \ltrim($this->word($i), '\\');
+            if ($w === 'get_called_class' || ($w === 'static' && ($this->word($i - 1) === 'new' || $this->word($i - 1) === 'instanceof'))) {
+                return true;
+            }
+            $s = $this->scope($i);
+            if (($s === 'static' && $this->kind($i + 2) !== TokenKind::Variable)
+                || ($s !== '' && isset($late[$this->word($i + 2)]) && $this->kind($i + 3) === TokenKind::OpenParen)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** @param array<string, bool> $late */
+    private function rebindMethod(LibClass $c, LibMember $m, array $late): void
+    {
+        $at = $c->fqn() . '::' . $m->name . '()';
+        /** @var array{0: int, 1: bool}[] $in the closures around the token: where each ends, whether it has a `$this` */
+        $in = [];
+        /** @var int[] $closures where each takes one more captured variable */
+        $closures = [];
+        $needs = false;
+        for ($i = $m->from + 1; $i < $m->to - 1; $i++) {
+            while ($in !== [] && $i >= $in[\count($in) - 1][0]) {
+                \array_pop($in);
+            }
+            $this_ = $in === [] ? !$m->static : $in[\count($in) - 1][1];
+            $w = \ltrim($this->word($i), '\\');
+            $prev = $this->kind($i - 1);
+            if ($prev === TokenKind::Arrow || $prev === TokenKind::NullsafeArrow || $prev === TokenKind::DoubleColon) {
+                continue;
+            }
+            if ($w === 'function' || $w === 'fn') {
+                $p = $this->kind($i + 1) === TokenKind::Ampersand ? $i + 2 : $i + 1;
+                if ($this->kind($p) !== TokenKind::OpenParen) {
+                    continue;
+                }
+                $has = $this_ && $this->word($i - 1) !== 'static';
+                $e = $this->close($p);
+                if ($w === 'fn') {
+                    while ($this->kind($e) !== TokenKind::DoubleArrow && $this->kind($e) !== TokenKind::Eof) {
+                        $e++;
+                    }
+                    $in[] = [$this->until($e + 1, true), $has];
+                    continue;
+                }
+                $closures[] = $this->word($e) === 'use' ? $e + 1 : -$e;
+                while ($this->kind($e) !== TokenKind::OpenBrace && $this->kind($e) !== TokenKind::Eof) {
+                    $e++;
+                }
+                $in[] = [$this->close($e), $has];
+                continue;
+            }
+            $class = $this_ ? '$this::class' : '$__mcls';
+            if ($w === 'forward_static_call' || $w === 'forward_static_call_array') {
+                throw new \RuntimeException($at . ' uses ' . $w . '(): a native library cannot hold that yet');
+            }
+            if ($w === 'get_called_class' && $this->kind($i + 1) === TokenKind::OpenParen) {
+                $this->replace($m->file, $prev === TokenKind::Backslash ? $i - 1 : $i, $i + 2, $c->final ? 'self::class' : $class);
+                $needs = $needs || !$this_;
+                continue;
+            }
+            if ($w === 'static' && ($this->word($i - 1) === 'new' || $this->word($i - 1) === 'instanceof')) {
+                if ($c->final) {
+                    $this->replace($m->file, $i, $i, 'self');
+                } elseif ($this->word($i - 1) === 'instanceof') {
+                    $this->replace($m->file, $i, $i, '(' . $class . ')');
+                } else {
+                    $open = $this->kind($i + 1) === TokenKind::OpenParen ? $i + 1 : -1;
+                    $this->replace($m->file, $i - 1, $open < 0 ? $i : $open, $this->add($c, $at, 'new static', '\\' . $c->fqn(), $open, $this_));
+                }
+                $needs = $needs || !$this_;
+                continue;
+            }
+            $s = $this->scope($i);
+            $name = $this->word($i + 2);
+            if ($s === '' || ($s !== 'static' && !isset($late[$name])) || ($c->final && $s !== 'parent')) {
+                if ($s === 'static') {
+                    $this->replace($m->file, $i, $i, 'self');
+                }
+                continue;
+            }
+            if ($s === 'static' && $this->kind($i + 2) === TokenKind::Variable && $this->kind($i + 3) !== TokenKind::OpenParen) {
+                $this->lateProps[$c->fqn() . '::' . \substr($this->t[$i + 2]->lexeme, 1)] = true;
+                $this->replace($m->file, $i, $i, 'self');
+                continue;
+            }
+            if ($name === '') {
+                throw new \RuntimeException($at . ' names a member of static:: at run time: a native library cannot hold that yet');
+            }
+            $call = $this->kind($i + 3) === TokenKind::OpenParen;
+            if ($name === 'class' && !$call) {
+                $this->replace($m->file, $i, $i + 2, $class);
+            } elseif ($call) {
+                $ret = '';
+                foreach ($c->members as $o) {
+                    $ret = $o->kind === 'method' && \strtolower($o->name) === $name ? $o->ret : $ret;
+                }
+                $w = $this->add($c, $at, $s . '::' . $this->t[$i + 2]->lexeme, $ret, $i + 3, $this_);
+                if ($c->final) {
+                    $this->replace($m->file, $i, $i + 3, \str_replace('$__mcls', 'self::class', $w));
+                    continue;
+                }
+                $this->replace($m->file, $i, $i + 3, $w);
+            } elseif ($s === 'static') {
+                $this->replace($m->file, $i, $i + 2, $this->add($c, $at, 'static::' . $this->t[$i + 2]->lexeme, '', -2, $this_));
+            }
+            $needs = $needs || !$this_;
+        }
+        if (!$needs) {
+            return;
+        }
+        $this->edits[$m->file][] = [$this->offset($m->from) + 1, 0, ' $__mcls = ' . ($m->static ? '\\__mc_lsb()' : '$this::class') . ';'];
+        foreach ($closures as $k) {
+            // (`use (`, or the token after the parameters)
+            $this->edits[$m->file][] = $k > 0 ? [$this->offset($k) + 1, 0, '$__mcls, '] : [$this->offset(-$k), 0, ' use ($__mcls) '];
+        }
+    }
+
+    private function replace(int $file, int $from, int $to, string $with): void
+    {
+        $at = $this->offset($from);
+        $this->edits[$file][] = [$at, $this->offset($to) + \strlen($this->t[$to]->lexeme) - $at, $with];
+    }
+
+    /**
+     * A method of `$c` that evaluates `$what` with the arguments of the parenthesis at token `$open` (-1: none written, -2: `$what`
+     * is no call); returns the start of a call of it, up to its parenthesis (closed when there was none).
+     */
+    private function add(LibClass $c, string $at, string $what, string $ret, int $open, bool $this_): string
+    {
+        $name = self::ADDED . ($what === 'new static' ? 'new_' : '') . (string)$this->nAdded++;
+        /** @var string[] $params */
+        $params = [];
+        /** @var string[] $pass */
+        $pass = [];
+        $end = $open < 0 ? 0 : $this->close($open) - 1;
+        for ($i = $open + 1; $open >= 0 && $i < $end; $i = $this->until($i, true) + 1) {
+            $v = '$a' . (string)\count($params);
+            if (($this->kind($i) === TokenKind::Ellipsis || $this->kind($i) === TokenKind::Question) && $this->until($i, true) === $i + 1) {
+                throw new \RuntimeException($at . ' makes a closure of ' . $what . '(): a native library cannot hold that yet');
+            }
+            if ($this->kind($i) === TokenKind::Ellipsis) {
+                $params[] = 'mixed ...' . $v;
+                $pass[] = '...' . $v;
+                continue;
+            }
+            $named = $this->word($i) !== '' && $this->kind($i + 1) === TokenKind::Colon;
+            $v = $named ? '$' . $this->t[$i]->lexeme : $v;
+            if (!$named && $this->byRef($what, \count($params))) {
+                throw new \RuntimeException($at . ' passes ' . $what . '() an argument by reference: a native library cannot hold that yet');
+            }
+            $params[] = 'mixed ' . $v;
+            $pass[] = ($named ? $this->t[$i]->lexeme . ': ' : '') . $v;
+        }
+        $void = \in_array(\strtolower($ret), ['void', 'never'], true);
+        $ret = $ret === '' ? 'mixed' : $ret;
+        $run = $void ? '' : 'return ';
+        $body = $run . $what . ($open === -2 ? '' : '(' . \implode(', ', $pass) . ')') . ';';
+        $list = \implode(', ', $params);
+        if ($this_) {
+            $c->added .= 'final protected function ' . $name . '(' . $list . '): ' . $ret . ' { ' . $body . " }\n";
+            return '$this->' . $name . '(' . ($open < 0 ? ')' : '');
+        }
+        $c->added .= 'final protected static function ' . $name . 'c(' . $list . '): ' . $ret . ' { ' . $body . " }\n"
+            . 'final protected static function ' . $name . '(string $__c' . ($list === '' ? '' : ', ' . $list) . '): ' . $ret . ' { ' . $run . '$__c::' . $name . 'c(' . \implode(', ', $pass) . "); }\n";
+        return 'self::' . $name . '($__mcls' . ($open < 0 ? ')' : ($params === [] ? '' : ', '));
+    }
+
+    /** Does a class of the library declare parameter `$k` of what `$what` (`static::m`) calls by reference? */
+    private function byRef(string $what, int $k): bool
+    {
+        $m = \str_contains($what, '::') ? \strtolower(\substr($what, (int)\strpos($what, '::') + 2)) : '__construct';
+        foreach ($this->classes as $c) {
+            foreach ($c->members as $o) {
+                if ($o->kind === 'method' && \strtolower($o->name) === $m && \str_starts_with($o->args[$k] ?? '', '&')) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    // ── the declarations ──────────────────────────────────────────────
+
+    private function kind(int $i): string
+    {
+        return isset($this->t[$i]) ? $this->t[$i]->kind : TokenKind::Eof;
+    }
+
+    /** Token `$i` as a lowercased keyword or name, '' for anything else. */
+    private function word(int $i): string
+    {
+        $k = $this->kind($i);
+        return $k === TokenKind::Keyword || $k === TokenKind::Identifier ? \strtolower($this->t[$i]->lexeme) : '';
+    }
+
+    private function offset(int $i): int
+    {
+        return $this->lines[$this->t[$i]->line - 1] + $this->t[$i]->column - 1;
+    }
+
+    /** Tokens `$from` to `$to` (exclusive) as source, without comments, `__FILE__` and its like as their values. */
+    private function text(int $from, int $to): string
+    {
+        $out = '';
+        $end = -1;
+        for ($i = $from; $i < $to; $i++) {
+            $t = $this->t[$i];
+            if ($t->kind === TokenKind::DocComment) {
+                continue;
+            }
+            $at = $this->offset($i);
+            $lex = $t->lexeme;
+            if ($end >= 0 && $at > $end) {
+                $out .= ' ';
+            }
+            $end = $at + \strlen($lex);
+            if ($t->kind === TokenKind::MagicConstant) {
+                $m = \strtoupper($lex);
+                if ($m === '__FILE__' || $m === '__DIR__') {
+                    $p = \Manticore\__mc_abs_source_path($this->path);
+                    $lex = "'" . \str_replace(['\\', "'"], ['\\\\', "\\'"], $m === '__FILE__' ? $p : \dirname($p)) . "'";
+                } elseif ($m === '__LINE__') {
+                    $lex = (string)$t->line;
+                }
+            }
+            $out .= $lex;
+        }
+        return $out;
+    }
+
+    /** The token after the bracket that closes the one at `$i`. */
+    private function close(int $i): int
+    {
+        $d = 0;
+        $n = \count($this->t);
+        for (; $i < $n; $i++) {
+            $k = $this->t[$i]->kind;
+            if ($k === TokenKind::OpenBrace || $k === TokenKind::OpenParen || $k === TokenKind::OpenBracket || $k === TokenKind::AttributeStart) {
+                $d++;
+            } elseif ($k === TokenKind::CloseBrace || $k === TokenKind::CloseParen || $k === TokenKind::CloseBracket) {
+                $d--;
+                if ($d === 0) {
+                    return $i + 1;
+                }
+            }
+        }
+        return $n;
+    }
+
+    private function opens(int $i): bool
+    {
+        $k = $this->kind($i);
+        return $k === TokenKind::OpenBrace || $k === TokenKind::OpenParen || $k === TokenKind::OpenBracket || $k === TokenKind::AttributeStart;
+    }
+
+    private function file(): void
+    {
+        $ns = '';
+        $uses = '';
+        $n = \count($this->t);
+        $start = 0;
+        for ($i = 0; $i < $n;) {
+            $w = $this->word($i);
+            $k = $this->kind($i);
+            if ($w === 'namespace') {
+                $j = $i + 1;
+                while ($j < $n && $this->kind($j) !== TokenKind::Semicolon && $this->kind($j) !== TokenKind::OpenBrace) {
+                    $j++;
+                }
+                $ns = \trim($this->text($i + 1, $j));
+                $uses = '';
+                $i = $j + 1;
+                $start = $i;
+            } elseif ($w === 'use') {
+                $j = $i;
+                while ($j < $n && $this->kind($j) !== TokenKind::Semicolon) {
+                    $j++;
+                }
+                $uses .= $this->text($i, $j + 1) . "\n";
+                $i = $j + 1;
+                $start = $i;
+            } elseif (($w === 'class' || $w === 'interface' || $w === 'enum' || $w === 'trait') && $this->kind($i + 1) !== TokenKind::DoubleColon
+                && $this->word($i + 1) !== '' && $this->declares($start, $i)) {
+                $i = $this->type($start, $i, $w, ($ns === '' ? '' : 'namespace ' . $ns . ";\n") . $uses, $ns);
+                $start = $i;
+            } elseif ($this->opens($i)) {
+                $attr = $k === TokenKind::AttributeStart;
+                $brace = $k === TokenKind::OpenBrace;
+                $i = $this->close($i);
+                if ($brace) {
+                    $start = $i;
+                } elseif ($attr) {
+                    // (belongs to the declaration after it)
+                    continue;
+                }
+            } else {
+                $i++;
+                if ($k === TokenKind::Semicolon || $k === TokenKind::CloseBrace || $k === TokenKind::OpenTag || $k === TokenKind::CloseTag || $k === TokenKind::InlineHtml) {
+                    $start = $i;
+                }
+            }
+        }
+    }
+
+    /** Only attributes and class modifiers stand between `$from` and `$to`. */
+    private function declares(int $from, int $to): bool
+    {
+        for ($i = $from; $i < $to;) {
+            if ($this->kind($i) === TokenKind::AttributeStart) {
+                $i = $this->close($i);
+                continue;
+            }
+            if ($this->kind($i) !== TokenKind::DocComment && !\in_array($this->word($i), ['final', 'abstract', 'readonly'], true)) {
+                return false;
+            }
+            $i++;
+        }
+        return true;
+    }
+
+    private function type(int $from, int $at, string $kind, string $ctx, string $ns): int
+    {
+        /** @var array<string, bool> $mods */
+        $mods = [];
+        for ($i = $from; $i < $at; $i++) {
+            $mods[$this->word($i)] = true;
+        }
+        $open = $at;
+        while ($this->kind($open) !== TokenKind::OpenBrace && $this->kind($open) !== TokenKind::Eof) {
+            $open++;
+        }
+        $c = new LibClass($ctx, $ns, $this->t[$at + 1]->lexeme, $kind, $this->text($from, $open),
+            isset($mods['final']) || $kind === 'enum', isset($mods['abstract']) || $kind === 'interface', isset($mods['readonly']));
+        $this->classes[] = $c;
+        $i = $open + 1;
+        $n = \count($this->t);
+        while ($i < $n && $this->kind($i) !== TokenKind::CloseBrace) {
+            $i = $this->member($c, $i);
+        }
+        $c->end = $i;
+        return $i + 1;
+    }
+
+    private function member(LibClass $c, int $i): int
+    {
+        $start = $i;
+        $vis = 'public';
+        $static = false;
+        $final = false;
+        $readonly = $c->readonly;
+        while (true) {
+            $w = $this->word($i);
+            if ($this->kind($i) === TokenKind::DocComment) {
+                $i++;
+            } elseif ($this->kind($i) === TokenKind::AttributeStart) {
+                $i = $this->close($i);
+            } elseif ($w === 'public' || $w === 'protected' || $w === 'private') {
+                if ($this->kind($i + 1) === TokenKind::OpenParen) {
+                    // `private(set)`
+                    $i = $this->close($i + 1);
+                } else {
+                    $vis = $w;
+                    $i++;
+                }
+            } elseif ($w === 'static') {
+                $static = true;
+                $i++;
+            } elseif ($w === 'final' || $w === 'abstract' || $w === 'readonly' || $w === 'var') {
+                $final = $final || $w === 'final';
+                $readonly = $readonly || $w === 'readonly';
+                $i++;
+            } else {
+                break;
+            }
+        }
+        $mods = $this->text($start, $i);
+        $w = $this->word($i);
+        if ($w === 'use') {
+            $c->traits = true;
+            while ($this->kind($i) !== TokenKind::Semicolon && $this->kind($i) !== TokenKind::OpenBrace && $this->kind($i) !== TokenKind::Eof) {
+                $i++;
+            }
+            return $this->kind($i) === TokenKind::OpenBrace ? $this->close($i) : $i + 1;
+        }
+        if ($w === 'const' || $w === 'case') {
+            $j = $this->until($i, false);
+            $c->members[] = new LibMember($w, $this->word($i + 1), $mods, $this->text($i, $j), $vis);
+            return $j + 1;
+        }
+        if ($w === 'function') {
+            return $this->method($c, $i, $mods, $vis, $static, $final);
+        }
+        // properties: `int $a = 1, $b;`
+        $j = $i;
+        while ($this->kind($j) !== TokenKind::Variable && $this->kind($j) !== TokenKind::Eof) {
+            $j++;
+        }
+        $type = $this->text($i, $j);
+        while ($this->kind($j) === TokenKind::Variable) {
+            $p = new LibMember('prop', \substr($this->t[$j]->lexeme, 1), $mods, $type, $vis, $static, $final, $readonly);
+            $c->members[] = $p;
+            $j++;
+            if ($this->kind($j) === TokenKind::Equals) {
+                $e = $this->until($j, true);
+                $p->default = $this->text($j + 1, $e);
+                $j = $e;
+            }
+            if ($this->kind($j) === TokenKind::OpenBrace) {
+                throw new \RuntimeException('property ' . $c->fqn() . '::$' . $p->name . ' has hooks: a native library cannot hold one yet');
+            }
+            $j++;
+            while ($this->kind($j) === TokenKind::DocComment && $this->kind($j + 1) === TokenKind::Variable) {
+                $j++;
+            }
+        }
+        return \max($j, $i + 1);
+    }
+
+    /** The `;` (or `,` when `$comma`) that ends the expression from `$i` at this level, or the bracket closing around it. */
+    private function until(int $i, bool $comma): int
+    {
+        while (true) {
+            $k = $this->kind($i);
+            if ($k === TokenKind::Semicolon || $k === TokenKind::Eof || ($comma && $k === TokenKind::Comma)
+                || $k === TokenKind::CloseParen || $k === TokenKind::CloseBracket || $k === TokenKind::CloseBrace) {
+                return $i;
+            }
+            $i = $this->opens($i) ? $this->close($i) : $i + 1;
+        }
+    }
+
+    private function method(LibClass $c, int $i, string $mods, string $vis, bool $static, bool $final): int
+    {
+        $i++;
+        $amp = $this->kind($i) === TokenKind::Ampersand;
+        if ($amp) {
+            $i++;
+        }
+        $m = new LibMember('method', $this->t[$i]->lexeme, $mods, $amp ? '&' : '', $vis, $static, $final);
+        $open = $i + 1;
+        $end = $this->close($open) - 1;
+        for ($j = $open + 1; $j < $end; $j++) {
+            $j = $this->param($c, $m, $j);
+        }
+        $i = $end + 1;
+        if ($this->kind($i) === TokenKind::Colon) {
+            $j = $i + 1;
+            while ($this->kind($j) !== TokenKind::Semicolon && $this->kind($j) !== TokenKind::OpenBrace && $this->kind($j) !== TokenKind::Eof) {
+                $j++;
+            }
+            $m->ret = $this->text($i + 1, $j);
+            $i = $j;
+        }
+        $c->members[] = $m;
+        if ($this->kind($i) !== TokenKind::OpenBrace) {
+            $m->bare = true;
+            return $i + 1;
+        }
+        $m->from = $i;
+        $m->to = $this->close($i);
+        return $m->to;
+    }
+
+    /** The parameter at `$i`, added to `$m`; a promoted one's property to `$c`. Returns the token that ends it. */
+    private function param(LibClass $c, LibMember $m, int $i): int
+    {
+        $attr = $i;
+        while ($this->kind($i) === TokenKind::AttributeStart || $this->kind($i) === TokenKind::DocComment) {
+            $i = $this->kind($i) === TokenKind::DocComment ? $i + 1 : $this->close($i);
+        }
+        $attrs = $this->text($attr, $i);
+        $from = $i;
+        $vis = '';
+        $readonly = $c->readonly;
+        while (\in_array($this->word($i), ['public', 'protected', 'private', 'readonly', 'final'], true)) {
+            $w = $this->word($i);
+            if ($this->kind($i + 1) === TokenKind::OpenParen) {
+                $vis = $vis === '' ? 'public' : $vis;
+                $i = $this->close($i + 1);
+                continue;
+            }
+            $vis = $w === 'readonly' || $w === 'final' ? ($vis === '' ? 'public' : $vis) : $w;
+            $readonly = $readonly || $w === 'readonly';
+            $i++;
+        }
+        $end = $this->until($i, true);
+        $v = $i;
+        while ($v < $end && $this->kind($v) !== TokenKind::Variable) {
+            $v++;
+        }
+        $name = $this->kind($v) === TokenKind::Variable ? $this->t[$v]->lexeme : '';
+        $mark = '';
+        $t = $v;
+        while ($t > $i && ($this->kind($t - 1) === TokenKind::Ellipsis || $this->kind($t - 1) === TokenKind::Ampersand)) {
+            $t--;
+            $mark = ($this->kind($t) === TokenKind::Ellipsis ? '...' : '&') . $mark;
+        }
+        $m->args[] = $mark . $name;
+        $m->params .= ($m->params === '' ? '' : ', ') . $attrs . ' ' . $this->text($i, $end);
+        if ($vis !== '') {
+            for ($h = $v; $h < $end; $h++) {
+                if ($this->kind($h) === TokenKind::OpenBrace) {
+                    throw new \RuntimeException('property ' . $c->fqn() . '::' . $name . ' has hooks: a native library cannot hold one yet');
+                }
+            }
+            $c->members[] = new LibMember('prop', \substr($name, 1), $attrs . ' ' . $this->text($from, $i), $this->text($i, $t), $vis, false, false, $readonly);
+        }
+        return $end;
+    }
+
+    // ── what is written of them ───────────────────────────────────────
+
+    /** The name the compiled body of `$fqn::$method` is linked by. */
+    public static function bodyFn(string $fqn, string $method): string
+    {
+        return '__mclib_' . \str_replace('\\', '_', $fqn) . '__' . $method . '_' . \substr(\sha1($fqn), 0, 8);
+    }
+
+    /**
+     * `$c` as the `.sig` publishes it.
+     * @param array<string, string> $types property → the type its slot was compiled with, where the declaration does not say it
+     */
+    public static function declaration(LibClass $c, array $types): string
+    {
+        $out = "<?php\n" . $c->ctx . $c->head . " {\n";
+        foreach ($c->members as $m) {
+            if ($m->kind === 'const' || $m->kind === 'case') {
+                $out .= $m->mods . ' ' . $m->type . ";\n";
+            } elseif ($m->kind === 'prop') {
+                $t = $types[$m->name] ?? '';
+                $out .= ($t === '' ? '' : '/** @var ' . $t . ' */ ') . $m->mods . ' ' . $m->type . ' $' . $m->name . ($m->default === '' ? '' : ' = ' . $m->default) . ";\n";
+            } else {
+                $out .= self::head($m, $m->mods);
+                if ($m->bare) {
+                    $out .= ";\n";
+                    continue;
+                }
+                $args = $m->static ? [] : ['$this'];
+                foreach ($m->args as $a) {
+                    $args[] = \str_starts_with($a, '...') ? $a : \ltrim($a, '&');
+                }
+                $r = \strtolower($m->ret);
+                $out .= ' { ' . ($m->static && $m->lateBound ? '\\__mc_lsb(static::class); ' : '') . (self::returns($m->name, $r) ? 'return ' : '') . '\\' . self::bodyFn($c->fqn(), $m->name) . '(' . \implode(', ', $args) . "); }\n";
+            }
+        }
+        return $out . $c->added . "}\n";
+    }
+
+    /** The called class of a static method that asks for it: set by its declaration, taken by its body before anything else runs. */
+    public const LSB = 'function __mc_lsb(?string $c = null): string { static $v = \'\'; if ($c !== null) { $v = $c; } return $v; }';
+
+    private static function returns(string $method, string $ret): bool
+    {
+        return $ret !== 'void' && $ret !== 'never' && !\in_array(\strtolower($method), ['__construct', '__destruct', '__clone'], true);
+    }
+
+    private static function head(LibMember $m, string $mods): string
+    {
+        return $mods . ' function ' . $m->type . $m->name . '(' . $m->params . ')' . ($m->ret === '' ? '' : ': ' . $m->ret);
+    }
+
+    /** What {@see world} calls a class nobody knows */
+    public const WORLD = '__mcopen_';
+
+    /** The class of the library a stand-in is a subclass of, `$class` itself otherwise. */
+    public static function real(string $class): string
+    {
+        $at = \strpos($class, self::WORLD);
+        $i = $at === false ? '' : \substr($class, $at + \strlen(self::WORLD) + 1);
+        return $i !== '' && \ctype_digit($i) && NativeLib::$source !== null ? NativeLib::$source->classes[(int)$i]->fqn() : \ltrim($class, '\\');
+    }
+
+    /**
+     * The rest of the world, as a library's front end must imagine it: a subclass of every class it may extend, whose methods
+     * and stores do anything, and calls of everything published with any argument. Inference reads it like the library's own
+     * code, so nothing it proves of a published type rests on the library being the whole program. None of it is compiled.
+     */
+    public function world(): string
+    {
+        $n = self::WORLD;
+        $out = 'function ' . $n . 'any(mixed $x = null): mixed { static $v = null; $t = $v; $v = $x; return $t; }' . "\n";
+        $src = '';
+        foreach ($this->classes as $i => $c) {
+            if ($c->kind === 'trait') {
+                continue;
+            }
+            $src .= "namespace " . $c->ns . " {\n" . \substr($c->ctx, \str_starts_with($c->ctx, 'namespace ') ? \strlen('namespace ' . $c->ns . ";\n") : 0);
+            $calls = '';
+            $body = '';
+            foreach ($c->members as $m) {
+                if ($m->kind === 'prop' && $m->vis !== 'private' && !$m->readonly) {
+                    $calls .= ($m->static ? 'self::$' : '$this->') . $m->name . ' = \\' . $n . "any();\n";
+                }
+                if ($m->kind !== 'method' || $m->vis === 'private') {
+                    continue;
+                }
+                $pass = [];
+                $keep = '';
+                foreach ($m->args as $k => $a) {
+                    $var = '$' . 'v' . (string)$k;
+                    if (\str_contains($a, '...')) {
+                        $pass[] = '\\' . $n . 'any()';
+                    } elseif (\str_starts_with($a, '&')) {
+                        $calls .= $var . ' = \\' . $n . 'any(); ';
+                        $pass[] = $var;
+                    } else {
+                        $pass[] = '\\' . $n . 'any()';
+                    }
+                    $keep .= '\\' . $n . 'any(' . \ltrim($a, '&.') . '); ';
+                    if (\str_starts_with($a, '&')) {
+                        $keep .= \ltrim($a, '&') . ' = \\' . $n . 'any(); ';
+                    }
+                }
+                $args = \implode(', ', $pass);
+                if ($m->name === '__construct') {
+                    if (!$c->abstract) {
+                        $calls .= '\\' . $n . 'any(new \\' . $c->fqn() . '(' . $args . "));\n";
+                    }
+                } elseif (!$m->bare || !$m->static) {
+                    $call = ($m->static ? '\\' . $c->fqn() . '::' : '$this->') . $m->name . '(' . $args . ')';
+                    $calls .= (\in_array(\strtolower($m->ret), ['void', 'never'], true) ? $call : '\\' . $n . 'any(' . $call . ')') . ";\n";
+                }
+                if (!$m->final && !$c->final && ($m->name !== '__construct' || $m->bare)) {
+                    $mods = $m->vis . ($m->static ? ' static' : '');
+                    $r = \strtolower($m->ret);
+                    // (`self` is the class that declares it)
+                    $h = clone $m;
+                    $own = static fn(string $s): string => (string)\preg_replace('/(?<![\w$\\\\>:])self(?!\s*::|\w)/i', '\\\\' . \str_replace('\\', '\\\\', $c->fqn()), $s);
+                    $h->params = $own($m->params);
+                    $h->ret = $own($m->ret);
+                    $body .= self::head($h, $mods) . ' { ' . $keep . ($r === 'never' ? 'throw new \\Exception();' : (self::returns($m->name, $r) ? 'return \\' . $n . 'any();' : '')) . " }\n";
+                }
+            }
+            if ($c->final) {
+                // (a final class or an enum: used from outside only)
+                $calls = \str_replace(['$this->', 'self::$'], ['$o->', '\\' . $c->fqn() . '::$'], $calls);
+                $src .= 'function ' . $n . 'use' . (string)$i . '(\\' . $c->fqn() . ' $o): void { \\' . $n . 'any($o); ' . self::publicOnly($c, $calls) . " }\n}\n";
+                continue;
+            }
+            $src .= 'abstract ' . ($c->readonly ? 'readonly ' : '') . 'class ' . $n . 'b' . (string)$i . ($c->kind === 'interface' ? ' implements \\' : ' extends \\') . $c->fqn() . " {\n" . $body
+                . 'function ' . $n . 'use(): void { \\' . $n . 'any($this); ' . $calls . "}\n}\n"
+                . ($c->readonly ? 'readonly ' : '') . 'class ' . $n . 'c' . (string)$i . ' extends ' . $n . 'b' . (string)$i . " {}\n"
+                . 'function ' . $n . 'use' . (string)$i . '(\\' . $c->fqn() . ' $o): void { \\' . $n . 'any($o); if ($o instanceof ' . $n . 'c' . (string)$i . ') { $o->' . $n . "use(); } }\n}\n";
+        }
+        return "<?php\nnamespace {\n" . $out . self::LSB . "\n}\n" . $src;
+    }
+
+    /** The lines of `$calls` that name no protected member of `$c`. */
+    private static function publicOnly(LibClass $c, string $calls): string
+    {
+        foreach ($c->members as $m) {
+            if ($m->vis === 'protected') {
+                $calls = \preg_replace('/^.*(->|::\$?)' . \preg_quote($m->name, '/') . '\b.*$/m', '', $calls) ?? $calls;
+            }
+        }
+        return $calls;
+    }
+}

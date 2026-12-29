@@ -376,7 +376,8 @@ final class NarrowReturns implements Pass
         // statements, so the scan below finds nothing — and that accident would
         // stop protecting anything the moment the pass grew a signature-level
         // rule.
-        if ($fn->isExtern) { return false; }
+        // (an adapter a native library calls returns what the library was compiled for)
+        if ($fn->isExtern || \Compile\Native\NativeLib::declared($fn->name)) { return false; }
         // A `?array` return the native backend made a cell (its `[]` is the null buffer: only a cell keeps null apart,
         // LowerClosures::eraseUnknownParams) stays one.
         if ($fn->returnNullHinted && $fn->returnArrayHinted && $fn->returnType->kind === Type::KIND_CELL

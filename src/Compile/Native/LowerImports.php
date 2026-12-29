@@ -36,22 +36,24 @@ trait LowerImports
         Node::KIND_FOREACH => true, Node::KIND_BREAK => true, Node::KIND_CONTINUE => true, Node::KIND_SPREAD => true,
         Node::KIND_ARRAY_LIT => true, Node::KIND_ARRAY_ACCESS => true, Node::KIND_STORE_ELEMENT => true, Node::KIND_NEW_OBJ => true,
         Node::KIND_METHOD_CALL => true, Node::KIND_STATIC_CALL => true, Node::KIND_BLOCK => true, Node::KIND_MEMORY_OP => true,
-        Node::KIND_CAUGHT_VALUE => true, Node::KIND_BOX => true,
+        Node::KIND_CAUGHT_VALUE => true, Node::KIND_BOX => true, Node::KIND_CLOSURE => true, Node::KIND_INVOKE => true,
+        Node::KIND_CLONE => true, Node::KIND_PROPERTY_ACCESS => true, Node::KIND_STORE_PROPERTY => true, Node::KIND_STATIC_PROP => true,
+        Node::KIND_STORE_STATIC_PROP => true, Node::KIND_CLASS_NAME => true,
     ];
 
     /** What the refusal calls a node kind the list above lacks. */
     private const LIBRARY_REFUSED = [
-        Node::KIND_CLOSURE => 'a closure', Node::KIND_INVOKE => 'a call of a closure or callable', Node::KIND_YIELD => 'a generator',
-        Node::KIND_NEW_DYN_OBJ => 'new of a class named at run time', Node::KIND_CLONE => 'clone',
-        Node::KIND_PROPERTY_ACCESS => 'a property read', Node::KIND_STORE_PROPERTY => 'a property write',
+        Node::KIND_YIELD => 'a generator', Node::KIND_NEW_DYN_OBJ => 'new of a class named at run time',
         Node::KIND_DYN_PROP => 'a property named at run time', Node::KIND_STORE_DYN_PROP => 'a property named at run time',
-        Node::KIND_STATIC_PROP => 'a static property', Node::KIND_STORE_STATIC_PROP => 'a static property',
-        Node::KIND_CLASS_NAME => '$object::class',
     ];
 
     /** The per-program functions a library may call: the program linking it generates them ({@see linkLibraries}). */
     private const LIBRARY_NEEDS = [CellRuntime::CNAME => true, CellRuntime::TOSTR => true, CellRuntime::OCMP => true,
         self::CARR => true, self::OVIEW => true, self::HVIEW => true, JsonRuntime::VIEW => true, self::ENAME => true];
+
+    /** The runtime's lookups in tables a program holds only when its own source asks for them. */
+    private const BY_NAME = '/^__nat_(refl_|class_(exists|find|alias)|is_a|mname|mres|mput|mdecl|meth_|method_exists|property_exists|get_class_methods'
+        . '|get_parent_class|new_dyn|object_vars|obj_|fn_|dyn_vis|unser|static_row|clo_this|closure_static)/';
 
     /** @var array<string, string> symbol → function, of every function the library's bodies may call */
     private array $symFn = [];
@@ -67,11 +69,14 @@ trait LowerImports
         return isset(NativeLib::$own[$fd->name]) && !isset(self::$cellHelpers[$fd->name]) && !isset(self::$dynHelpers[$fd->name]);
     }
 
-    /** Refuse `$fd` when a library cannot hold it yet: the libraries' phase 3 (classes, closures) and 4 (dynamic features). */
+    /** Refuse `$fd` when a library cannot hold it yet (dynamic features). */
     public function libraryGate(FunctionDef $fd): void
     {
         if ($fd->isGenerator) {
             $this->libraryRefuse($fd->name, 'a generator');
+        }
+        if ($fd->usesFuncArgs) {
+            $this->libraryRefuse($fd->name, 'func_get_args()');
         }
         /** @var Node[] $st */
         $st = [$fd->body];
@@ -80,12 +85,10 @@ trait LowerImports
             if (!isset(self::LIBRARY_NODES[$n->kind])) {
                 $this->libraryRefuse($fd->name, self::LIBRARY_REFUSED[$n->kind] ?? $n->kind);
             }
-            if ($n instanceof \Compile\Mir\Foreach_ && $n->array->type->kind !== Type::KIND_ARRAY) {
-                $this->libraryRefuse($fd->name, 'foreach over a value not known to be an array (' . $n->array->type->toString() . ')');
+            if ($n instanceof \Compile\Mir\Foreach_ && $n->byRef && self::kind($n->array->type) === 'o') {
+                $this->libraryRefuse($fd->name, 'foreach by reference over ' . $n->array->type->toString());
             }
-            if ($n instanceof \Compile\Mir\StaticLocalDecl_ && \str_starts_with($n->cell, '@g_')) {
-                $this->libraryRefuse($fd->name, 'a global variable');
-            }
+
             foreach ($n->children() as $c) {
                 $st[] = $c;
             }
@@ -110,7 +113,7 @@ trait LowerImports
      * @param Node[] $args
      * @param array<int, ?Param> $params
      */
-    private function importCall(string $kind, string $target, array $args, array $params, Type $ret, Node $n): int
+    private function importCall(string $kind, string $target, array $args, array $params, Type $ret, Node $n, string $scope = ''): int
     {
         $rec = [$kind, $target, $ret->kind === Type::KIND_UNKNOWN ? '' : NativeLib::hint($ret)];
         /** @var Param[] $ps */
@@ -120,17 +123,25 @@ trait LowerImports
                 $this->libraryRefuse($this->fn, 'a spread argument of ' . $target);
             }
             $p = $params[$i] ?? null;
+            // the front end packed what goes to a variadic parameter
+            $rest = $n instanceof MethodCall_ ? $n->packedFixed >= 0 && $i === $n->packedFixed + 1 : $p !== null && $p->variadic;
+            if ($rest && $p !== null && $p->byRef) {
+                $this->libraryRefuse($this->fn, 'arguments by reference to a variadic parameter of ' . $target);
+            }
+            if ($p !== null && $p->variadic) {
+                $p = null;
+            }
             $t = $p === null ? $a->type : $p->type;
-            if ($t->kind === Type::KIND_UNKNOWN || $t->kind === Type::KIND_NULL) {
+            if ($t->kind === Type::KIND_UNKNOWN || $t->kind === Type::KIND_NULL || $t->kind === Type::KIND_UNION || Type::isClosureLike($t)) {
                 $t = Type::cell();
             }
             $q = new Param('a' . (string)$i, $t, $p !== null && $p->byRef);
             $q->refKept = $p !== null && $p->refKept;
             $q->nullHinted = true;
             $ps[] = $q;
-            $rec[] = NativeLib::paramHint($q);
+            $rec[] = ($rest ? '...' : '') . NativeLib::paramHint($q);
         }
-        $name = NativeLib::import($rec);
+        $name = NativeLib::import($rec, $scope);
         $this->callees[$name] = new FunctionDef($name, $ps, $ret->kind === Type::KIND_UNKNOWN ? Type::void() : $ret, new Block([], Type::void()));
         $c = new Call($name, $args, $n->type);
         $c->line = $n->line;
@@ -145,7 +156,8 @@ trait LowerImports
         $c = \ltrim($n->class, '\\');
         $ctor = $this->ct->methodFn($n->class, '__construct');
         $ps = $ctor !== '' && isset($this->callees[$ctor]) ? \array_slice($this->callees[$ctor]->params, 1) : [];
-        $d = $this->importCall('n', $c, $n->args, self::boundParams($ps), Type::obj($n->class), $n);
+        $scope = $ctor !== '' && ($this->ct->classes[$n->class]->methodMeta['__construct']->visibility ?? 'public') !== 'public' ? $this->scopeClass() : '';
+        $d = $this->importCall('n', $c, $n->args, self::boundParams($ps), Type::obj($n->class), $n, $scope);
         if ($this->ct->isA($n->class, 'Throwable')) {
             // (built by the program's own code: its place is this site)
             $this->call(ObjectRuntime::EXC_SITE, [$d, $this->kInt($this->curLine), $this->fileLit()], '');
@@ -153,52 +165,302 @@ trait LowerImports
         return $d;
     }
 
-    /** `$recv->m(args)`: a class of the stdlib, or a mixed value whose class only the program knows. */
+    /** The class whose private and protected members the function being lowered sees: a closure's is its enclosing function's. */
+    private function scopeClass(): string
+    {
+        $saved = $this->fn;
+        while (\str_starts_with($this->fn, '__closure_') && isset(self::$cloMeta[(int)\substr($this->fn, 10)])) {
+            $this->fn = self::$cloMeta[(int)\substr($this->fn, 10)][0];
+        }
+        $c = $this->fnClass();
+        $this->fn = $saved;
+        return $c;
+    }
+
+    /**
+     * The library's own body a call `$class->$method()` runs whatever subclasses the program has: the method is private to
+     * the class or final, or the class is. '' when the program must decide.
+     */
+    private function closedMethod(string $class, string $method): string
+    {
+        $fn = $this->ct->methodFn($class, $method);
+        if ($fn === '' || !isset(NativeLib::$own[$fn]) || isset(NativeLib::$late[$fn])) {
+            return '';
+        }
+        $mm = $this->ct->classes[$this->ct->resolve($class, $method)]->methodMeta[$method] ?? null;
+        if ($this->memberDenied($class, $method, true) !== '') {
+            return '';
+        }
+        return isset(NativeLib::$finals[$class]) || ($mm !== null && ($mm->isFinal || ($mm->visibility === 'private' && $this->scopeClass() === $mm->declaringClass))) ? $fn : '';
+    }
+
+    /** `$recv->m(args)`: a class of the stdlib, or a value whose class only the program knows. */
     private function importMethod(MethodCall_ $n): int
     {
-        $ps = [];
-        if (self::kind($n->object->type) === 'o') {
-            $fn = $this->ct->methodFn((string)$n->object->type->class, $n->method);
-            $ps = $fn !== '' && isset($this->callees[$fn]) ? \array_slice($this->callees[$fn]->params, 1) : [];
-        } elseif (self::kind($n->object->type) !== 'c') {
+        $k = self::kind($n->object->type);
+        $c = $k === 'o' || self::enumOf($n->object->type) !== null ? \ltrim((string)$n->object->type->class, '\\') : '';
+        if ($c === '' && $k !== 'c' && $k !== 'o') {
             $this->libraryRefuse($this->fn, 'a method call on ' . $n->object->type->toString());
         }
-        return $this->importCall('m', $n->method, [$n->object, ...$n->args], [null, ...self::boundParams($ps)], $n->type, $n);
+        $fn = $c === '' ? '' : $this->ct->methodFn($c, $n->method);
+        $ps = $fn !== '' && isset($this->callees[$fn]) ? \array_slice($this->callees[$fn]->params, self::takesThis($this->callees[$fn]) ? 1 : 0) : [];
+        $vis = $c !== '' && $this->ct->has($c) ? ($this->ct->classes[$c]->methodMeta[$n->method]->visibility ?? '') : '';
+        return $this->excSite($n->method, $this->importCall('m', $n->method, [$n->object, ...$n->args], [null, ...self::boundParams($ps)], $n->type, $n,
+            $vis === 'public' ? '' : $this->scopeClass()), $n->type);
+    }
+
+    /** `$o(args)` on an object: its `__invoke`. */
+    private function importInvoke(\Compile\Mir\Invoke_ $n): int
+    {
+        $fd = $this->callees[$this->ct->methodFn((string)$n->callee->type->class, '__invoke')] ?? null;
+        foreach ($fd === null ? [] : $fd->params as $p) {
+            if ($p->variadic) {
+                $this->libraryRefuse($this->fn, 'a call of ' . $fd->name . '() with its variadic parameter');
+            }
+        }
+        $c = new MethodCall_($n->callee, '__invoke', $n->args, $n->type);
+        $c->line = $n->line;
+        $c->ownLive = $n->ownLive;
+        return $this->importMethod($c);
+    }
+
+    /** A value already in register `$v` as a node: kind 'o' of type `$t`, or a cell. */
+    private function openLocal(int $v, Type $t): \Compile\Mir\LoadLocal
+    {
+        $nm = "\0ob" . (string)$this->nCellRecv++;
+        $this->locals[$nm] = $v;
+        $this->localKind[$nm] = self::kind($t);
+        return new \Compile\Mir\LoadLocal($nm, $t);
+    }
+
+    /** What `$m` of static type `$t` declares it returns: every override's representation; a cell where it declares nothing. */
+    private function openRetType(Type $t, string $m): Type
+    {
+        $c = \ltrim((string)$t->class, '\\');
+        $fd = $this->ct->has($c) ? $this->callees[$this->ct->methodFn($c, $m)] ?? null : null;
+        $ret = $fd === null ? null : $fd->returnType;
+        if ($this->closedMethod($c, $m) === '') {
+            foreach ($this->ct->classes as $k => $_) {
+                if (\str_contains((string)$k, LibSource::WORLD) && $this->ct->isA((string)$k, $c)) {
+                    // (what stands for the program's classes: `$c`'s own body may answer something narrower)
+                    $ret = NativeLib::$world[$this->ct->methodFn((string)$k, $m)] ?? $ret;
+                    break;
+                }
+            }
+        }
+        $r = $ret === null || self::kind($ret) === '' ? null : $ret;
+        return match (true) {
+            $m === 'rewind' || $m === 'next' || $m === 'offsetSet' || $m === 'offsetUnset' => Type::void(),
+            $m === 'valid' || $m === 'offsetExists' => Type::bool_(),
+            $m === 'count' => Type::int_(),
+            $m === 'getIterator' => $r ?? Type::obj('Traversable'),
+            default => $r ?? Type::cell(),
+        };
+    }
+
+    /** {@see protoCall} on an object any class of the program may be. @param Node[] $args @param array<string, \Compile\Mir\MemoryOp_> $live */
+    private function importProto(Type $t, int $recv, string $m, array $args, array $live): int
+    {
+        $c = new MethodCall_($this->openLocal($recv, $t), $m, $args, $this->openRetType($t, $m));
+        $c->line = $this->curLine;
+        $c->ownLive = $live;
+        $fn = $this->closedMethod(\ltrim((string)$t->class, '\\'), $m);
+        return $fn === '' ? $this->importMethod($c) : $this->callMethod($fn, $recv, $args, $live);
+    }
+
+    /** The Iterator a `foreach` over cell `$c` drives (+1): over a plain object one of what the loop's class sees of it; null: no object. */
+    private function importIter(\Compile\Mir\Foreach_ $fe, int $c): int
+    {
+        return $this->importCall('it', '', [$this->openLocal($c, Type::cell())], [], Type::obj('Iterator'), $fe, $this->scopeClass());
+    }
+
+    /**
+     * Must `$obj->$prop` go through the program: anything but a declared slot of a class of this library that the function may
+     * touch (a magic or dynamic property, a class of the stdlib, a mixed value)?
+     */
+    private function openProp(Node $obj, string $prop): bool
+    {
+        if (!ClassTable::$open || self::enumOf($obj->type) !== null) {
+            return false;
+        }
+        $c = $obj->type->kind === Type::KIND_OBJ ? \ltrim((string)$obj->type->class, '\\') : '';
+        if ($c === 'Ffi\\Ptr') {
+            return false;
+        }
+        return !isset(NativeLib::$classes[$c]) || !$this->ct->has($c) || $this->ct->classes[$c]->propertyOffset($prop) < 0
+            || !$this->librarySlot($c, $prop) || $this->memberDenied($c, $prop, false) !== '';
+    }
+
+    /**
+     * An element write (`$store`) or unset through `$obj->prop[$k]…` in a library: into a property that is not the library's own
+     * slot by the program; into its own with the object in a local, as the walk of a reference-capable slot wants it. Null: as
+     * written (the root is a local, or its object one).
+     */
+    private function openChain(Node $at, ?\Compile\Mir\StoreElement $store): ?int
+    {
+        /** @var \Compile\Mir\ArrayAccess_[] $lv innermost level last */
+        $lv = [];
+        for ($r = $at; $r instanceof \Compile\Mir\ArrayAccess_; $r = $r->array) {
+            \array_unshift($lv, $r);
+        }
+        if (!($r instanceof \Compile\Mir\PropertyAccess_)) {
+            return null;
+        }
+        if ($this->openProp($r->object, $r->property)) {
+            $target = $r->property;
+            $args = [$r->object];
+            /** @var Node[] $ks */
+            $ks = [];
+            foreach ($lv as $l) {
+                $ks[] = $l->index;
+            }
+            if ($store !== null) {
+                $ks[] = $store->index;
+            }
+            foreach ($ks as $k) {
+                $append = $k->kind === Node::KIND_NULL_CONST;
+                $target .= $append ? '[]' : '[$a' . (string)\count($args) . ']';
+                if (!$append) {
+                    $args[] = $k;
+                }
+            }
+            if ($store === null) {
+                return $this->importCall('pu', $target, $args, [], Type::void(), $at, $this->scopeClass());
+            }
+            $target .= ' = $a' . (string)\count($args);
+            $args[] = $store->value;
+            return $this->assignResult($store->value, $this->held($this->importCall('pe', $target, $args, [], Type::cell(), $store, $this->scopeClass()), Type::cell()));
+        }
+        if ($r->object instanceof \Compile\Mir\LoadLocal) {
+            return null;
+        }
+        $mark = \count($this->tmpV);
+        $o = $this->expr($r->object);
+        if (!$this->holdIfFresh($r->object, $o)) {
+            $this->call(ObjectRuntime::RETAIN, [$o], '');
+            $this->pushTmp($o, 'o');
+        }
+        $in = clone $r;
+        $in->object = $this->openLocal($o, $r->object->type);
+        foreach ($lv as $l) {
+            $l = clone $l;
+            $l->array = $in;
+            $in = $l;
+        }
+        $d = 0;
+        if ($store === null) {
+            $this->unsetStmt(new \Compile\Mir\Unset_([$in], Type::void()));
+        } else {
+            $s = clone $store;
+            $s->array = $in;
+            $d = $this->storeElement($s);
+        }
+        $this->truncTmp($mark);
+        $this->objRelease($o);
+        return $d;
+    }
+
+    /** Is `$c::$prop` a slot a library's class declares (how the program keeps one of the stdlib's is the program's matter)? */
+    private function librarySlot(string $c, string $prop): bool
+    {
+        $m = $this->ct->classes[$c]->propertyMeta[$prop] ?? null;
+        return $m !== null && !$m->isStatic && isset(NativeLib::$classes[$m->declaringClass === '' ? $c : $m->declaringClass]);
+    }
+
+    /** {@see initCheck} of slot `$c::$prop` in a library: when it holds no value the program answers (its `__get`, php's Error). */
+    private function openInitCheck(string $c, string $prop, int $o): void
+    {
+        $cd = $this->ct->classes[$c];
+        $bit = $cd->initMapBit($prop);
+        $at = $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS);
+        $mask = 1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS);
+        $cold = $this->f->newBlock();
+        $ok = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$this->aluK('andi', $this->ldw($o, $at), $mask)], 0, true, '', 'eq', $cold->id, $ok->id));
+        $saved = $this->enterCold($cold);
+        $recv = $this->openLocal($o, Type::obj($c));
+        $this->cellDrop($this->importCall('pg', $prop, [$recv], [], Type::cell(), $recv, $this->scopeClass()));
+        // (the slot it filled is what the read takes)
+        $this->raiseIf('eq', $this->aluK('andi', $this->ldw($o, $at), $mask), 0, true, 'Error', 'Typed property ' . \ltrim($cd->display(), '\\') . '::$' . $prop
+            . ' must not be accessed before initialization');
+        $this->br($ok);
+        $this->cur = $saved;
+        $this->start($ok);
+    }
+
+    /** `$obj->$prop` read by the program (under `??` and isset null when there is none): a borrow, held by the site. */
+    private function importProp(\Compile\Mir\PropertyAccess_ $n): int
+    {
+        $t = $n->type->kind === Type::KIND_UNKNOWN || $n->type->kind === Type::KIND_NULL ? Type::cell() : $n->type;
+        $k = self::kind($t);
+        if ($this->quietProp && $k !== 'c' && $k !== 's' && $k !== 'o') {
+            $this->libraryRefuse($this->fn, 'a `??` over property ' . $n->property . ' of type ' . $t->toString() . ' of a class that is not its own');
+        }
+        return $this->held($this->importCall($this->quietProp ? 'pq' : 'pg', $n->property, [$n->object], [], $t, $n, $this->scopeClass()), $t);
+    }
+
+    private function importPropStore(\Compile\Mir\StoreProperty $n): int
+    {
+        if ($n->value instanceof \Compile\Mir\RefCell_) {
+            $this->libraryRefuse($this->fn, 'a reference stored into property ' . $n->property . ' of a class that is not its own');
+        }
+        $t = self::kind($n->type) === '' ? Type::cell() : $n->type;
+        return $this->held($this->importCall('ps', $n->property, [$n->object, self::under($n->value)], [], $t, $n, $this->scopeClass()), $t);
+    }
+
+    /** A counted result `$d` of type `$t` the site holds, for a consumer that takes a borrow. */
+    private function held(int $d, Type $t): int
+    {
+        $k = self::kind($t);
+        if ($k === 'c') {
+            $this->holdCellResult($d);
+        } elseif ($k === 'o') {
+            $this->holdCellResult($this->objCell($d));
+        } elseif ($k === 's' || $k === 'a') {
+            $this->holdCellResult($this->boxPayload($d, $k === 's' ? MemoryAbi::CELL_TAG_PTR : MemoryAbi::CELL_TAG_ARRAY));
+        }
+        return $d;
     }
 
     /** `$obj[$key]` (its result held by the site: an element read is a borrow), isset, write, unset on an ArrayAccess. */
     private function importOffset(Node $obj, string $m, ?Node $key, ?Node $value, Type $want): int
     {
-        $args = [$obj, $key === null ? new \Compile\Mir\NullConst(Type::null_()) : \Compile\Mir\IntConst::asWritten($key)];
+        $args = $key === null ? [$obj] : [$obj, \Compile\Mir\IntConst::asWritten($key)];
         if ($value !== null) {
             $args[] = $value;
         }
         $ret = $m === 'offsetGet' ? ($want->kind === Type::KIND_UNKNOWN ? Type::cell() : $want) : ($m === 'offsetExists' ? Type::bool_() : Type::void());
-        $d = $this->importCall('m', $m, $args, [], $ret, $obj);
-        if ($m === 'offsetGet') {
-            $k = self::kind($ret);
-            if ($k === 'c') {
-                $this->holdCellResult($d);
-            } elseif ($k === 'o') {
-                $this->holdCellResult($this->objCell($d));
-            } elseif ($k === 's' || $k === 'a') {
-                $this->holdCellResult($this->boxPayload($d, $k === 's' ? MemoryAbi::CELL_TAG_PTR : MemoryAbi::CELL_TAG_ARRAY));
-            }
-        }
-        return $d;
+        $d = $this->importCall(['offsetGet' => 'g', 'offsetExists' => 'x', 'offsetSet' => 'o', 'offsetUnset' => 'u'][$m], '', $args, [], $ret, $obj);
+        return $m === 'offsetGet' ? $this->held($d, $ret) : $d;
     }
 
     private function importStatic(StaticCall_ $n): int
     {
         $fn = $this->ct->methodFn($n->class, $n->method);
-        if ($fn === '' || !isset($this->callees[$fn]) || self::takesThis($this->callees[$fn])) {
+        if ($fn === '' || !isset($this->callees[$fn])) {
             $this->libraryRefuse($this->fn, 'a call of ' . \ltrim($n->class, '\\') . '::' . $n->method . '()');
         }
-        return $this->importCall('s', \ltrim($n->class, '\\') . '::' . $n->method, $n->args, self::boundParams($this->callees[$fn]->params), $n->type, $n);
+        $fd = $this->callees[$fn];
+        if (self::takesThis($fd)) {
+            // `parent::m()` of a class that is not the library's: that body, whatever the object's class
+            return $this->importCall('p', $fn, $n->args, self::boundParams($fd->params), $n->type, $n, $this->scopeClass());
+        }
+        $vis = $this->ct->classes[$n->class]->methodMeta[$n->method]->visibility ?? '';
+        return $this->excSite($n->method, $this->importCall('s', \ltrim($n->class, '\\') . '::' . $n->method, $n->args, self::boundParams($fd->params), $n->type, $n,
+            $vis === 'public' ? '' : $this->scopeClass()), $n->type);
+    }
+
+    /** `$d` as `$method` returned it: an exception `new static` of {@see LibSource::add} made says this site, not the added method. */
+    private function excSite(string $method, int $d, Type $t): int
+    {
+        if (\str_starts_with($method, LibSource::ADDED . 'new_') && $this->ct->isA(\ltrim((string)$t->class, '\\'), 'Throwable')) {
+            $this->call(ObjectRuntime::EXC_SITE, [$d, $this->kInt($this->curLine), $this->fileLit()], '');
+        }
+        return $d;
     }
 
     /**
-     * The parameters whose types the arguments convert to: those before a variadic one.
+     * The parameters whose types the arguments convert to: those up to a variadic one.
      * @param Param[] $ps
      * @return Param[]
      */
@@ -207,10 +469,10 @@ trait LowerImports
         /** @var Param[] $out */
         $out = [];
         foreach ($ps as $p) {
+            $out[] = $p;
             if ($p->variadic) {
                 break;
             }
-            $out[] = $p;
         }
         return $out;
     }
@@ -218,6 +480,17 @@ trait LowerImports
     private function importInstanceOf(Instanceof_ $n): int
     {
         return $this->importCall('i', \ltrim($n->class, '\\'), [$n->operand], [], Type::bool_(), $n);
+    }
+
+    /** Branch on the object in cell `$c` being a `$class`. */
+    private function importIsA(string $class, int $c, LirBlock $yes, LirBlock $no): void
+    {
+        if (\ltrim($class, '\\') === '') {
+            $this->br($yes);
+            return;
+        }
+        $name = NativeLib::import(['i', \ltrim($class, '\\'), 'bool', 'mixed']);
+        $this->emit(new LirOp('cbr', -1, [$this->call(self::symbol($name), [$c], 'i')], 0, true, '', 'ne', $yes->id, $no->id));
     }
 
     /** A catch's class test: the program linking the library knows which of its classes extend `$types`. @param string[] $types */
@@ -296,6 +569,9 @@ trait LowerImports
                 || ($cut !== false && $cut > 0 && $this->ct->has(\substr($base, 0, $cut)))) {
                 $this->libraryRefuse($from, 'a call of ' . $base . '()');
             }
+            if (\preg_match(self::BY_NAME, $base) === 1) {
+                $this->libraryRefuse($from, 'what looks a class, a function or a member up by a run-time name (' . $base . ')');
+            }
             $rec = ['f', \ltrim($base, '\\')];
         }
         $rec[] = NativeLib::hint($fd->returnType);
@@ -341,7 +617,17 @@ trait LowerImports
                 unset($keep[$s]);
                 continue;
             }
-            if (\str_starts_with($s, 'nrt_') && !\str_starts_with($s, 'nrt_g_')) {
+            if (\str_starts_with($s, 'nrt_enum_')) {
+                // (an enum's cases are told by address too)
+                unset($keep[$s]);
+                continue;
+            }
+            if ($s === self::DYN_SITE) {
+                NativeLib::$uses['dynsite'] = true;
+                unset($keep[$s]);
+                continue;
+            }
+            if (\str_starts_with($s, 'nrt_') && \preg_match('/^nrt_(g|en|cd_clo|cct_clo|clv|dsite|cs|chk|jtxt)_/', $s) !== 1) {
                 throw new \RuntimeException('a native library cannot hold a table over the program\'s classes yet (' . $s . ')');
             }
             foreach ($this->relocs[$s] ?? [] as $to) {
@@ -351,15 +637,203 @@ trait LowerImports
                 }
             }
         }
+        foreach ($this->usedEnums as $en => $_) {
+            NativeLib::$uses["enum\t" . (string)$en] = true;
+        }
         $this->data = \array_intersect_key($this->data, $keep);
         $this->ptrData = \array_intersect_key($this->ptrData, $keep);
         $this->rwData = \array_intersect_key($this->rwData, $keep);
         $this->relocs = \array_intersect_key($this->relocs, $this->rwData + $this->ptrData);
     }
 
+    /**
+     * The slots of the library's classes, as its code was compiled to touch them: written into the `.sig` by the library, held
+     * against what the program made of the same declarations.
+     * @return array<string, string>
+     */
+    private function libraryLayouts(): array
+    {
+        /** @var array<string, string> $out */
+        $out = [];
+        foreach (NativeLib::$classes as $c => $_) {
+            $c = (string)$c;
+            $cd = $this->ct->has($c) && self::enumNamed($c) === null ? $this->ct->classes[$c] : null;
+            if ($cd === null) {
+                continue;
+            }
+            /** @var string[] $s */
+            $s = ['size ' . (string)$cd->initMapOffset];
+            foreach ($cd->propertyNames as $p) {
+                if (!$this->librarySlot($c, $p)) {
+                    $s[] = $p . ':' . (string)$cd->propertyOffset($p);
+                    continue;
+                }
+                $s[] = (isset(Program::$tref[$c . '::' . $p]) ? '&' : '') . $p . ':' . (string)$cd->propertyOffset($p) . ':' . NativeLib::slotRepr($this->slotType($c, $p))
+                    . ($cd->initChecked($p) ? '?' : '');
+            }
+            $out[$c] = \implode(',', $s);
+        }
+        return $out;
+    }
+
+    public function noteLayouts(): void
+    {
+        NativeLib::$layouts = $this->libraryLayouts();
+    }
+
+    /** The names the library's code spells: a function or method a dynamic call of the program may reach by one ({@see closureCallees}). */
+    public function noteNames(): void
+    {
+        foreach (['f' => self::$fnLits, 's' => self::$strLits] as $k => $set) {
+            foreach ($set as $s => $_) {
+                if (!\str_contains((string)$s, LibSource::WORLD) && \preg_match('/^\\\\?[A-Za-z_][A-Za-z0-9_\\\\]*(::[A-Za-z_][A-Za-z0-9_]*)?$/D', (string)$s) === 1 && ($k === 'f' || !isset(self::$fnLits[$s]))) {
+                    NativeLib::$names[$k . "\t" . (string)$s] = true;
+                }
+            }
+        }
+        if (self::$allMethods) {
+            NativeLib::$names['*'] = true;
+        }
+    }
+
+    /** Refuses a library whose classes this program lays out otherwise. */
+    public function checkLayouts(): void
+    {
+        foreach ($this->libraryLayouts() as $c => $got) {
+            $want = NativeLib::$layouts[$c] ?? '';
+            if ($got !== $want) {
+                throw new \RuntimeException('class ' . $c . ' of ' . NativeLib::$classes[$c] . ' was compiled with the slots ' . $want . ', this program has ' . $got);
+            }
+        }
+    }
+
+    /**
+     * The typed slots a reference can be taken to agree between a library and its programs: in the library every one that is
+     * neither private nor readonly beside those its own code takes one to; in a program what the `.sig` says.
+     */
+    private function trefLibrary(): void
+    {
+        foreach (NativeLib::$classes as $c => $_) {
+            $c = (string)$c;
+            $cd = $this->ct->has($c) && self::enumNamed($c) === null ? $this->ct->classes[$c] : null;
+            foreach ($cd === null ? [] : $cd->propertyNames as $p) {
+                if (!$this->librarySlot($c, $p)) {
+                    continue;
+                }
+                if (NativeLib::$building) {
+                    if ($cd->propertyMeta[$p]->visibility !== 'private') {
+                        $this->trefMark(new \Compile\Mir\PropertyAccess_(new \Compile\Mir\LoadLocal('this', Type::obj($c)), $p, Type::cell()));
+                    }
+                    continue;
+                }
+                $is = \str_contains(',' . (NativeLib::$layouts[$c] ?? '') . ',', ',&' . $p . ':');
+                foreach ($this->ct->classes as $x => $xd) {
+                    if (\in_array($p, $xd->propertyNames, true) && $this->ct->isA((string)$x, $c)) {
+                        if ($is) {
+                            Program::$tref[$x . '::' . $p] ??= '';
+                        } else {
+                            unset(Program::$tref[$x . '::' . $p]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** A global variable's cell is the program's; what a library may name is one whose type no program chooses, a superglobal. */
+    private function importGlobal(string $cell): void
+    {
+        if (\preg_match('/^@g__(SERVER|GET|POST|COOKIE|FILES|ENV|REQUEST|SESSION)$/', $cell) !== 1) {
+            $this->libraryRefuse($this->fn, 'global variable $' . \substr($cell, 3));
+        }
+        NativeLib::$uses["global\t" . $cell . "\t" . $this->globalRepr($cell)] = true;
+    }
+
+    private function globalRepr(string $cell): string
+    {
+        $t = $this->globalBinding[$cell] ?? null;
+        return $t === null ? '' : NativeLib::slotRepr($t);
+    }
+
+    /** The static cells the linked libraries name: used, so `__main` gives them their start value. */
+    private function linkStatics(): void
+    {
+        foreach (NativeLib::$uses as $u => $_) {
+            $u = (string)$u;
+            if (!\str_starts_with($u, "late\t")) {
+                continue;
+            }
+            [$of, $p] = \explode('::', \substr($u, 5), 2);
+            foreach ($this->ct->classes as $c => $cd) {
+                if ((string)$c !== $of && \in_array($p, $cd->staticPropNames, true) && $this->ct->isA((string)$c, $of)) {
+                    // ponytail: the library's code holds one cell; a cell per called class needs an accessor per access
+                    throw new \RuntimeException('class ' . (string)$c . ' declares static property $' . $p . ' again, which a method of library class ' . $of
+                        . ' reads as static::$' . $p . ': a native library cannot serve both');
+                }
+            }
+        }
+        foreach (NativeLib::$linked ? $this->ct->classes : [] as $c => $cd) {
+            foreach ($cd->staticPropNames as $i => $p) {
+                $g = '@' . \str_replace('\\', '_', (string)$c) . '__sp_' . $p;
+                foreach (['i', 'f', 's', 'a', 'o', 'c'] as $k) {
+                    if (isset(NativeLib::$uses["static\t" . $g . "\t" . $k])) {
+                        $this->globalUsed[$g] ??= $cd->staticPropTypes[$i]->kind === Type::KIND_UNKNOWN ? Type::cell() : $cd->staticPropTypes[$i];
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * The library's closures: their descriptors, drop and rebind functions, every part a program may ask of one; the argument
+     * positions they take by reference ({@see dynRefPos} of the program).
+     * @return LirFunc[]
+     */
+    public function libraryClosures(): array
+    {
+        $this->cloViews = true;
+        $this->cloRebinds = true;
+        foreach (self::$thunks as $n => $t) {
+            foreach (\str_starts_with((string)$n, '__closure_') ? $t[6] : [] as $i => $_) {
+                NativeLib::$refArgs[$i] = \min(NativeLib::$refArgs[$i] ?? \PHP_INT_MAX, (int)$t[0]);
+            }
+        }
+        return $this->closureFunctions();
+    }
+
+    /** What the linked libraries name of this program's data ({@see NativeLib::$uses}). */
+    private function linkData(): void
+    {
+        foreach (NativeLib::$uses as $u => $_) {
+            if ($u === 'dynsite') {
+                $this->dynSiteRec('');
+                continue;
+            }
+            $f = \explode("\t", (string)$u);
+            if ($f[0] === 'enum') {
+                $this->usedEnums[$f[1]] = true;
+            } elseif ($f[0] === 'tref') {
+                [$c, $p] = \explode('::', $f[1], 2);
+                $this->trefSym($c, $p);
+            } elseif ($f[0] === 'global') {
+                if ($this->globalRepr($f[1]) !== $f[2]) {
+                    throw new \RuntimeException('a library was compiled with $' . \substr($f[1], 3) . ' as ' . $f[2] . ', this program has ' . $this->globalRepr($f[1]));
+                }
+                $this->cellSym($f[1]);
+            } elseif ($f[0] === 'static') {
+                if (!isset($this->globalUsed[$f[1]]) || $this->staticKind($this->globalUsed[$f[1]], $f[1]) !== $f[2]) {
+                    throw new \RuntimeException('a library was compiled with another type of static property ' . $f[1]);
+                }
+                $this->globalSym($f[1], $f[2] === 'c');
+            }
+        }
+    }
+
     /** What the linked libraries call of this program: raise helpers, per-program functions, the exit marker. */
     public function linkLibraries(Runtime $rt): void
     {
+        $this->linkData();
+        $this->checkLayouts();
         foreach (NativeLib::$raises as $cs => $_) {
             [$c, $shape] = \explode('|', (string)$cs, 2);
             $this->raiseUsed[$c] = true;

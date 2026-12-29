@@ -309,6 +309,7 @@ final class Lower
             $this->scanGlobalBindings($fd->body);
         }
         $this->initObjects($module);
+        $this->linkStatics();
         $this->trefScan($fns);
     }
 
@@ -543,9 +544,18 @@ final class Lower
             $seen['__mc_finally_chain'] = true;
             $work[] = '__mc_finally_chain';
         }
+        foreach (NativeLib::$classes === [] ? [] : [self::TREF_ASSIGN, self::TREF_BIND, self::TREF_PROP, self::TREF_STEP] as $h) {
+            // the slots of a library's classes take references ({@see trefLibrary})
+            if (isset($byName[$h])) {
+                $seen[$h] = true;
+                $work[] = $h;
+            } elseif ($collect) {
+                $externs[$h] = true;
+            }
+        }
         foreach ($ct->classes as $cd) {
             // a destructor that throws chains under what is pending (ObjectRuntime::MERGE)
-            if (!$cd->isPreludeClass && $ct->resolve($cd->name, '__destruct') !== '' && isset($byName['__mc_finally_chain'])) {
+            if (!isset($seen['__mc_finally_chain']) && !$cd->isPreludeClass && $ct->resolve($cd->name, '__destruct') !== '' && isset($byName['__mc_finally_chain'])) {
                 $seen['__mc_finally_chain'] = true;
                 $work[] = '__mc_finally_chain';
                 break;
@@ -1107,6 +1117,7 @@ final class Lower
 
     public static function symbol(string $name): string
     {
+        $name = NativeLib::$bodies[$name] ?? $name;
         $out = 'php_';
         $len = \strlen($name);
         for ($i = 0; $i < $len; $i++) {
@@ -1213,7 +1224,8 @@ final class Lower
         $cut = \strpos($fd->name, '__');
         $internal = isset(StdlibSource::$internal['f:' . \strtolower($fd->name)])
             || ($cut > 0 && isset(StdlibSource::$internal['c:' . \strtolower(\substr($fd->name, 0, $cut))]));
-        $this->f->file = $fd->isPrelude || $internal ? '' : ($fd->file !== '' ? $fd->file : $this->srcFile);
+        // (what a library had the program make for it was thrown at the library's own line: {@see LowerImports::excSite})
+        $this->f->file = $fd->isPrelude || $internal || \str_starts_with($fd->name, NativeLib::PREFIX) || \str_contains($fd->name, '__' . LibSource::ADDED) ? '' : ($fd->file !== '' ? $fd->file : $this->srcFile);
         $this->locals = [];
         $this->localKind = [];
         $this->isLocal = [];
@@ -5336,6 +5348,10 @@ final class Lower
         }
         if (isset($this->ffi[$n->function])) {
             return $this->ffiCall($n, $this->ffi[$n->function]);
+        }
+        if ($n->function === '__mc_scoped_object_vars' && NativeLib::$building) {
+            // (the classes related to the scope, which the front end listed, are the program's to know)
+            return $this->importCall('f', 'get_object_vars', [$n->args[0]], [], $n->type, $n, $this->scopeClass());
         }
         if (\str_starts_with($n->function, '__mc_fuse_ds') && \count($n->args) > 0 && $n->args[0] instanceof LoadLocal && self::kind($n->args[0]->type) === 'o') {
             // a fused Ds callback method (`$m->reduce(fn …)`, InlineClosures) stands in for a method call on its receiver

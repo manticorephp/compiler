@@ -147,6 +147,16 @@ final class ClassTable
                 }
             }
         }
+        foreach (NativeLib::$classes as $name => $_) {
+            // what a program does to a library's object (`unset`, an allocation without the constructor) the library never sees:
+            // every typed slot is tracked, on both sides
+            $cd = $classes[(string)$name] ?? null;
+            foreach ($cd === null ? [] : $cd->propertyMeta as $pn => $pm) {
+                if (!$pm->isStatic && $pm->typeHint !== '' && $cd->propertyOffset((string)$pn) >= 0) {
+                    $cd->propertyMaybeUninit[(string)$pn] = true;
+                }
+            }
+        }
         foreach ($classes as $cd) {
             foreach ($cd->propertyMaybeUninit as $pn => $_) {
                 $cur = $cd->parent;
@@ -160,10 +170,12 @@ final class ClassTable
         $rootOf = [];
         foreach ($classes as $name => $cd) {
             $cur = (string)$name;
+            $lib = isset(NativeLib::$classes[$cur]) ? $cur : '';
             while ($classes[$cur]->parent !== '' && isset($classes[$classes[$cur]->parent])) {
                 $cur = $classes[$cur]->parent;
+                $lib = isset(NativeLib::$classes[$cur]) ? $cur : $lib;
             }
-            $rootOf[(string)$name] = $cur;
+            $rootOf[(string)$name] = $lib !== '' ? $lib : $cur;
         }
         /** @var array<string, array<string, bool>> $props */
         $props = [];
@@ -184,6 +196,30 @@ final class ClassTable
                     continue;
                 }
                 $props[$rootOf[(string)$name]][$p] = true;
+            }
+        }
+        foreach (NativeLib::$classes as $root => $_) {
+            $root = (string)$root;
+            if (($rootOf[$root] ?? '') !== $root) {
+                continue;
+            }
+            // the library was compiled before the program's subclasses exist: the map precedes its first own property
+            $parent = $classes[$root]->parent;
+            $at = isset($classes[$parent]) ? \count($classes[$parent]->propertyNames) : 0;
+            $set = $props[$root] ?? [];
+            unset($props[$root]);
+            foreach ($classes as $name => $cd) {
+                if ($rootOf[(string)$name] !== $root) {
+                    continue;
+                }
+                $cd->placeInitMap($at, self::LIB_MAP_WORDS);
+                $cd->initMapProps = $set;
+                foreach ($set as $pn => $_) {
+                    if ($cd->initMapBit((string)$pn) >= self::LIB_MAP_WORDS * MemoryAbi::INIT_MAP_WORD_BITS) {
+                        throw new \RuntimeException('class ' . \ltrim((string)$name, '\\') . ' has more than '
+                            . (string)(self::LIB_MAP_WORDS * (MemoryAbi::INIT_MAP_WORD_BITS - 1)) . ' properties, too many for a class of a native library or a subclass of one');
+                    }
+                }
             }
         }
         foreach ($props as $root => $set) {
@@ -214,6 +250,9 @@ final class ClassTable
             }
         }
     }
+
+    /** Words of the init bitmap of a library's class: fixed, for the subclasses its library does not know. */
+    private const LIB_MAP_WORDS = 2;
 
     /** @var array<string, bool> property names some `unset()` names */
     private static array $unsetNames = [];
@@ -338,7 +377,25 @@ final class ClassTable
      */
     public function holdersOf(string $method): array
     {
+        self::closed('the classes with a method ' . $method, '');
         return $this->holders[$method] ?? [];
+    }
+
+    /** A library's own function is being lowered: what follows asks about a program the library does not know. */
+    public static bool $open = false;
+    /** Its name. */
+    public static string $in = '';
+
+    /**
+     * The gate every question about the whole program's classes goes through: in a library's body only a final class of the
+     * library is known to its last subclass. Anything else must be asked of the program linking the library
+     * ({@see LowerImports}); a caller that forgot fails the build here, it never answers for the library alone.
+     */
+    public static function closed(string $what, string $class): void
+    {
+        if (self::$open && !($class !== '' && isset(NativeLib::$finals[$class]))) {
+            throw new \RuntimeException('function ' . self::$in . ': a native library cannot know ' . $what);
+        }
     }
 
     public function resolve(string $class, string $method): string
@@ -434,6 +491,7 @@ final class ClassTable
      */
     public function idsOf(string $target): array
     {
+        self::closed('the classes that are a ' . $target, $target);
         if (isset($this->idsOf[$target])) {
             return $this->idsOf[$target];
         }
@@ -487,6 +545,7 @@ final class ClassTable
      */
     public function concrete(string $c): array
     {
+        self::closed('the classes a ' . $c . ' can be', $c);
         if (isset($this->concreteOf[$c])) {
             return $this->concreteOf[$c];
         }

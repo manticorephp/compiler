@@ -368,11 +368,6 @@ final class CompileCommand extends Command
         if ($rc !== 0) {
             return $rc;
         }
-        $class = \Compile\Native\StdlibSource::classIn($sources);
-        if ($class !== '') {
-            self::$refusal = 'it declares ' . $class . ': a native library cannot hold classes yet';
-            return 65;
-        }
         \Manticore\CompileArgs::$emitLibrary = true;
         if (!\Manticore\import_stdlib_decls(false, false)) {
             return 65;
@@ -383,6 +378,20 @@ final class CompileCommand extends Command
             if (!\str_contains($n, '\\')) {
                 \Compile\Native\NativeLib::$calls[$n] = true;
             }
+        }
+        try {
+            $read = new \Compile\Native\LibSource($sources, $paths);
+            $world = \Compile\Native\NativeLib::classes($read);
+            $sources = $read->sources;
+        } catch (\RuntimeException $e) {
+            self::$refusal = $e->getMessage();
+            \Compile\Native\NativeLib::reset();
+            \Manticore\CompileArgs::$emitLibrary = false;
+            return 65;
+        }
+        if ($world !== '') {
+            \array_unshift($sources, $world);
+            \array_unshift($paths, '');
         }
         $rc = self::nativeLibrary($sources, $paths, $output);
         \Compile\Native\NativeLib::reset();
@@ -418,6 +427,7 @@ final class CompileCommand extends Command
                 }
             }
             // (before the backend: it erases the module as it goes)
+            \Compile\Native\NativeLib::declare($module);
             $sig = \Manticore\Sig::emitModule($module, \array_keys($libs), \array_keys($weak));
             $asm = \Manticore\CompileArgs::$emitAsm;
             \Compile\Native\Program::$keepInsts = $asm;
@@ -475,8 +485,8 @@ final class CompileCommand extends Command
     {
         \Compile\Native\PartCache::$on = !$noCache && \getenv('NBE_CACHE') !== '0';
         $adapters = \Compile\Native\NativeLib::adapters();
-        if ($adapters !== '') {
-            \array_unshift($sources, $adapters);
+        foreach (\array_reverse($adapters === '' ? \Compile\Native\NativeLib::declarations() : [...\Compile\Native\NativeLib::declarations(), $adapters]) as $unit) {
+            \array_unshift($sources, $unit);
             \array_unshift($paths, '');
         }
         $module = \Compile\Native\StdlibSource::frontEnd($sources, $paths);

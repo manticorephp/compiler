@@ -973,6 +973,8 @@ final class LowerFromAst implements Pass
         // (below), so without its name here a `?\stdClass $o` property lowered to
         // an erased slot that never released the object it was overwritten over.
         $this->knownClassNames['stdClass'] = true;
+        /** @var array<string, bool> $libClasses the classes of a native library declared so far: its own declaration comes first */
+        $libClasses = [];
         $sIdx = -1;
         foreach ($stmts as $stmt) {
             $sIdx = $sIdx + 1;
@@ -985,8 +987,10 @@ final class LowerFromAst implements Pass
                 // holds its constructor and its class descriptor, and the local
                 // declaration hashes to the SAME class id with a DIFFERENT
                 // layout. That is a wrong-layout free, not a wrong answer.
-                if ($sIdx >= $userStart
-                        && isset($this->externClassNames[$this->classDeclName($cdecl)])) {
+                $cdName = $this->classDeclName($cdecl);
+                $again = isset($libClasses[$cdName]);
+                if (\Compile\Native\NativeLib::$linked && isset(\Compile\Native\NativeLib::$classes[$cdName])) { $libClasses[$cdName] = true; }
+                if ($again || ($sIdx >= $userStart && isset($this->externClassNames[$cdName]))) {
                     $this->lowerFail('decl.error',
                         $this->classDeclName($cdecl)
                         . ' is declared here and also exported by a linked library'
@@ -2577,6 +2581,9 @@ final class LowerFromAst implements Pass
         $iq = [];
         foreach ($internal as $lc => $_) { $iq[] = var_export((string)$lc, true); }
         $uq = [];
+        foreach (\Compile\Native\NativeLib::$linked ? \Compile\Native\NativeLib::$abi : [] as $lc => $_) {
+            if (!\str_contains((string)$lc, '__mclib_')) { $uq[] = var_export(\strtolower((string)$lc), true); }
+        }
         foreach ($this->userFnNames as $lc => $_) { $uq[] = var_export((string)$lc, true); }
         return "/** @return array<string, string[]> */\nfunction __mc_defined_functions(): array\n{\n"
             . "    return ['internal' => [" . \implode(', ', $iq) . "], 'user' => [" . \implode(', ', $uq) . "]];\n}\n";

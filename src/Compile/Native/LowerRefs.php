@@ -118,6 +118,9 @@ trait LowerRefs
         } elseif ($n instanceof \Compile\Mir\MethodCall_) {
             if ($n->direct !== '') {
                 $fns[] = $n->direct;
+            } elseif (NativeLib::$building) {
+                // (what a subclass may declare is php's to refuse: by-reference parameters are inherited)
+                $fns[] = self::kind($n->object->type) === 'c' ? '' : $this->ct->methodFn(\ltrim((string)$n->object->type->class, '\\'), $n->method);
             } elseif (self::kind($n->object->type) !== 'c') {
                 foreach ($this->ct->concreteOf($n->object->type) ?? [] as $c) {
                     $fns[] = $this->ct->methodFn($c, $n->method);
@@ -232,6 +235,7 @@ trait LowerRefs
             [$c, $p] = \explode('::', $key, 2);
             $this->trefMark(new \Compile\Mir\PropertyAccess_(new LoadLocal('this', Type::obj($c)), $p, Type::cell()));
         }
+        $this->trefLibrary();
         if (Program::$tref !== []) {
             // a typed slot holds a REF cell once referenced: every cell read derefs
             Program::$refCells = true;
@@ -510,6 +514,10 @@ trait LowerRefs
             $c = $dc;
         }
         $key = $c . '::' . $p;
+        if (NativeLib::$building) {
+            NativeLib::$uses["tref\t" . $key] = true;
+            return 'nrt_tref_' . \bin2hex($key);
+        }
         if ((Program::$tref[$key] ?? '') === '') {
             $t = $this->trefDeclType($c, $p) ?? Type::cell();
             $cd = $this->ct->classes[$c];
@@ -805,6 +813,10 @@ trait LowerRefs
     private function cellSym(string $cell, bool $cellKind = false): string
     {
         $sym = 'nrt_g_' . \substr(self::symbol(\ltrim($cell, '@')), 4);
+        if (NativeLib::$building && \str_starts_with($cell, '@g_')) {
+            $this->importGlobal($cell);
+            return $sym;
+        }
         $this->rwData[$sym] ??= \pack('P', MemoryAbi::REF_TAG_MAGIC) . \pack('P', $cellKind ? MemoryAbi::CELL_NULL : 0) . \pack('P', MemoryAbi::REF_RC_STATIC)
             // a program with typed references: the source-list word (RefRuntime::T_SRC_OFFSET) a global bound to a typed property fills
             . (Program::typedBoxes() ? \pack('P', 0) : '');

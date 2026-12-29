@@ -53,6 +53,31 @@ final class NativeLib
     public static array $weak = [];
     /** @var array<string, string> a linking program: library function → the library */
     public static array $from = [];
+    /** The classes of the library being compiled, as its source declares them */
+    public static ?LibSource $source = null;
+    /** @var array<string, string> class, interface or enum of a library → the library ('' the one being compiled) */
+    public static array $classes = [];
+    /** @var array<string, bool> {@see $classes} nothing can extend */
+    public static array $finals = [];
+    /** @var array<string, string> method body (`C__m`) → the name it is published by ({@see LibSource::bodyFn}) */
+    public static array $bodies = [];
+    /** @var array<string, bool> methods (`C__m`) that ask for the called class: only their declarations say it ({@see LibSource::rebind}) */
+    public static array $late = [];
+    /** @var array<string, string> adapter → the class whose private and protected members its library function sees */
+    public static array $scope = [];
+    /**
+     * What the libraries' code names of the program's data: `static` a static property's cell and its value class, `enum` an
+     * enum's cases, `tref` the record of a typed property (`C::p`), `late` a static property its methods read as `static::$p`,
+     * `global` a superglobal's cell and its representation.
+     * @var array<string, bool>
+     */
+    public static array $uses = [];
+    /** @var array<string, string> class → its slots as compiled: `property:offset:representation`, `&` before one a reference can be taken to */
+    public static array $layouts = [];
+    /** @var array<int, int> argument positions some closure of a library takes by reference → the fewest arguments it requires */
+    public static array $refArgs = [];
+    /** @var string[] a linking program: the libraries' class declarations, as source */
+    private static array $declared = [];
 
     /**
      * What is otherwise chosen per program (reference cells, the box size, the trace entry, the exit marker, the ids of
@@ -63,12 +88,20 @@ final class NativeLib
         return self::$building || self::$linked;
     }
 
+    /** Does `$fn` return exactly what it declares: an adapter (the library was compiled for that), or what stands for the rest of the world? */
+    public static function declared(string $fn): bool
+    {
+        return self::general() && (\str_starts_with($fn, self::PREFIX) || \str_contains($fn, LibSource::WORLD));
+    }
+
     public static function reset(): void
     {
         self::$building = false;
         self::$linked = false;
         self::$roots = [];
         self::$own = [];
+        self::$world = [];
+        self::$names = [];
         self::$leaving = [];
         self::$imports = [];
         self::$rt = [];
@@ -81,6 +114,17 @@ final class NativeLib
         self::$libs = [];
         self::$weak = [];
         self::$nabi = [];
+        self::$source = null;
+        self::$classes = [];
+        self::$finals = [];
+        self::$bodies = [];
+        self::$late = [];
+        self::$scope = [];
+        self::$uses = [];
+        self::$layouts = [];
+        self::$refArgs = [];
+        self::$declared = [];
+        ClassTable::$open = false;
         // (what the last native front end took from the stdlib is not the next module's)
         StdlibSource::$internal = [];
         \Compile\Mir\Passes\LowerFromAst::$internalFns = [];
@@ -91,15 +135,90 @@ final class NativeLib
     public static function owns(FunctionDef $fd): bool
     {
         return !$fd->isPrelude && !$fd->isExtern && $fd->ffiSymbol === null && $fd->name !== '__main' && !StdlibSource::owns($fd->name)
-            && !\str_ends_with($fd->name, '__mc_defaults') && (!\str_starts_with($fd->name, '__mc_') || \str_starts_with($fd->name, '__mc_fuse_'));
+            && !\str_ends_with($fd->name, '__mc_defaults') && (!\str_starts_with($fd->name, '__mc_') || \str_starts_with($fd->name, '__mc_fuse_'))
+            && !\str_contains($fd->name, LibSource::WORLD);
+    }
+
+    /** Take the library's classes from its source: what the front end must see beside it ({@see LibSource::world}), '' for none. */
+    public static function classes(LibSource $src): string
+    {
+        self::$source = $src;
+        foreach ($src->classes as $c) {
+            $n = $c->fqn();
+            if ($c->kind === 'trait') {
+                throw new \RuntimeException('it declares trait ' . $n . ': a native library cannot hold a trait');
+            }
+            if ($c->traits) {
+                throw new \RuntimeException($n . ' uses a trait: a native library cannot hold a class that does');
+            }
+            self::$classes[$n] = '';
+            if ($c->final) {
+                self::$finals[$n] = true;
+            }
+            foreach ($c->members as $m) {
+                if ($m->kind === 'method' && !$m->bare) {
+                    if ($m->type !== '') {
+                        throw new \RuntimeException('method ' . $n . '::' . $m->name . '() returns by reference: a native library cannot hold one yet');
+                    }
+                    self::$bodies[$n . '__' . $m->name] = LibSource::bodyFn($n, $m->name);
+                    if ($m->static && $m->lateBound) {
+                        self::$late[$n . '__' . $m->name] = true;
+                    }
+                }
+            }
+        }
+        foreach ($src->lateProps as $p => $_) {
+            self::$uses["late\t" . (string)$p] = true;
+        }
+        return self::$classes === [] ? '' : $src->world();
+    }
+
+    /** Is `$name` a class's method, a function the front end makes for a class, or the like? */
+    private static function ofClass(string $name, ClassTable $ct): bool
+    {
+        for ($i = \strlen($name) > 1 ? \strpos($name, '__', 1) : false; $i !== false; $i = \strpos($name, '__', $i + 1)) {
+            $c = \substr($name, 0, $i);
+            if ($ct->has($c) || $ct->isInterface($c)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Is `$name` published: a function of the library's own, or one of {@see $bodies}? (`$name` passed the checks of any export.) */
+    public static function publishes(string $name): bool
+    {
+        if (isset(self::$bodies[$name])) {
+            return true;
+        }
+        if (\str_contains($name, '$') || \str_starts_with($name, '__mc_') || \str_ends_with($name, '__mc_defaults') || \str_contains($name, LibSource::WORLD)) {
+            return false;
+        }
+        for ($i = \strlen($name) > 1 ? \strpos($name, '__', 1) : false; $i !== false; $i = \strpos($name, '__', $i + 1)) {
+            if (isset(self::$classes[\substr($name, 0, $i)])) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** @var array<string, bool> the functions this library's object holds: the exports and what their bodies call of its own */
     public static array $own = [];
 
-    /** Fill {@see $own} (a stdlib or prelude body reaches only its like, which are not the library's). @param FunctionDef[] $fns */
-    public static function reach(array $fns, ClassTable $ct): void
+    /** @var array<string, bool> what a library's code may call by a name it spells: `f`, `s` and the name ({@see LowerImports::noteNames}); `*`: a name it computes */
+    public static array $names = [];
+
+    /** @var array<string, \Compile\Mir\Type> what the methods {@see LibSource::world} imagines return */
+    public static array $world = [];
+
+    /** Fill {@see $own} and {@see $world} (a stdlib or prelude body reaches only its like, which are not the library's). @param FunctionDef[] $fns */
+    public static function reach(array $fns, Module $m, ClassTable $ct): void
     {
+        foreach ($m->functions as $fd) {
+            if (\str_contains($fd->name, LibSource::WORLD)) {
+                self::$world[$fd->name] = $fd->returnType;
+            }
+        }
         /** @var array<string, FunctionDef> $by */
         $by = [];
         foreach ($fns as $fd) {
@@ -112,8 +231,7 @@ final class NativeLib
         while ($work !== []) {
             $name = (string)\array_pop($work);
             $fd = $by[$name] ?? null;
-            $cut = \strlen($name) > 1 ? \strpos($name, '__', 1) : false;
-            if ($fd === null || isset(self::$own[$name]) || !self::owns($fd) || ($cut !== false && $cut > 0 && $ct->has(\substr($name, 0, $cut)))) {
+            if ($fd === null || isset(self::$own[$name]) || !self::owns($fd) || (!isset(self::$bodies[$name]) && self::ofClass($name, $ct))) {
                 continue;
             }
             self::$own[$name] = true;
@@ -123,6 +241,9 @@ final class NativeLib
                 $n = \array_pop($st);
                 if ($n instanceof \Compile\Mir\Call) {
                     $work[] = $n->function;
+                } elseif ($n instanceof \Compile\Mir\Closure_) {
+                    $work[] = '__closure_' . (string)$n->id;
+                    $work[] = '__closure_' . (string)$n->id . '$t';
                 }
                 foreach ($n->children() as $c) {
                     $st[] = $c;
@@ -144,9 +265,14 @@ final class NativeLib
     {
         self::$roots = [];
         foreach ($m->typeDecls as $c => $_) {
-            // (a class declared inside a block, past StdlibSource::classIn)
-            if (!isset(StdlibSource::$internal['c:' . \strtolower(\ltrim((string)$c, '\\'))])) {
-                throw new \RuntimeException('it declares ' . \ltrim((string)$c, '\\') . ': a native library cannot hold classes yet');
+            $c = \ltrim((string)$c, '\\');
+            if (!isset(StdlibSource::$internal['c:' . \strtolower($c)]) && !isset(self::$classes[$c]) && !\str_contains($c, LibSource::WORLD)) {
+                throw new \RuntimeException('it declares ' . $c . ' inside a function or a condition: a native library cannot hold such a class yet');
+            }
+            $cd = $m->classes[$c] ?? null;
+            if (isset(self::$classes[$c]) && (isset($m->typeDefs[$c]) || ($cd !== null && $cd->typeParams !== []))) {
+                throw new \RuntimeException('it declares ' . $c . ', '
+                    . (isset($m->typeDefs[$c]) ? 'a #[TypeDef]' : 'a generic class') . ': a native library cannot hold one');
             }
         }
         foreach ($m->functions as $fd) {
@@ -158,9 +284,13 @@ final class NativeLib
         }
     }
 
-    /** The adapter for `$rec`, noted as an import. @param string[] $rec */
-    public static function import(array $rec): string
+    /** The adapter for `$rec`, noted as an import; `$scope`: the class it acts in. @param string[] $rec */
+    public static function import(array $rec, string $scope = ''): string
     {
+        $rec[0] .= $scope === '' ? '' : '@' . $scope;
+        if (\str_contains(\implode(' ', $rec), LibSource::WORLD)) {
+            throw new \RuntimeException('function ' . ClassTable::$in . ': a native library cannot hold what depends on the classes extending its own');
+        }
         $name = self::PREFIX . \substr(\sha1(\implode("\t", $rec)), 0, 16);
         self::$imports[$name] = $rec;
         return $name;
@@ -177,16 +307,20 @@ final class NativeLib
             return '';
         }
         if (Lower::isEnum($t)) {
-            throw new \RuntimeException('a value of enum ' . \ltrim((string)$t->class, '\\') . ' passed to or from the runtime');
+            return '\\' . \ltrim((string)$t->class, '\\');
         }
         if ($k === Type::KIND_STRING) {
             return '?string';
         }
         if ($k === Type::KIND_OBJ && ($t->class ?? '') !== '') {
-            return ($t->class === 'Ffi\\Ptr' ? '\\' : '?\\') . \ltrim((string)$t->class, '\\');
+            return ($t->class === 'Ffi\\Ptr' ? '\\' : '?\\') . LibSource::real((string)$t->class);
         }
         $h = $k === Type::KIND_NULL ? 'mixed' : \Manticore\Sig::encodeType($t);
-        if ($h === '' || $h === 'closure') {
+        if ($h === 'closure') {
+            // (a closure is a cell natively)
+            return 'mixed';
+        }
+        if ($h === '') {
             throw new \RuntimeException('a value of type ' . $t->toString() . ' passed to or from the runtime');
         }
         return $h;
@@ -208,9 +342,15 @@ final class NativeLib
             return '[' . ($t->element === null ? 'mixed' : self::repr($t->element)) . ']';
         }
         if ($k === Type::KIND_OBJ) {
-            return 'object ' . \ltrim((string)$t->class, '\\');
+            return 'object ' . LibSource::real((string)$t->class);
         }
         return $k === Type::KIND_CELL || $k === Type::KIND_CLOSURE ? 'mixed' : $k;
+    }
+
+    /** The representation of a property's slot. */
+    public static function slotRepr(Type $t): string
+    {
+        return self::repr($t);
     }
 
     /** `$fd`'s native signature: parameter representations, by-reference and variadic marks, result. */
@@ -222,6 +362,20 @@ final class NativeLib
         }
         return '(' . \implode(', ', $ps) . '): ' . (RefPlan::retBox($fd) ? '&' : '') . self::repr($fd->returnType)
             . ($fd->usesFuncArgs ? ' +func_get_args' : '') . ($fd->isGenerator ? ' generator' : '');
+    }
+
+    /** The positions at which linked library function `$fn` keeps the reference it is given. @return int[] */
+    public static function kept(string $fn): array
+    {
+        $out = [];
+        $abi = self::$abi[$fn] ?? '';
+        // (no type of a signature holds a comma: {@see repr})
+        foreach ($abi === '' ? [] : \explode(', ', \substr($abi, 1, (int)\strpos($abi, ')') - 1)) as $i => $p) {
+            if (\str_starts_with($p, '&kept ')) {
+                $out[] = $i;
+            }
+        }
+        return $out;
     }
 
     /**
@@ -262,9 +416,49 @@ final class NativeLib
         foreach (self::$abi as $n => $s) {
             $abi[] = (string)$n . "\t" . $s;
         }
+        /** @var string[] $slots */
+        $slots = [];
+        foreach (self::$layouts as $n => $s) {
+            $slots[] = (string)$n . "\t" . $s;
+        }
+        /** @var string[] $refs */
+        $refs = [];
+        foreach (self::$refArgs as $i => $n) {
+            $refs[] = (string)$i . "\t" . (string)$n;
+        }
+        /** @var string[] $names */
+        $names = [];
+        foreach (self::$classes as $n => $_) {
+            $names[] = (string)$n;
+        }
         $rt = self::names(self::$rt);
         return \Manticore\Sig::stringLists(['native' => [self::target(), self::nabi($rt)], 'imports' => $imports, 'rt' => $rt,
-            'raises' => self::names(self::$raises), 'needs' => self::names(self::$needs), 'calls' => self::names(self::$calls), 'signatures' => $abi]);
+            'raises' => self::names(self::$raises), 'needs' => self::names(self::$needs), 'calls' => self::names(self::$calls), 'signatures' => $abi,
+            'declares' => $names, 'declarations' => self::$declared, 'slots' => $slots, 'uses' => self::names(self::$uses), 'refargs' => $refs,
+            'names' => self::names(self::$names)]);
+    }
+
+    /** Write the library's declarations as its `.sig` publishes them, slots typed as the front end typed them. */
+    public static function declare(Module $m): void
+    {
+        self::$declared = [];
+        foreach (self::$source === null ? [] : self::$source->classes as $c) {
+            /** @var array<string, string> $types */
+            $types = [];
+            $cd = $m->classes[$c->fqn()] ?? null;
+            foreach ($cd === null ? [] : $cd->propertyTypes as $p => $t) {
+                if ($t->isArray() || ($cd->propertyMeta[$p]->typeHint ?? '') === '') {
+                    $types[(string)$p] = $t->kind === Type::KIND_UNKNOWN || $t->kind === Type::KIND_NULL ? 'mixed' : \Manticore\Sig::encodeType($t);
+                }
+            }
+            foreach ($cd === null ? [] : $cd->staticPropNames as $i => $p) {
+                $t = $cd->staticPropTypes[$i] ?? null;
+                if ($t !== null && $t->isArray()) {
+                    $types[$p] = \Manticore\Sig::encodeType($t);
+                }
+            }
+            self::$declared[] = LibSource::declaration($c, $types);
+        }
     }
 
     /** @param array<string, bool> $set @return string[] its keys, sorted */
@@ -318,6 +512,29 @@ final class NativeLib
             $f = \explode("\t", $s);
             self::$imports[$f[0]] = \array_slice($f, 1);
         }
+        foreach (\Manticore\Sig::strListFromJson($json, 'declares') ?? [] as $s) {
+            if (isset(self::$classes[$s])) {
+                return 'class ' . $s . ' is in both ' . self::$classes[$s] . ' and ' . $path;
+            }
+            self::$classes[$s] = $path;
+        }
+        foreach (\Manticore\Sig::strListFromJson($json, 'declarations') ?? [] as $s) {
+            self::$declared[] = $s;
+        }
+        foreach (\Manticore\Sig::strListFromJson($json, 'slots') ?? [] as $s) {
+            $cut = (int)\strpos($s, "\t");
+            self::$layouts[\substr($s, 0, $cut)] = \substr($s, $cut + 1);
+        }
+        foreach (\Manticore\Sig::strListFromJson($json, 'uses') ?? [] as $s) {
+            self::$uses[$s] = true;
+        }
+        foreach (\Manticore\Sig::strListFromJson($json, 'names') ?? [] as $s) {
+            self::$names[$s] = true;
+        }
+        foreach (\Manticore\Sig::strListFromJson($json, 'refargs') ?? [] as $s) {
+            $f = \explode("\t", $s);
+            self::$refArgs[(int)$f[0]] = \min(self::$refArgs[(int)$f[0]] ?? \PHP_INT_MAX, (int)$f[1]);
+        }
         self::$libs = \array_merge(self::$libs, \Manticore\Sig::libsFromJson($json) ?? []);
         self::$weak = \array_merge(self::$weak, \Manticore\Sig::weakFromJson($json) ?? []);
         self::$nabi[$path] = [$nat[1], $rt];
@@ -335,6 +552,12 @@ final class NativeLib
                 throw new \RuntimeException($path . ' was built by a compiler with another runtime; rebuild the library');
             }
         }
+    }
+
+    /** The libraries' class declarations, each a source unit of the program. @return string[] */
+    public static function declarations(): array
+    {
+        return self::$declared;
     }
 
     /** The adapters the libraries import, as one more source unit of the program; each is a walk root. '' when none. */
@@ -359,6 +582,34 @@ final class NativeLib
                 $out .= 'function ' . $n . '(string $a0) { return new \\' . $c . "(\$a0); }\n";
             }
         }
+        foreach (self::$uses as $u => $_) {
+            // a superglobal exists where the source names it
+            $f = \explode("\t", (string)$u);
+            if ($f[0] === 'global') {
+                $n = self::PREFIX . \substr($f[1], 3);
+                self::$roots[] = $n;
+                $out .= 'function ' . $n . '(): mixed { return $' . \substr($f[1], 3) . "; }\n";
+            }
+        }
+        foreach (self::$declared as $d) {
+            if (\str_contains($d, '\\__mc_lsb(')) {
+                $out .= LibSource::LSB . "\n";
+                break;
+            }
+        }
+        if (self::$names !== []) {
+            // the literals, where the program's own would stand: what they name gets the entry a dynamic call takes
+            $f = '';
+            $s = '';
+            foreach (self::names(self::$names) as $n) {
+                $lit = $n === '*' ? '' : \var_export(\substr($n, 2), true);
+                $f .= $n[0] === 'f' ? $lit . ', ' : '';
+                $s .= $n[0] === 's' ? ' . ' . $lit : '';
+            }
+            self::$roots[] = self::PREFIX . 'names';
+            $out .= 'function ' . self::PREFIX . 'names(mixed ...$a): mixed { ' . self::PREFIX . 'names(' . $f . '$a[0]' . $s
+                . (isset(self::$names['*']) ? ', [$a[0], $a[1]]' : '') . "); return null; }\n";
+        }
         return $out === '' ? '' : "<?php\n" . $out;
     }
 
@@ -366,6 +617,11 @@ final class NativeLib
     private static function adapter(string $name, array $rec): string
     {
         $kind = $rec[0];
+        $cut = \strpos($kind, '@');
+        if ($cut !== false) {
+            self::$scope[$name] = \substr($kind, $cut + 1);
+            $kind = \substr($kind, 0, $cut);
+        }
         $target = $rec[1];
         $ret = $rec[2];
         $doc = '';
@@ -392,13 +648,24 @@ final class NativeLib
             'f' => '\\' . $target . '(' . $args . ')',
             'n' => 'new \\' . $target . '(' . $args . ')',
             'm' => '$a0->' . $target . '(' . $tail . ')',
-            's' => '\\' . $target . '(' . $args . ')',
-            'i' => '$a0 instanceof \\' . \str_replace('|', ' || $a0 instanceof \\', $target),
+            's', 'p' => '\\' . $target . '(' . $args . ')',
+            'i' => $target === '' ? '\\is_object($a0)' : '$a0 instanceof \\' . \str_replace('|', ' || $a0 instanceof \\', $target),
             'g' => '$a0[$a1]',
             'x' => 'isset($a0[$a1])',
             'u' => 'unset($a0[$a1])',
             'o' => \count($rec) === 6 ? '$a0[$a1] = $a2' : '$a0[] = $a1',
             'c' => '\\count($a0)',
+            'pg' => '$a0->' . $target,
+            'pq' => '$a0->' . $target . ' ?? null',
+            'ps' => '$a0->' . $target . ' = $a1',
+            'px' => 'isset($a0->' . $target . ')',
+            'pu' => 'unset($a0->' . $target . ')',
+            // (an element write: the target spells the levels and the value)
+            'pe' => '$a0->' . $target,
+            'k' => 'clone $a0',
+            'ob' => '(object)$a0',
+            // (what `foreach` over an object drives)
+            'it' => '\\is_object($a0) ? ($a0 instanceof \\Traversable ? $a0 : new \\ArrayIterator(\\get_object_vars($a0))) : null',
             default => throw new \LogicException('native library: unknown import kind ' . $kind),
         };
         $rh = ': void';
@@ -408,7 +675,38 @@ final class NativeLib
         } elseif ($value) {
             $rh = ': ' . $ret;
         }
+        if ($kind === 'it') {
+            return 'function ' . $name . '(mixed $a0)' . $rh . ' { $i = ' . $e . '; while ($i instanceof \\IteratorAggregate) { $i = $i->getIterator(); } return $i; }' . "\n";
+        }
         return ($doc === '' ? '' : '/**' . $doc . " */\n") . 'function ' . $name . '(' . \implode(', ', $sig) . ')' . $rh . ' { ' . ($value ? 'return ' : '') . $e . "; }\n";
+    }
+
+    /** A library's call of `$m` on a mixed value passed its arguments by value: refuses a class whose `$m` takes one by reference. */
+    private static function checkRefs(Module $m): void
+    {
+        /** @var array<string, string[]> $calls method, in lower case → the parameter hints a library calls it with */
+        $calls = [];
+        foreach (self::$imports as $rec) {
+            if (\explode('@', $rec[0])[0] === 'm' && $rec[3] === 'mixed') {
+                foreach (\array_slice($rec, 4) as $i => $h) {
+                    if (!\str_starts_with($h, '&')) {
+                        $calls[\strtolower($rec[1]) . "\t" . (string)$i] = $rec;
+                    }
+                }
+            }
+        }
+        foreach ($calls === [] ? [] : $m->functions as $fd) {
+            $cut = \strrpos($fd->name, '__');
+            if ($cut === false || $cut === 0 || ($fd->params[0]->name ?? '') !== 'this' || !isset($m->classes[\substr($fd->name, 0, $cut)])) {
+                continue;
+            }
+            foreach ($fd->params as $i => $p) {
+                if ($p->byRef && isset($calls[\strtolower(\substr($fd->name, $cut + 2)) . "\t" . (string)($i - 1)])) {
+                    throw new \RuntimeException('a library calls ->' . \substr($fd->name, $cut + 2) . '() on a mixed value with $' . $p->name . ' by value, '
+                        . \substr($fd->name, 0, $cut) . '::' . \substr($fd->name, $cut + 2) . '() of this program takes it by reference: declare the class in the library\'s signature');
+                }
+            }
+        }
     }
 
     /**
@@ -430,6 +728,7 @@ final class NativeLib
                 throw new \RuntimeException('library function ' . $fn . ' was compiled as ' . $want . ' but is called as ' . $got . ' (' . self::$from[$fn] . ')');
             }
         }
+        self::checkRefs($m);
         foreach (self::$imports as $n => $rec) {
             $fd = $by[$n] ?? null;
             if ($fd === null) {

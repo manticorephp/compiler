@@ -140,6 +140,8 @@ final class TypeCheck
             $this->paramsByFn[$fn->name] = $fn->params;
             $this->fnDefs[$fn->name] = $fn;
             if ($fn->file !== '' && !$fn->isPrelude) { $this->fileOf[$fn->name] = $fn->file; }
+            // (a linked library's function: the user's, though its file is unknown here)
+            elseif (\Compile\Native\NativeLib::$linked && !$fn->isPrelude && !\Compile\Native\StdlibSource::owns($fn->name)) { $this->fileOf[$fn->name] = 'library'; }
             if ($fn->isExtern || $fn->isPrelude) { $this->internalFns[$fn->name] = true; }
             if (LowerFromAst::$internalFns !== [] && self::ownedByStdlib($fn->name)) { $this->stdlibCallers[$fn->name] = true; }
             if ($fn->ffiSymbol !== null) { $this->ffiFns[$fn->name] = true; }

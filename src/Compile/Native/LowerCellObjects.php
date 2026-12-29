@@ -69,7 +69,18 @@ trait LowerCellObjects
         $cd = $this->ct->classes[$k];
         // only a class the program can make (a `new` the walk reached, a Throwable a raise makes)
         return !$cd->isAbstract && !$cd->isStruct && !$cd->isExternClass
-            && (isset(self::$newClasses[$k]) || $this->ct->isA($k, 'Throwable') || self::enumNamed($k) !== null);
+            && ($this->isMade($k) || self::enumNamed($k) !== null);
+    }
+
+    /** Can an object of class `$c` itself exist: the program makes one, or a raise does (`$c` is a Throwable)? */
+    private function isMade(string $c): bool
+    {
+        if (ClassTable::$open) {
+            // (a final class of a library may be made by the program alone)
+            ClassTable::closed('the class of an object of unknown type here (whether a ' . $c . ' is ever made)', $c);
+            return true;
+        }
+        return isset(self::$newClasses[$c]) || $this->ct->isA($c, 'Throwable');
     }
 
     /**
@@ -1689,6 +1700,9 @@ trait LowerCellObjects
         if ($n->array->type->isGenerator() || self::enumOf($n->array->type) !== null) {
             return false;
         }
+        if (NativeLib::$building) {
+            return true;
+        }
         foreach ($this->ct->concreteOf($n->array->type) ?? [] as $c) {
             if ($this->ct->isA($c, 'Traversable')) {
                 return true;
@@ -1832,6 +1846,9 @@ trait LowerCellObjects
         if ($h !== '') {
             $r = $this->cellShareCall($h, $c, $n->line, [IntConst::asWritten($n->index)]);
             return $m === 'offsetGet' ? $this->holdCellResult($r) : $r;
+        }
+        if (NativeLib::$building) {
+            return $this->importOffset(new LoadLocal($this->bindCellRecv($c), Type::cell()), $m, $n->index, null, Type::cell());
         }
         return $this->cellObjSwitch($c, $rk, fn(string $k): string => $this->aaKey($k, $m),
             function (string $k, Node $recv, int $cid) use ($n, $m, $rk): int {
@@ -1996,6 +2013,10 @@ trait LowerCellObjects
             $this->cellShareCall($h, $c, $n->line, $ix === null ? [$value] : [IntConst::asWritten($ix), $value]);
             return;
         }
+        if (NativeLib::$building) {
+            $this->importOffset(new LoadLocal($this->bindCellRecv($c), Type::cell()), 'offsetSet', $ix, $value, Type::void());
+            return;
+        }
         $this->cellObjSwitch($c, '', fn(string $k): string => $this->aaKey($k, 'offsetSet'),
             function (string $k, Node $recv, int $cid) use ($ix, $value): int {
                 if (!$this->ct->isA($k, 'ArrayAccess')) {
@@ -2030,12 +2051,16 @@ trait LowerCellObjects
      */
     private function cellForeachObj(Foreach_ $fe, int $c, ?LirBlock $plain = null): void
     {
-        if (isset($this->callees[Routes::TRAV_ITER])) {
+        if (NativeLib::$building || isset($this->callees[Routes::TRAV_ITER])) {
             // one run-time unwrap (an Iterator is its own; an IteratorAggregate's getIterator() until an Iterator; null: not
             // Traversable) and ONE loop body over the Iterator protocol, where the arms of a class switch lowered it per
             // kind (iterator, aggregate, unwrapping aggregate): the body no longer depends on the program's classes
-            $iter = $this->call(self::symbol(Routes::TRAV_ITER), [$c], 'o');
-            $this->checkExc($fe->ownLive);
+            if (NativeLib::$building) {
+                $iter = $this->importIter($fe, $c);
+            } else {
+                $iter = $this->call(self::symbol(Routes::TRAV_ITER), [$c], 'o');
+                $this->checkExc($fe->ownLive);
+            }
             $go = $this->f->newBlock();
             $no = $plain ?? $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$iter], 0, true, '', 'eq', $no->id, $go->id));

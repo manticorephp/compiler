@@ -1595,6 +1595,8 @@ trait LowerCells
         } else {
             if ($this->looseObj) {
                 $this->br($ok);
+            } elseif (NativeLib::$building) {
+                $this->importIsA((string)$t->class, $c, $ok, $bad);
             } else {
                 $cid = $this->ldw($this->ldw($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
                 $this->cidIn($cid, $this->ct->idsOf((string)$t->class), $ok, $bad, [(string)$t->class]);

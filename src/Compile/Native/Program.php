@@ -137,7 +137,7 @@ final class Program
             NativeLib::checkRuntime();
         }
         if (NativeLib::$building) {
-            NativeLib::reach($fns, new ClassTable($module));
+            NativeLib::reach($fns, $module, new ClassTable($module));
         }
         /** @var array<string, bool> $exports a library's */
         $exports = NativeLib::$building ? \array_fill_keys(NativeLib::$roots, true) : [];
@@ -191,11 +191,14 @@ final class Program
                 continue;
             }
             try {
+                ClassTable::$open = NativeLib::$building;
+                ClassTable::$in = $fd->name;
                 $lf = $lower->lowerFunction($fd);
+                ClassTable::$open = false;
                 if (NativeLib::$building) {
                     $lower->importCalls($lf);
                     if (isset($exports[$fd->name])) {
-                        NativeLib::$abi[$fd->name] = NativeLib::abi($fd);
+                        NativeLib::$abi[NativeLib::$bodies[$fd->name] ?? $fd->name] = NativeLib::abi($fd);
                     }
                 }
                 if ($verify) {
@@ -900,10 +903,19 @@ final class Program
      */
     private static function library(Lower $lower, array $lirs, Runtime $rt, Module $module): self
     {
+        foreach ($lower->libraryClosures() as $f) {
+            $lirs[] = $f;
+        }
         foreach (Lower::runtimeRoots($lirs) as $s) {
             NativeLib::$rt[$s] = true;
         }
         $rt->functions(\array_keys(NativeLib::$rt));
+        // (a helper inlined here may call these)
+        foreach ([CellRuntime::TOSTR => $rt->needsTostr, CellRuntime::OCMP => $rt->needsOcmp, CellRuntime::CNAME => $rt->needsCname] as $s => $is) {
+            if ($is) {
+                NativeLib::$needs[$s] = true;
+            }
+        }
         $rt->setDropTargets(NativeLib::OPEN);
         $lower->libraryData($lirs, $rt);
         foreach (NativeLib::$imports as $n => $rec) {
@@ -925,6 +937,8 @@ final class Program
             }
         }
         $names = $lower->debugNames();
+        $lower->noteLayouts();
+        $lower->noteNames();
         $p = self::link($lirs, $rt, $lower->data, false, $lower->ptrData, $lower->relocs, $lower->rwData);
         $p->debug->names = $names;
         $p->debug->unit = $module->sourceFile;
@@ -1163,7 +1177,7 @@ final class Program
         }
         if (NativeLib::$building) {
             // the runtime's helpers were here to be inlined
-            $lirs = \array_values(\array_filter($lirs, static fn(LirFunc $lf): bool => \str_starts_with($lf->symbol, 'php_')));
+            $lirs = \array_values(\array_filter($lirs, static fn(LirFunc $lf): bool => \preg_match('/^(php|nrt_(drop|rebind)_clo)_/', $lf->symbol) === 1));
         }
         /** @var LirFunc[] $todo the functions to select: no cache hit, or a hit that holds no machine code */
         $todo = [];

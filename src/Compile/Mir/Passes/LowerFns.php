@@ -150,7 +150,7 @@ trait LowerFns
             $params[] = $fp;
         }
         // A synthesized parameter-default factory lowers in its declaring class's scope.
-        $this->currentLowerClass = $this->synthFnScope[$decl->name] ?? '';
+        $this->currentLowerClass = $this->synthFnScope[$decl->name] ?? \Compile\Native\NativeLib::$scope[$decl->name] ?? '';
         $this->currentTypeParams = [];
         $this->currentLowerFn = $decl->name;
         if ($decl->span->file !== '') { $this->module->loweringFile = $decl->span->file; }

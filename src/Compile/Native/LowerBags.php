@@ -57,7 +57,7 @@ trait LowerBags
         $perFn = [];
         $sites = 0;
         foreach ($fns as $fd) {
-            if ($fd->isExtern || StdlibSource::owns($fd->name)) {
+            if ($fd->isExtern || (StdlibSource::owns($fd->name) && !\str_starts_with($fd->name, NativeLib::PREFIX))) {
                 continue;
             }
             [$scope, $pre] = self::dynScope($fd, $classes);
@@ -203,6 +203,10 @@ trait LowerBags
     private static function dynScope(\Compile\Mir\FunctionDef $fd, array $classes): array
     {
         $n = $fd->name;
+        if (\str_starts_with($n, NativeLib::PREFIX)) {
+            // (a library's adapter that acts in no class is a plain function)
+            return isset(NativeLib::$scope[$n]) ? ['', ''] : ['m:', '__ndyn'];
+        }
         if (\str_starts_with($n, '__closure_')) {
             if (!\ctype_digit(\substr($n, 10))) {
                 return ['', ''];
@@ -411,6 +415,9 @@ trait LowerBags
         if (!$this->ct->has('stdClass')) {
             $this->reject('cast to object', '');
         }
+        if (NativeLib::$building) {
+            return $this->importCall('ob', '', [$op], [], Type::obj('stdClass'), $op);
+        }
         $a = $this->expr($op);
         if (!$this->freshArr($op)) {
             $this->call(ArrayRuntime::RETAIN, [$a], '');
@@ -431,6 +438,9 @@ trait LowerBags
     {
         if (!$this->ct->has('stdClass')) {
             $this->reject('cast to object', '');
+        }
+        if (NativeLib::$building) {
+            return $this->importCall('ob', '', [$op], [], Type::cell(), $op);
         }
         $c = $this->cellOf($op);
         $own = $this->cellOwned($op);

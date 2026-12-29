@@ -252,7 +252,7 @@ final class ClassDef
             $w = $this->propertyWidth($name);
             $off = $this->alignUp($off, $w) + $w;
         }
-        return $this->alignUp($off, 8);
+        return $this->alignUp($off, 8) + ($this->mapAt >= 0 ? 8 * $this->initMapWords : 0);
     }
 
     private function alignUp(int $off, int $align): int
@@ -366,7 +366,8 @@ final class ClassDef
         if ($nn !== $this->offsetMapNames || $nw !== $this->offsetMapWidths) {
             $map = [];
             $off = $this->headerSize();
-            foreach ($this->propertyNames as $name) {
+            foreach ($this->propertyNames as $i => $name) {
+                if ($i === $this->mapAt) { $off = $off + 8 * $this->initMapWords; }
                 $w = $this->propertyWidth($name);
                 $off = $this->alignUp($off, $w);
                 if (!isset($map[$name])) { $map[$name] = $off; }
@@ -433,6 +434,21 @@ final class ClassDef
         $off = $this->propertyOffset($prop);
         if ($off < 0 || $this->propertyWidth($prop) !== 8) { return -1; }
         return \intdiv($off - $this->headerSize(), \Compile\MemoryAbi::INIT_MAP_SLOT_BYTES);
+    }
+
+    /** The init bitmap sits inside the layout, before this property (its number in {@see $propertyNames}); -1: past it. */
+    private int $mapAt = -1;
+
+    /**
+     * Put an init bitmap of `$words` words before property number `$at`: where a class compiled into a library keeps it, a
+     * place no subclass of the program linking the library moves ({@see \Compile\Native\ClassTable::grantInitMaps}).
+     */
+    public function placeInitMap(int $at, int $words): void
+    {
+        $this->mapAt = $at;
+        $this->initMapWords = $words;
+        $this->offsetMapNames = -1;
+        $this->initMapOffset = $this->headerSize() + 8 * $at;
     }
 
     /** Whether a read of `$prop` through this class must test its bit. */
