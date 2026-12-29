@@ -673,6 +673,44 @@ trait LowerImports
     }
 
     /**
+     * The stdlib's own object: what each of its functions needs ({@see PrebuiltStdlib::demand}).
+     * @param LirFunc[] $lirs
+     * @param LirFunc[] $helpers the runtime's
+     * @return array<string, string[]>
+     */
+    public function libraryDemand(array $lirs, array $helpers): array
+    {
+        /** @var array<string, string> $tag */
+        $tag = [];
+        foreach (NativeLib::$imports as $n => $_) {
+            $tag[self::symbol((string)$n)] = 'i' . (string)$n;
+        }
+        $tag[StdRuntime::STDIO_PTRS] = 'ustdio';
+        $tag[self::CC_EXC] = 'uccexc';
+        foreach (NativeLib::$needs + self::LIBRARY_NEEDS as $s => $_) {
+            $tag[(string)$s] = 'n' . (string)$s;
+        }
+        foreach (NativeLib::$raises as $cs => $_) {
+            [$c, $shape] = \explode('|', (string)$cs, 2);
+            foreach ([true, false] as $trace) {
+                $tag[$shape === '' ? $this->raiseHelperSym($c, $trace) : $this->raisePartsSym($c, $shape, $trace)] = 'e' . (string)$cs;
+            }
+            $tag[$this->raiseSym($c)] ??= 'e' . $c . '|';
+        }
+        foreach (NativeLib::$uses as $u => $_) {
+            $f = \explode("\t", (string)$u);
+            if ($f[0] === 'static') {
+                $tag['nrt_g_' . \substr(self::symbol(\ltrim($f[1], '@')), 4)] = 'u' . (string)$u;
+            } elseif ($f[0] === 'dynsite') {
+                $tag[self::DYN_SITE] = 'u' . (string)$u;
+            } elseif ($u !== 'stdio' && $u !== 'ccexc') {
+                throw new \RuntimeException('the stdlib as a native library: ' . (string)$u);
+            }
+        }
+        return PrebuiltStdlib::demand($lirs, $helpers, \array_fill_keys(\array_keys($this->data + $this->ptrData + $this->rwData), true), $this->relocs, $tag);
+    }
+
+    /**
      * The slots of the library's classes, as its code was compiled to touch them: written into the `.sig` by the library, held
      * against what the program made of the same declarations.
      * @return array<string, string>
@@ -833,6 +871,14 @@ trait LowerImports
         foreach (NativeLib::$uses as $u => $_) {
             if ($u === 'dynsite') {
                 $this->dynSiteRec('');
+                continue;
+            }
+            if ($u === 'stdio') {
+                $this->stdioData();
+                continue;
+            }
+            if ($u === 'ccexc') {
+                $this->rt->bss[self::CC_EXC] = 8;
                 continue;
             }
             $f = \explode("\t", (string)$u);

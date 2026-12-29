@@ -356,6 +356,19 @@ final class LibSource
         return false;
     }
 
+    /** What it declares: `f:` functions, `c:` classes, in lower case. @return array<string, bool> */
+    public function units(): array
+    {
+        $out = [];
+        foreach ($this->functions as $f) {
+            $out['f:' . \strtolower($f->fqn())] = true;
+        }
+        foreach ($this->classes as $c) {
+            $out['c:' . \strtolower($c->fqn())] = true;
+        }
+        return $out;
+    }
+
     // ── the declarations ──────────────────────────────────────────────
 
     private function kind(int $i): string
@@ -709,11 +722,13 @@ final class LibSource
             $readonly = $readonly || $w === 'readonly';
             $i++;
         }
-        $end = $this->until($i, true);
+        // (a type may hold a comma of its own, `array<int, string>`)
+        $last = $this->until($i, false);
         $v = $i;
-        while ($v < $end && $this->kind($v) !== TokenKind::Variable) {
-            $v++;
+        while ($v < $last && $this->kind($v) !== TokenKind::Variable) {
+            $v = $this->opens($v) ? $this->close($v) : $v + 1;
         }
+        $end = $this->until($v < $last ? $v : $i, true);
         $name = $this->kind($v) === TokenKind::Variable ? $this->t[$v]->lexeme : '';
         $mark = '';
         $t = $v;
@@ -778,17 +793,17 @@ final class LibSource
         return self::at($doc === '' ? $out : self::at($out, $line - \substr_count($doc, "\n") - 1) . $doc, $line);
     }
 
-    /** Function `$f` as the `.sig` publishes it; `$binding`: a C function's, published as written; `$void`: it returns nothing. */
-    public static function forward(LibClass $f, bool $binding, bool $void): string
+    /** Function `$f` as the `.sig` publishes it; `$binding`: a C function's, published as written; `$void`: it returns nothing; `$bare`: without its namespace and place in the file. */
+    public static function forward(LibClass $f, bool $binding, bool $void, bool $bare = false): string
     {
         $m = $f->members[0];
-        $out = self::placed('<?php ' . \str_replace("\n", ' ', $f->ctx), $m->doc, $m->line) . self::head($m, $m->mods);
+        $out = ($bare ? $m->doc . "\n" : self::placed('<?php ' . \str_replace("\n", ' ', $f->ctx), $m->doc, $m->line)) . self::head($m, $m->mods);
         if ($binding) {
             return $out . ($m->bare ? ';' : ' ' . ($m->body === '' ? '{}' : $m->body)) . "\n";
         }
         $args = \array_map(static fn(string $a): string => \ltrim($a, '&'), $m->args);
         $out .= ' { ' . (!$void && self::returns('', \strtolower($m->ret)) ? 'return ' : '') . '\\' . self::bodyFn('', $f->fqn()) . '(' . \implode(', ', $args) . ');';
-        return self::at($out, $m->endLine) . "}\n";
+        return ($bare ? $out : self::at($out, $m->endLine)) . "}\n";
     }
 
     /**
@@ -796,7 +811,7 @@ final class LibSource
      * @param array<string, string> $types property → the type its slot was compiled with, where the declaration does not say it
      * @param array<string, bool> $void the methods (`C__m`) that return nothing
      */
-    public static function declaration(LibClass $c, array $types, array $void): string
+    public static function declaration(LibClass $c, array $types, array $void, bool $bare = false): string
     {
         $out = self::placed('<?php ' . \str_replace("\n", ' ', $c->ctx), $c->doc, $c->line) . $c->head . ' {';
         foreach ($c->members as $m) {
@@ -821,7 +836,9 @@ final class LibSource
                 $out = self::at($out, $m->endLine) . '}';
             }
         }
-        return self::at($out . ' ' . \str_replace("\n", ' ', $c->added), $c->endLine) . "}\n";
+        $out = self::at($out . ' ' . \str_replace("\n", ' ', $c->added), $c->endLine) . "}\n";
+        // (`$bare` as {@see forward}'s)
+        return $bare ? (string)\preg_replace('/\n\s*\n+/', "\n", \substr($out, \strlen('<?php ' . $c->ctx))) : $out;
     }
 
     /** The called class of a static method that asks for it: set by its declaration, taken by its body before anything else runs. */

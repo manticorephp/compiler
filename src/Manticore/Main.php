@@ -6962,6 +6962,10 @@ function build_cache_key(
         'memory=' . (string)(\getenv('MANTICORE_MEMORY') ?: ''),
         'compiler=' . build_cache_file_stamp(\cstr_to_str(argv(0))),
     ];
+    $std = \Compile\Native\PrebuiltStdlib::path();
+    if ($std !== '') {
+        $parts[] = 'nstdlib=' . build_cache_file_stamp($std);
+    }
     foreach ($sources as $i => $source) {
         $path = isset($paths[$i]) ? (string)$paths[$i] : ('<source-' . (string)$i . '>');
         $parts[] = 'src:' . $path . ':' . \hash('sha256', $source);

@@ -2206,7 +2206,7 @@ trait InferScans
     /** A function a library exports: neither a class's, a `$mono$` clone nor a closure (those keep this module's call sites). */
     private static function exportedFn(Module $module, FunctionDef $fn): bool
     {
-        return $module->isLibraryModule && !\str_contains($fn->name, '$') && !\str_contains($fn->name, '__') && \Manticore\Sig::isExported($module, $fn);
+        return $module->isLibraryModule && !\str_contains($fn->name, '$') && (!\str_contains($fn->name, '__') || (\Compile\Native\PrebuiltStdlib::$building && isset(\Compile\Native\NativeLib::$bodies[$fn->name]))) && \Manticore\Sig::isExported($module, $fn);
     }
 
     /**

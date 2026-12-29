@@ -1,7 +1,8 @@
 # Native libraries
 
-`src/Compile/Native/NativeLib.php`, `LowerImports.php`, `LibSource.php`; gates `tools/libfn_smoke.sh` (functions),
-`tools/libopen_smoke.sh` (classes the program extends).
+`src/Compile/Native/NativeLib.php`, `LowerImports.php`, `LibSource.php`, `PrebuiltStdlib.php`; gates `tools/libfn_smoke.sh`
+(functions), `tools/libopen_smoke.sh` (classes the program extends, names at run time, traces, two libraries),
+`tools/libsplit.sh` (AOT cases with their declarations moved to a library, `tests/libs/split.txt`), `tools/libstd_smoke.sh` (the stdlib).
 
 A library is `<out>.o` + `<out>.sig`. The object holds the library's own functions, their literals and static
 variables, nothing else. Everything other than that is an undefined symbol the program linking it defines:
@@ -27,8 +28,17 @@ An adapter also answers what only the whole program knows: `instanceof` and `cat
 A record is `[kind@Scope, target, result, parameters…]`. The kinds are in `NativeLib::adapter`: `f` a function, `n` new,
 `m` a method, `s` a static one, `p` a parent's body, `i` instanceof, `pg pq ps px pu pe` a property (read, under `??`,
 store, isset, unset, element write), `g x o u c` an offset / count, `it` what `foreach` drives, `k` clone, `ob` `(object)`.
+`dg dq ds dx du` the same of a property named at run time (`$o->$p`), `nd nds` `new $c(…)` and with a spread, `a` `(array)`.
+What only the whole program can say of a name (`class_exists`, `method_exists`, `is_callable`, `get_object_vars`, … :
+`LowerImports::PROGRAM_FNS`) is an `f` adapter, so the program answers it.
 `@Scope` is the class whose private and protected members the adapter sees. By reference is `&`, `&!` when the callee
 keeps the reference.
+
+## Functions
+
+A function is published as a class is, by its declaration: `function f(int $a = 1): int { return \__mclib_f_<hash>($a); }`. So
+defaults, named arguments, reflection, `function_exists` and a call by name are the program's front end's work, as at home.
+Top-level code of a library's files does not run, `define()` included.
 
 ## Classes
 
@@ -56,6 +66,31 @@ closed world, as in a program without libraries. The library's object holds the 
   program whose subclass redeclares `$p` is refused.
 - **Names.** What the library's literals spell (`names`) stands in a function of the adapter unit, so a method or function
   the library calls by name gets its dynamic entry as if the program had written the name.
+- **A name the library does not know** (`class_exists('App\\X')`, `defined`) is not folded to false: the program answers.
+
+## Traces
+
+The library's functions write their frames as the program's do; a declaration and an adapter have none. Exception traces
+name files of the library's build. A library exports its crash table (`crash` in the `.sig`: `nrt_ct_lib_<hash>`), and the
+program's crash handler asks each library for an address it does not know itself.
+
+## A library that uses another
+
+Its `"libraries"` in the manifest. The other's declarations stand beside its source as the stdlib's do: every use goes
+through an adapter, so the program joins the two. `requires` in the `.sig` holds the hash of the `.sig` it was compiled
+against; a program that lacks that library, or links another build of it, is refused.
+
+## The stdlib
+
+`compile --backend=native --emit-library --runtime src/Runtime -o X.o` builds it; `NBE_STDLIB=X.o` links it (off by default: a
+program compiles the stdlib functions it reaches from source). prelude/ and prelude/native stay the program's own source.
+
+- `units` in the `.sig` is one declaration per function and class; `StdlibSource` puts it where the body would stand. The
+  functions count as php's internal ones, and one cell of every static lives in the program or the object, never both.
+- `demand` says per function what its code calls of the program (`tags`: adapters, runtime and raise helpers, statics, C
+  libraries, other functions of the object), collected before the runtime's helpers are inlined. The program compiles only
+  what it reaches needs, and the linker must drop the rest of the object (`-dead_strip`; ELF: a section per function).
+- No crash table: it would keep every function alive. A crash inside the stdlib shows the frames around it.
 
 ## General configuration
 
@@ -75,9 +110,13 @@ Exported functions are hidden / private-extern globals, the rest is local, so tw
 ## Refused in a library
 
 Traits and classes using one, generic classes, `#[TypeDef]`, classes declared conditionally; property hooks;
-generators; return by reference; `func_get_args()`; `new $c`, `$x::m()`, `$x::C`, `$o->$m()`, `$o->$p` and every lookup of a class, function or
-member by a run-time name; `static::m(...)`; globals other than the superglobals; more than 126 tracked properties in a
+generators; return by reference; `func_get_args()`; `$x::m()` and `$x::C`; `static::m(...)`; globals other than the superglobals; more than 126 tracked properties in a
 class. The program is refused when it overrides a method so that it keeps a by-reference argument the library does not, or
 when a class of its own takes by reference what the library passes to a method of a mixed value. `libraryGate` is an
-allow-list over the MIR: a new node kind is refused until it is listed. The library's frames are missing from exception
-traces and crash traces.
+allow-list over the MIR: a new node kind is refused until it is listed.
+
+## Known differences
+
+A string callable passed to a library's `callable` parameter arrives as a Closure. A constructor's by-reference parameter
+reached by `new $c($x)` in a library gets a copy. A library's closure is not reflectable, and `ReflectionConstant` knows none
+of its constants. Classes the cycle collector could prove acyclic in a closed world are collected.

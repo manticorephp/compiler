@@ -91,6 +91,11 @@ final class Sig
         $first = true;
         foreach ($module->functions as $fn) {
             if (!self::isExported($module, $fn)) { continue; }
+            if (\Compile\Native\PrebuiltStdlib::$building) {
+                // (a program decodes the few it calls)
+                \Compile\Native\PrebuiltStdlib::$entries[\Compile\Native\NativeLib::$bodies[$fn->name] ?? $fn->name] = self::emitFunction($fn);
+                continue;
+            }
             if (!$first) { $out = $out . ","; }
             $first = false;
             $out = $out . self::emitFunction($fn);
@@ -791,7 +796,7 @@ final class Sig
     {
         // (a native library compiles the stdlib from source: not the library's own, nor are the trampolines of its classes;
         // a clone for argument types is called by the library alone)
-        if (\Compile\Native\StdlibSource::owns($fn->name) || (\Compile\Native\NativeLib::$building && !\Compile\Native\NativeLib::publishes($fn->name))) { return false; }
+        if (\Compile\Native\NativeLib::internal($fn->name) || (\Compile\Native\NativeLib::$building && !\Compile\Native\NativeLib::publishes($fn->name))) { return false; }
         if ($fn->name === '__main') { return false; }
         if ($fn->isPrelude) { return false; }
         if ($fn->isExtern) { return false; }

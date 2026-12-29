@@ -55,6 +55,10 @@ final class StdlibSource
     private array $uses = [];
     /** @var array<string, int[]> bare lowercased name → units */
     private array $byName = [];
+    /** the first files are prelude/native's: a function there is compiled with every program */
+    private int $nNative = 0;
+    /** The library whose functions the program calls instead of compiling them */
+    private ?PrebuiltStdlib $prebuilt = null;
     /** @var array<string, int[]> like byName, for the prelude's units (kind `p`: dependencies only, no text) */
     private array $pByName = [];
 
@@ -81,6 +85,16 @@ final class StdlibSource
      */
     public static function load(): self
     {
+        $n = 0;
+        $lib = self::read($n);
+        $lib->nNative = $n;
+        $lib->prebuilt = NativeLib::$building ? null : PrebuiltStdlib::$lib;
+        return $lib;
+    }
+
+    /** @param int $native out: how many of the files are prelude/native's */
+    private static function read(int &$native): self
+    {
         /** @var string[] $paths */
         $paths = [];
         $dir = self::sourceDir();
@@ -90,6 +104,7 @@ final class StdlibSource
         if ($probe !== '') {
             self::phpFiles(\dirname($probe), $paths);
         }
+        $native = \count($paths);
         if ($dir !== '') {
             self::phpFiles($dir, $paths);
         }
@@ -508,7 +523,7 @@ final class StdlibSource
                 } elseif ($wide) {
                     self::pushFile($pFile[$this->file[$u]], $seen, $work);
                 }
-                foreach ($this->deps[$u] as $d) {
+                foreach ($this->published($u) ? $this->demand($u) : $this->deps[$u] as $d) {
                     if (!isset($seen[$d])) {
                         $seen[$d] = true;
                         $work[] = $d;
@@ -527,8 +542,8 @@ final class StdlibSource
             if (!isset($blocks[$key])) {
                 $blocks[$key] = $this->uses[$this->file[$u]];
             }
-            $blocks[$key] .= $this->text[$u] . "\n";
-            $taken[$this->kind[$u] . ':' . ($this->ns[$u] === '' ? '' : \strtolower($this->ns[$u]) . '\\') . $this->name[$u]] = true;
+            $blocks[$key] .= ($this->published($u) ? $this->prebuilt->decl[$this->unitKey($u)] : $this->text[$u]) . "\n";
+            $taken[$this->unitKey($u)] = true;
         }
         $out = "<?php\n";
         foreach ($blocks as $key => $body) {
@@ -536,6 +551,44 @@ final class StdlibSource
             $out .= 'namespace ' . $ns . ($ns === '' ? '' : ' ') . "{\n" . $body . "}\n";
         }
         return $out;
+    }
+
+    private function unitKey(int $u): string
+    {
+        return $this->kind[$u] . ':' . ($this->ns[$u] === '' ? '' : \strtolower($this->ns[$u]) . '\\') . $this->name[$u];
+    }
+
+    /** Is unit `$u` compiled in the prebuilt library? */
+    private function published(int $u): bool
+    {
+        return $this->prebuilt !== null && $this->file[$u] >= $this->nNative && isset($this->prebuilt->decl[$this->unitKey($u)]);
+    }
+
+    /** The demand keys of a published unit: what the adapters its code needs name, the classes its code does. @return string[] */
+    private function demand(int $u): array
+    {
+        /** @var array<string, bool> $keys */
+        $keys = [];
+        foreach ($this->prebuilt->take($this->unitKey($u), $keys) as $k) {
+            $cut = \strrpos($k, '\\');
+            $bare = $cut === false ? \substr($k, 2) : \substr($k, $cut + 1);
+            // (declared too: the front end calls some by itself, `printf('%.2f')` becomes `__mc_fmt_f()`)
+            $keys[($k[0] === 'f' ? 'f:' : 'r:') . $bare] = true;
+            foreach ($this->byName[$k[0] === 'f' ? 'f:' . $bare : 'r:' . $bare] ?? [] as $x) {
+                foreach ($this->unitKey($x) === $k ? $this->deps[$x] : [] as $d) {
+                    // (a prelude body stands for what the code calls: the program's adapter unit names it)
+                    if (isset($this->pByName[$d]) && $d[0] === 'f') {
+                        NativeLib::$calls[\substr($d, 2)] = true;
+                    }
+                    foreach ($this->byName[$d] ?? [] as $y) {
+                        if ($this->kind[$y] === 'c') {
+                            $keys[$d] = true;
+                        }
+                    }
+                }
+            }
+        }
+        return \array_map(\strval(...), \array_keys($keys));
     }
 
     /**
@@ -559,6 +612,17 @@ final class StdlibSource
     {
         foreach ($this->byName['f:' . $lc] ?? [] as $u) {
             if ($this->ns[$u] === '' && $this->kind[$u] === 'f') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Does prelude/native define global function `$lc`? */
+    private function inPrelude(string $lc): bool
+    {
+        foreach ($this->byName['f:' . $lc] ?? [] as $u) {
+            if ($this->ns[$u] === '' && $this->kind[$u] === 'f' && $this->file[$u] < $this->nNative) {
                 return true;
             }
         }
@@ -754,6 +818,15 @@ final class StdlibSource
                 }
             }
         }
+        foreach (PrebuiltStdlib::$building ? NativeLib::$source->classes : [] as $c) {
+            $own[\strtolower($c->fqn())] = true;
+        }
+        foreach (PrebuiltStdlib::$building ? NativeLib::$bodies : [] as $fn => $_) {
+            // (one body in the program, which has the prelude's)
+            if ($lib->inPrelude(\strtolower((string)$fn))) {
+                unset($own[\strtolower((string)$fn)], NativeLib::$bodies[$fn]);
+            }
+        }
         self::$ownStd = [];
         foreach ($own as $fn => $_) {
             $lc = \strtolower((string)$fn);
@@ -798,6 +871,14 @@ final class StdlibSource
             /** @var array<string, bool> $taken */
             $taken = [];
             $unit = $lib->source($roots, $own, $taken, $embedded);
+            $adapters = '';
+            if ($lib->prebuilt !== null) {
+                $adapters = NativeLib::adapters();
+                NativeLib::$roots = [...NativeLib::$roots, ...$lib->prebuilt->roots()];
+            }
+            if (PrebuiltStdlib::$building) {
+                $taken += NativeLib::$source->units();
+            }
             if (NativeLib::$linked) {
                 // (the libraries' adapters stand for the runtime: frames without a file, as the stdlib's)
                 foreach (NativeLib::$roots as $r) {
@@ -818,11 +899,15 @@ final class StdlibSource
                 \array_unshift($pths, '');
                 self::dropImportedClasses($taken);
             }
+            if ($adapters !== '') {
+                \array_unshift($srcs, $adapters);
+                \array_unshift($pths, '');
+            }
             // the stdlib build's own Monomorphize clones (`f$mono$p0_vec_int`) of a function the unit now
             // defines leave the `.sig` imports: this module mints them again from the body
             /** @var \Parser\Ast\FunctionDecl[] $keepX */
             $keepX = [];
-            foreach ($allExterns as $xd) {
+            foreach ($lib->prebuilt === null ? $allExterns : [...$allExterns, ...$lib->prebuilt->externs()] as $xd) {
                 $cut = \strpos($xd->name, '$');
                 // (a program defining the function itself, as `src/` defines the stdlib's twins, mints them too)
                 $base = $cut === false ? '' : \strtolower(\substr($xd->name, 0, $cut));

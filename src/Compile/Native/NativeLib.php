@@ -65,6 +65,8 @@ final class NativeLib
     public static array $bodies = [];
     /** @var array<string, string> a linking program: function or method (`C__m`) a library declares → its compiled body */
     public static array $forwards = [];
+    /** @var array<string, string[]> the stdlib's own object: more `.sig` keys ({@see PrebuiltStdlib::demand}) */
+    public static array $demand = [];
     /** @var array<string, bool> the functions that answer the crash tables of the linked libraries ({@see CrashTrace::library}) */
     public static array $crash = [];
     /** @var array<string, bool> methods (`C__m`) that ask for the called class: only their declarations say it ({@see LibSource::rebind}) */
@@ -198,9 +200,27 @@ final class NativeLib
     /** A function whose body belongs in the library's object: not the prelude's, the stdlib's, another library's or C's. */
     public static function owns(FunctionDef $fd): bool
     {
-        return !isset(self::$foreign[$fd->name]) && !$fd->isPrelude && !$fd->isExtern && $fd->ffiSymbol === null && $fd->name !== '__main' && !StdlibSource::owns($fd->name)
-            && !\str_ends_with($fd->name, '__mc_defaults') && (!\str_starts_with($fd->name, '__mc_') || \str_starts_with($fd->name, '__mc_fuse_'))
+        return !isset(self::$foreign[$fd->name]) && !$fd->isPrelude && !$fd->isExtern && $fd->ffiSymbol === null && $fd->name !== '__main' && !self::internal($fd->name)
+            && !\str_ends_with($fd->name, '__mc_defaults') && (isset(self::$bodies[\explode('$', $fd->name)[0]]) || !\str_starts_with($fd->name, '__mc_') || \str_starts_with($fd->name, '__mc_fuse_'))
             && !\str_contains($fd->name, LibSource::WORLD);
+    }
+
+    /** A function the front end took from the stdlib, for a library's compile: not one of the stdlib's own object, which php calls internal too. */
+    public static function internal(string $name): bool
+    {
+        if (!StdlibSource::owns($name)) {
+            return false;
+        }
+        $base = \explode('$', $name)[0];
+        if (!PrebuiltStdlib::$building || isset(self::$bodies[$base])) {
+            return !PrebuiltStdlib::$building;
+        }
+        for ($i = \strlen($base) > 1 ? \strpos($base, '__', 1) : false; $i !== false; $i = \strpos($base, '__', $i + 1)) {
+            if (isset(self::$classes[\substr($base, 0, $i)])) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Take the library's classes from its source: what the front end must see beside it ({@see LibSource::world}), '' for none. */
@@ -378,7 +398,7 @@ final class NativeLib
     {
         foreach (self::$from === [] ? [] : $m->functions as $fd) {
             $ret = isset(self::$from[$fd->name]) ? \substr(self::$abi[$fd->name], (int)\strrpos(self::$abi[$fd->name], '): ') + 3) : '';
-            if (!\str_contains($ret, '|')) {
+            if (!\str_contains($ret, '|') || !\str_starts_with($ret, 'object ')) {
                 continue;
             }
             /** @var Type[] $arms */
@@ -508,18 +528,23 @@ final class NativeLib
         $rt->exitUsed = true;
         $trace = CrashTrace::$on;
         CrashTrace::$on = false;
+        // (a helper calls stdlib functions: by the names the program knows)
+        $bodies = self::$bodies;
+        self::$bodies = [];
         $h = \hash_init('sha1');
         \hash_update($h, (string)\Compile\MemoryAbi::VERSION);
         foreach ($rt->functions($roots) as $f) {
             \hash_update($h, $f->symbol . "\n" . PartCache::encodeLir($f) . "\n");
         }
         CrashTrace::$on = $trace;
+        self::$bodies = $bodies;
         return \hash_final($h);
     }
 
     /** The keys a native library adds to its `.sig` object ({@see \Manticore\Sig}): `,"backend":…`. */
     public static function sigKeys(): string
     {
+        $std = PrebuiltStdlib::$building;
         /** @var string[] $imports */
         $imports = [];
         \ksort(self::$imports);
@@ -559,7 +584,7 @@ final class NativeLib
             $req[] = (string)$h . "\t" . $n;
         }
         $rt = self::names(self::$rt);
-        return \Manticore\Sig::stringLists(['native' => [self::target(), self::nabi($rt)], 'imports' => $imports, 'rt' => $rt,
+        return \Manticore\Sig::stringLists(($std ? self::$demand : []) + ['native' => [self::target(), self::nabi($rt)], 'imports' => $imports, 'rt' => $rt,
             'raises' => self::names(self::$raises), 'needs' => self::names(self::$needs), 'calls' => self::names(self::$calls), 'signatures' => $abi,
             'declares' => $names, 'declarations' => self::$declared, 'slots' => $slots, 'uses' => self::names(self::$uses), 'refargs' => $refs,
             'names' => self::names(self::$names), 'forwards' => $fwd, 'crash' => self::names(self::$crash), 'requires' => $req, 'files' => self::$files, 'promoted' => self::names(self::$promoted)]);
@@ -568,6 +593,8 @@ final class NativeLib
     /** Write the library's declarations as its `.sig` publishes them, slots typed as the front end typed them. */
     public static function declare(Module $m): void
     {
+        $std = PrebuiltStdlib::$building;
+        PrebuiltStdlib::$units = [];
         self::$declared = [];
         self::$files = [];
         /** @var array<string, bool> $binding */
@@ -586,6 +613,12 @@ final class NativeLib
         foreach (self::$source === null ? [] : self::$source->functions as $f) {
             $n = $f->fqn();
             if (isset($binding[$n]) || \in_array($n, self::$roots, true)) {
+                if ($std) {
+                    if (!isset($binding[$n])) {
+                        PrebuiltStdlib::$units[] = 'f:' . \strtolower($n) . "\t" . LibSource::forward($f, false, isset($void[$n]), true);
+                    }
+                    continue;
+                }
                 self::$declared[] = LibSource::forward($f, isset($binding[$n]), isset($void[$n]));
                 self::$files[] = self::$source->path($f->file);
             }
@@ -609,6 +642,10 @@ final class NativeLib
                 if ($p->promoted !== '') {
                     self::$promoted[$c->fqn() . '::' . $p->name] = true;
                 }
+            }
+            if ($std) {
+                PrebuiltStdlib::$units[] = 'c:' . \strtolower($c->fqn()) . "\t" . LibSource::declaration($c, $types, $void, true);
+                continue;
             }
             self::$declared[] = LibSource::declaration($c, $types, $void);
             self::$files[] = self::$source->path($c->file);
@@ -727,6 +764,21 @@ final class NativeLib
         }
     }
 
+    /** Library `$path` was built against a runtime with hash `$nabi`, over helpers `$rt`. @param string[] $rt */
+    public static function expect(string $path, string $nabi, array $rt): void
+    {
+        self::$nabi[$path] = [$nabi, $rt];
+    }
+
+    /** The program may call `$body` of library `$path`, the compiled function (method: `C__m`) `$fn`. */
+    public static function linked(string $fn, string $body, string $abi, string $path): void
+    {
+        self::$abi[$body] = $abi;
+        self::$from[$body] = $path;
+        self::$leaving[Lower::symbol($body)] = true;
+        self::$forwards[$fn] = $body;
+    }
+
     /** The libraries' declarations, each a source unit of the program. @return string[] */
     public static function declarations(): array
     {
@@ -793,7 +845,7 @@ final class NativeLib
     }
 
     /** @param string[] $rec */
-    private static function adapter(string $name, array $rec): string
+    public static function adapter(string $name, array $rec): string
     {
         $kind = $rec[0];
         $cut = \strpos($kind, '@');

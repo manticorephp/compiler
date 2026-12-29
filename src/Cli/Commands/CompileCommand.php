@@ -119,10 +119,8 @@ final class CompileCommand extends Command
             }
         }
         if (\Manticore\CompileArgs::$backend === 'native' && \Manticore\CompileArgs::$emitLibrary) {
-            // (the stdlib: programs compile it from source, its `.sig` is what they import)
-            if (\Manticore\CompileArgs::$runtimeLibrary) {
-                return \Manticore\build_compile_module($sources, $output, true, [], '', false, $paths, true);
-            }
+            // (the stdlib: programs compile it from source unless NBE_STDLIB names this object)
+            \Compile\Native\PrebuiltStdlib::$building = \Manticore\CompileArgs::$runtimeLibrary;
             $rc = self::runNativeLibrary($sources, $paths, $output, $this->noCache);
             if (self::$refusal !== '') {
                 \Manticore\dprint('compile: native library: ' . self::$refusal);
@@ -435,9 +433,10 @@ final class CompileCommand extends Command
             /** @var array<string, bool> $weak */
             $weak = [];
             foreach ($module->functions as $fn) {
-                if ($fn->ffiSymbol === null || $fn->isPrelude || \Compile\Native\StdlibSource::owns($fn->name)) {
+                if ($fn->ffiSymbol === null || $fn->isPrelude || \Compile\Native\NativeLib::internal($fn->name)) {
                     continue;
                 }
+                \Compile\Native\PrebuiltStdlib::$bindings[$fn->ffiSymbol] = ($fn->ffiWeak ? '!' : '') . ($fn->ffiLibrary === 'c' ? '' : $fn->ffiLibrary);
                 if ($fn->ffiLibrary !== '' && $fn->ffiLibrary !== 'c') {
                     $libs[$fn->ffiLibrary] = true;
                 }
@@ -452,7 +451,7 @@ final class CompileCommand extends Command
             \Compile\Native\Program::$keepInsts = $asm;
             \Compile\Native\Program::$objects = false;
             \Compile\Native\CrashTrace::$on = false;
-            \Compile\Native\Debug::$machoDwarf = true;
+            \Compile\Native\Debug::$machoDwarf = !\Compile\Native\PrebuiltStdlib::$building;
             $prog = \Compile\Native\Program::build($module);
             $text = $prog->text ?? \Compile\Native\Text::encode($prog->functions);
             \Compile\Native\CrashTrace::finish($prog, $text, !$asm || !\Compile\Native\Target::$x64);
@@ -462,7 +461,7 @@ final class CompileCommand extends Command
             }
             $tmp = $output . '.new';
             if (\Compile\Native\Target::$linux) {
-                \Compile\Native\Elf\ObjectWriter::writeObject($tmp, $prog->functions, $prog->data, $prog->bss, $prog->ptrData, $prog->rwData, $prog->relocs, $prog->debug, $text, false, $prog->exported);
+                \Compile\Native\Elf\ObjectWriter::writeObject($tmp, $prog->functions, $prog->data, $prog->bss, $prog->ptrData, $prog->rwData, $prog->relocs, $prog->debug, $text, false, $prog->exported, \Compile\Native\PrebuiltStdlib::$building);
             } else {
                 \Compile\Native\MachO\ObjectWriter::writeObject($tmp, $prog->functions, $prog->data, $prog->bss, $prog->ptrData, $prog->rwData, $prog->relocs, $prog->debug, $text, false, $prog->exported);
             }
@@ -504,23 +503,30 @@ final class CompileCommand extends Command
     public static function runNative(array $sources, array $paths, string $output, bool $noCache, string $linkFlags = ''): int
     {
         \Compile\Native\PartCache::$on = !$noCache && \getenv('NBE_CACHE') !== '0';
-        $adapters = \Compile\Native\NativeLib::adapters();
+        // (with a prebuilt stdlib {@see \Compile\Native\StdlibSource::frontEnd} makes them: which ones, its demand says)
+        $adapters = \Compile\Native\PrebuiltStdlib::path() !== '' ? '' : \Compile\Native\NativeLib::adapters();
         if ($adapters !== '') {
             \array_unshift($sources, $adapters);
             \array_unshift($paths, '');
         }
         $sources = [...\Compile\Native\NativeLib::declarations(), ...$sources];
         $paths = [...\Compile\Native\NativeLib::files(), ...$paths];
+        $rc = self::nativeTarget();
+        if ($rc !== 0) {
+            return $rc;
+        }
+        try {
+            \Compile\Native\PrebuiltStdlib::open();
+        } catch (\RuntimeException $e) {
+            \Manticore\dprint('compile: ' . $e->getMessage());
+            return 65;
+        }
         $module = \Compile\Native\StdlibSource::frontEnd($sources, $paths);
         if ($module === null) {
             \Manticore\dprint("compile: front-end (parse/typeck/IR) returned null (rc=65)");
             return 65;
         }
         $asm = \Manticore\CompileArgs::$emitAsm;
-        $rc = self::nativeTarget();
-        if ($rc !== 0) {
-            return $rc;
-        }
         $hostArch = \Manticore\host_arch();
         $os = \Compile\Native\Target::$linux ? 'linux' : 'darwin';
         $arch = \Compile\Native\Target::$x64 ? 'x86_64' : 'arm64';
@@ -614,6 +620,10 @@ final class CompileCommand extends Command
             $libFlags .= \Manticore\weak_undef_flags($prog->weak);
         }
         $objs = '';
+        if (\in_array(\Compile\Native\PrebuiltStdlib::path(), \Compile\Native\NativeLib::$objects, true)) {
+            // (the functions of the stdlib's object nothing calls name adapters this program does not have)
+            $linkFlags .= $os === 'darwin' ? ' -Wl,-dead_strip' : ' -Wl,--gc-sections';
+        }
         foreach (\Compile\Native\NativeLib::$objects as $o) {
             $linkFlags .= ' ' . \escapeshellarg($o);
         }

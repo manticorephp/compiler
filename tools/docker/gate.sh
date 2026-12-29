@@ -423,6 +423,12 @@ tail -5 "$MC_LOGDIR/libfn.log"
 echo "=== tools/libopen_smoke.sh (native library classes the program extends) ==="
 bash tools/libopen_smoke.sh > "$MC_LOGDIR/libopen.log" 2>&1 || class_rc=1
 tail -5 "$MC_LOGDIR/libopen.log"
+echo "=== tools/libsplit.sh (AOT cases with their declarations in a native library) ==="
+bash tools/libsplit.sh > "$MC_LOGDIR/libsplit.log" 2>&1 || class_rc=1
+tail -5 "$MC_LOGDIR/libsplit.log"
+echo "=== tools/libstd_smoke.sh (AOT cases against the stdlib as a native library) ==="
+bash tools/libstd_smoke.sh > "$MC_LOGDIR/libstd.log" 2>&1 || class_rc=1
+tail -12 "$MC_LOGDIR/libstd.log"
 
 # An entry app's own src files run at their require (lazy units), in the global scope.
 echo

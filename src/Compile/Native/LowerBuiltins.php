@@ -526,10 +526,7 @@ trait LowerBuiltins
             return $this->peekNarrow($p, 4, true);
         }
         if (($name === '__mir_stdin' || $name === '__mir_stdout' || $name === '__mir_stderr') && $argc === 0) {
-            if (!isset($this->ptrData[StdRuntime::STDIO_PTRS])) {
-                $this->ptrData[StdRuntime::STDIO_PTRS] = \str_repeat("\0", 24);
-                $this->relocs[StdRuntime::STDIO_PTRS] = \array_combine([0, 8, 16], Target::stdioSyms());
-            }
+            $this->stdioData();
             return $this->call(StdRuntime::STDIO, [$this->kInt(['__mir_stdin' => 0, '__mir_stdout' => 1, '__mir_stderr' => 2][$name])], 'i');
         }
         if (($name === 'print' || $name === '__mir_out_write_str') && $argc === 1) {
@@ -2304,6 +2301,17 @@ trait LowerBuiltins
         return 'nrt_cc_' . self::symbol($name);
     }
 
+    /** What {@see StdRuntime::STDIO} reads: the C library's three streams. */
+    private function stdioData(): void
+    {
+        if (NativeLib::$building) {
+            NativeLib::$uses['stdio'] = true;
+        } elseif (!isset($this->ptrData[StdRuntime::STDIO_PTRS])) {
+            $this->ptrData[StdRuntime::STDIO_PTRS] = \str_repeat("\0", 24);
+            $this->relocs[StdRuntime::STDIO_PTRS] = \array_combine([0, 8, 16], Target::stdioSyms());
+        }
+    }
+
     /**
      * One trampoline per fn_to_ptr target: keep C's x28 / r15, run the PHP body with the register clear unless an
      * earlier callback of the same C call threw (C keeps calling: a qsort comparator after a throw answers 0 without
@@ -2457,6 +2465,9 @@ trait LowerBuiltins
         if (Lower::$ccTargets !== [] && $this->rt !== null) {
             // a C callback that threw parked its exception (fnToPtr's trampoline): delivered when C returns
             $this->rt->bss[self::CC_EXC] = 8;
+            if (NativeLib::$building) {
+                NativeLib::$uses['ccexc'] = true;
+            }
             $cw = $this->symAdr(self::CC_EXC);
             $ce = $this->f->newVreg();
             $this->emit(new LirOp('ld', $ce, [$cw], 0));

@@ -989,8 +989,9 @@ final class Lower
                     if ($n instanceof Call && $n->function === 'var_dump' && (\count($n->args) > 1 || self::hasSpread($n->args))) {
                         $extra[] = Routes::VAR_DUMP_LIST;
                     }
-                    if ($n instanceof Call && (isset(self::BUILTIN_SET[$n->function]) || $n->function === 'print_r' || $n->function === 'var_export')) {
-                        // the prelude/native workers a builtin's lowering may call (`pow` → __nat_ipow, …)
+                    if ($n instanceof Call && (isset(self::BUILTIN_SET[$n->function]) || $n->function === 'print_r' || $n->function === 'var_export' || NativeLib::$linked)) {
+                        // the prelude/native workers a builtin's lowering may call (`pow` → __nat_ipow, …); of a prebuilt stdlib's
+                        // function (`printf` → __mc_fmt_f) too: no body here names them
                         foreach (Routes::REACH[$n->function] ?? [] as $h) {
                             $extra[] = $h;
                         }
