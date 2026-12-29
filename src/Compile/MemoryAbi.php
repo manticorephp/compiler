@@ -234,6 +234,13 @@ final class MemoryAbi
     public const CLOSURE_MAGIC_MASK = -281474976710401;
 
     /**
+     * The class id a runtime `instanceof` gives a closure. An env's slot 0 is
+     * its code pointer, not a descriptor to read an id from. Declared classes
+     * have positive ids and -1 stands for an interface.
+     */
+    public const CLOSURE_CLASS_ID = -2;
+
+    /**
      * Bit 24 of a closure env's magic word: the env captures a reference box
      * whose value the cycle collector can follow (`use (&$f)`). Only such an
      * env can close a cycle through a reference (`$f -> box -> env -> box`), so

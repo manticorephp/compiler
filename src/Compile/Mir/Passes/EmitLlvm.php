@@ -3687,6 +3687,57 @@ final class EmitLlvm implements EmitVisitor
         return $out;
     }
 
+    /**
+     * The class id of a live object word `$word` (its address in `$ptr`) whose
+     * static type `$t` may also be a closure: {@see \Compile\MemoryAbi::CLOSURE_CLASS_ID}
+     * for a closure, 0 (no class) for a `callable` that is neither a closure
+     * nor an object. Leaves the id in `classIdReg`.
+     */
+    private function emitClassIdOrClosure(string $word, string $ptr, Type $t): string
+    {
+        $closureTyped = $this->isClosureValueType($t);
+        if (!$closureTyped && $t->kind !== Type::KIND_CELL && $t->kind !== Type::KIND_UNKNOWN) {
+            return $this->emitLoadClassId($ptr);
+        }
+        $closureId = (string)\Compile\MemoryAbi::CLOSURE_CLASS_ID;
+        $cls = $t->class ?? '';
+        if (\str_starts_with($cls, '__closure_')) {
+            $this->classIdReg = isset($this->callableShims[$cls]) ? '0' : $closureId;
+            return '';
+        }
+        $slot = $this->ssa->allocReg();
+        $ir = '  ' . $slot . " = alloca i64\n";
+        $ir .= '  store i64 ' . $closureId . ', ptr ' . $slot . "\n";
+        $ir .= $this->closureTestIr($word, $t);
+        $isClosure = $this->ssa->allocReg();
+        $ir .= '  ' . $isClosure . ' = icmp ne i64 ' . $this->lastValue . ", 0\n";
+        $otherL = $this->ssa->allocLabel('cid.other');
+        $doneL = $this->ssa->allocLabel('cid.done');
+        $ir .= '  br i1 ' . $isClosure . ', label %' . $doneL . ', label %' . $otherL . "\n";
+        $ir .= $otherL . ":\n";
+        if ($closureTyped) {
+            // A `callable` slot holds an invokable object raw, and only an object has a descriptor.
+            $ir .= '  store i64 0, ptr ' . $slot . "\n";
+            $magicP = $this->ssa->allocReg();
+            $ir .= '  ' . $magicP . ' = getelementptr inbounds i8, ptr ' . $ptr . ", i64 -8\n";
+            $magic = $this->ssa->allocReg();
+            $ir .= '  ' . $magic . ' = load i64, ptr ' . $magicP . "\n";
+            $isObj = $this->ssa->allocReg();
+            $ir .= '  ' . $isObj . ' = icmp eq i64 ' . $magic . ', ' . (string)\Compile\MemoryAbi::RC_TAG_MAGIC . "\n";
+            $objL = $this->ssa->allocLabel('cid.obj');
+            $ir .= '  br i1 ' . $isObj . ', label %' . $objL . ', label %' . $doneL . "\n";
+            $ir .= $objL . ":\n";
+        }
+        $ir .= $this->emitLoadClassId($ptr);
+        $ir .= '  store i64 ' . $this->classIdReg . ', ptr ' . $slot . "\n";
+        $ir .= '  br label %' . $doneL . "\n";
+        $ir .= $doneL . ":\n";
+        $cid = $this->ssa->allocReg();
+        $ir .= '  ' . $cid . ' = load i64, ptr ' . $slot . "\n";
+        $this->classIdReg = $cid;
+        return $ir;
+    }
+
     private function emitLoadClassId(string $objpReg): string
     {
         $descI = $this->ssa->allocReg();
