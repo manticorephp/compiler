@@ -2559,7 +2559,7 @@ final class LowerFromAst implements Pass
         foreach ($cand as $n => $ignored) {
             if ($n === '') { continue; }
             if (\strncmp($n, '__mir_', 6) === 0 || \strncmp($n, '__mc_', 5) === 0
-                || \strncmp($n, 'manticore_', 10) === 0) { continue; }
+                || \strncmp($n, 'manticore_', 10) === 0 || \strncmp($n, 'Runtime\\', 8) === 0) { continue; }
             if (!$this->functionIsKnown($n)) { continue; }
             $out[] = $n;
         }
