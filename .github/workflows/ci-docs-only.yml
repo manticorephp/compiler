@@ -30,6 +30,7 @@ on:
       - 'tools/gen_mbstring_tables.php'
       - 'tools/gen_tokenizer_tables.php'
       - 'tools/libclass_smoke.sh'
+      - 'tools/libfn_smoke.sh'
       - 'tools/mbstring_diff.php'
       - 'tools/offload_bench.php'
       - 'tools/ownflow_check.sh'

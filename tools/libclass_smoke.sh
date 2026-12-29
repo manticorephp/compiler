@@ -129,8 +129,8 @@ file_put_contents($work . "/collide/manticore.json", json_encode($m));
 neg collide "is declared here and also exported by a linked library" \
     "$WORK/collide/manticore.json"
 
-# The native backend writes a library's `.sig` only, with the functions, classes and constants the LLVM build
-# exports (link requirements after them may differ). Checked for the fixture and for the stdlib.
+# The native backend writes the stdlib's `.sig` only (native programs compile it from source), with the functions,
+# classes and constants the LLVM build exports; link requirements after them may differ.
 decls() { sed 's/,"libs":\[.*//' "$1"; }
 native_sig() { # <name> <the LLVM build's .sig> <compile args…>
     local name="$1" want="$2"; shift 2
@@ -142,7 +142,6 @@ native_sig() { # <name> <the LLVM build's .sig> <compile args…>
         fail "$name: the native .sig differs from the LLVM build's"
     fi
 }
-native_sig native_fixture "$WORK/acme.o.sig" "$FIX/lib"
 native_sig native_stdlib "$ROOT/lib/manticore_stdlib.o.sig" --runtime "$ROOT/src/Runtime"
 
 # ── result ────────────────────────────────────────────────────────────────────

@@ -41,10 +41,13 @@ manticore build path/to.json # explicit manifest
 manticore build --libs-only  # build only the library targets, skip apps
 ```
 
-Library objects are always built by LLVM; with an explicit `--backend=native` a library gets its
-`.sig` only (a stale `<output>` is removed). The default native backend compiles the stdlib from
-source and cannot link user library objects: `build` of an application that links one
-needs `--backend=llvm`.
+Libraries of functions are built by the native backend, without LLVM: the `.o` holds the library's own
+code, and the application linking it supplies the runtime and the stdlib. The native backend cannot hold
+classes, closures and callables, generators, property access or `foreach` over a value not known to be an
+array in a library yet. `build` then compiles all the manifest's libraries, and the applications linking
+them, with LLVM and prints the reason; with an explicit `--backend=native` it is an error and the previous
+`.o` / `.sig` pair stays. One application never mixes objects of the two backends. The bundled stdlib's
+object is for LLVM programs only: native ones compile it from source.
 
 `build` compiles every `libraries[]` entry first (each → a standalone `.o`
 plus an `.o.sig` interface), then every `applications[]` entry (→ an

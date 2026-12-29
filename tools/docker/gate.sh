@@ -415,6 +415,12 @@ bash tools/libclass_smoke.sh > "$MC_LOGDIR/libclass.log" 2>&1
 class_rc=$?
 tail -5 "$MC_LOGDIR/libclass.log"
 
+# A functions-only library built without LLVM: its object holds its own code, the program linking it the runtime.
+echo
+echo "=== tools/libfn_smoke.sh (native library objects) ==="
+bash tools/libfn_smoke.sh > "$MC_LOGDIR/libfn.log" 2>&1 || class_rc=1
+tail -5 "$MC_LOGDIR/libfn.log"
+
 # An entry app's own src files run at their require (lazy units), in the global scope.
 echo
 echo "=== tools/liblazyunits_smoke.sh (lazy compile units vs php) ==="
