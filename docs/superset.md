@@ -254,7 +254,7 @@ Rules and limits:
   `Overloadable`. Closure bodies are rewritten too. An operand reaching the operator as
   `mixed`/erased (`function plus(mixed $x, mixed $y) { return $x + $y; }`, `array_reduce` over an
   untyped array) is **not** rewritten and computes on the pointer instead of raising Zend's
-  `TypeError` — open, repro `tests/aot/repro/crash/overloadable_erased_operand.php` (#263). Type
+  `TypeError` — open, repro `tests/aot/cases/overloadable_erased_operand.php` (#263). Type
   the parameter or the container (`Number $x`, `Number[]`).
 - Postfix `$a++` / `$a--` is accepted only as a whole statement; used as a value it is a
   compile error (it would have to answer the old value).
