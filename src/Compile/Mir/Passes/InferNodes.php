@@ -1403,9 +1403,8 @@ trait InferNodes
 
     private function inferStoreStaticProp(StoreStaticProp_ $n): Type
     {
-        $vt = $this->inferNode($n->value);
-        $n->type = $vt;
-        return $vt;
+        $n->type = self::assignedType($this->inferNode($n->value), $n->declared);
+        return $n->type;
     }
 
     private function inferThrow(Throw_ $n): Type
@@ -3465,9 +3464,17 @@ trait InferNodes
                 $vt = $pt;
             }
         }
-        $node->type = $vt;
-        return $vt;
+        $node->type = self::assignedType($vt, $ot->kind === Type::KIND_OBJ && $ot->class !== null && isset($this->classes[$ot->class])
+            ? ($this->classes[$ot->class]->propertyTypes[$node->property] ?? null) : null);
+        return $node->type;
     }
+
+    /** The type of assigning a `$value` to a slot of type `$slot`: a cell the slot coerces to a number is that number (`return $o->n = $mixed`). */
+    private static function assignedType(Type $value, ?Type $slot): Type
+    {
+        return $slot !== null && $value->kind === Type::KIND_CELL && ($slot->kind === Type::KIND_INT || $slot->kind === Type::KIND_FLOAT || $slot->kind === Type::KIND_BOOL) ? $slot : $value;
+    }
+
     /** @var array<string, bool> {@see collectRefElemBases} */
     private array $refElemBases = [];
     /** {@see \Compile\Mir\Module::$hasRefStoredElems} */
