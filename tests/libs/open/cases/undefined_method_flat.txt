@@ -1,0 +1,10 @@
+<?php
+namespace L;
+class N { public ?N $p = null; public array $k = []; public string $s = ""; public mixed $m = null; public function __construct(int $i = 0) { $this->s = "n$i"; } public function id(): static { return $this; } public function it(): \Iterator { return new \ArrayIterator($this->k); } public function cb(callable $f): mixed { return $f($this); } }
+function run(int $n, \Closure $mk): int { $t = 0; for ($i = 0; $i < $n; $i++) { $a = $mk($i); try { $a->nope("x$i"); } catch (\Error $e) { $t++; } } return $t; }
+---
+<?php
+class M extends L\N { public $extra = [1]; } echo L\run(1000, fn($i) => new M($i)), "\n"; $m = memory_get_peak_usage(); L\run(200000, fn($i) => $i % 2 ? new M($i) : new L\N($i)); echo memory_get_peak_usage() - $m < 6000000 ? "flat" : "LEAK " . (memory_get_peak_usage() - $m);
+---
+1000
+flat

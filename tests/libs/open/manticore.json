@@ -1,0 +1,9 @@
+{
+  "libraries": [
+    { "name": "openbase", "src": "lib", "output": ".work/base.o" },
+    { "name": "opengeo", "src": "geo", "output": ".work/geo.o" }
+  ],
+  "applications": [
+    { "name": "openapp", "src": "app", "output": ".work/openapp", "entry": "app/main.php", "libraries": ["openbase", "opengeo"] }
+  ]
+}

@@ -1,0 +1,8 @@
+<?php
+namespace L;
+function g(): \Generator { yield 1; }
+---
+<?php
+foreach (L\g() as $x) echo $x;
+---
+refused: a generator

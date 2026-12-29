@@ -1,0 +1,8 @@
+<?php
+namespace L;
+#[\AllowDynamicProperties] class A { public array $l = []; public ?A $n = null; } function f(A $a): string { $a->dyn = 1; $a->dyn .= "z"; $a->l["x"]["y"] = 3; $a->l["x"]["y"]++; $a->n ??= new A; $a->n->l[] = 7; return $a->dyn . \json_encode($a->l) . \count($a->n->l); }
+---
+<?php
+class B extends L\A {} echo L\f(new L\A), L\f(new B);
+---
+1z{"x":{"y":4}}11z{"x":{"y":4}}1

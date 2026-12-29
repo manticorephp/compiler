@@ -1,0 +1,103 @@
+Node(app-one):209:base-secret:app-hook/base-hook
+Node(two):2:base-secret:base-hook
+Square of Node(three):16:base-secret:base-hook
+418
+<Node(app-one)> <Square of Node(three)>
+Sealed6Sealed6 1
+4 4 app-one,two,three,s
+node Node(app-one) AppNode; named tag Tag; other  ArrayObject; other  int
+base boom app-extra 7
+base from lib e 7
+other DomainException dom
+fine 4
+Base\BaseError through 7
+up 5
+53 53
+53|0.5|n1|p,q,z|Low
+Cannot assign string to reference held by property Base\Bag::$count of type int
+106|1.5|n1|p,q,z|Low
+Typed property Base\Bag::$late must not be accessed before initialization
+late 3
+Typed property Base\Bag::$late must not be accessed before initialization
+3 1
+Cannot modify readonly property Base\Bag::$id
+gone 11 0
+collected
+107|1.5|cloned|p,q,z,only-c|Low / 106|1.5|n1|p,q,z|Low
+truegone 13 0
+truegone 14 0
+false
+oak 1|0.5|none|1|High 9 High
+bool(true)
+bool(false)
+oak/red three8/red four12/red
+users(1,2)#2 admins(adm,3)#2 plain()
+users(1)#1+users(1,2)#2 admins(1)#1+admins(1,2)#2 plain(1)+plain(1,2)
+1_!users User User; A1-!admins Admin Admin; 1_!plain Base\Plain Base\Plain; 1_!none Base\Model Base\Model
+1_!plain Base\Plain Base\Plain plain(5)
+Admin User users(0,2)#2 users(1,2)#2 Admin admins(0,1)#2
+bool(true)
+bool(false)
+bool(true)
+18 {"User":0,"Admin":0,"Base\\Plain":0}
+HighLow High 2
+enum(Base\Level::High)
+enum(Base\Kind::B)
+bool(true)
+NULL
+high
+77 is not a valid backing value for enum Base\Level
+12 ab,cd NULL
+34
+6 6,7 15
+12 84
+-8 16
+32153 invoked 4
+3,2,1 1,4,9
+1,2
+4
+3ndflt 4yhere 5ndflt
+object(Base\Bag)#8 (8) {
+  ["count"]=>
+  int(106)
+  ["ratio"]=>
+  float(1.5)
+  ["note"]=>
+  string(2) "n1"
+  ["items"]=>
+  array(3) {
+    [0]=>
+    string(1) "p"
+    [1]=>
+    string(1) "q"
+    [2]=>
+    string(1) "z"
+  }
+  ["level"]=>
+  enum(Base\Level::Low)
+  ["peer"]=>
+  NULL
+  ["any"]=>
+  int(3)
+  ["late"]=>
+  uninitialized(int)
+  ["id"]=>
+  int(1)
+}
+object(Base\Sealed)#19 (4) {
+  ["next":protected]=>
+  NULL
+  ["weight":protected]=>
+  int(1)
+  ["label"]=>
+  string(4) "dump"
+  ["n"]=>
+  int(5)
+}
+AppSquare Object
+(
+    [next:protected] => 
+    [weight:protected] => 1
+    [label] => three
+    [side:protected] => 7
+)

@@ -1,0 +1,32 @@
+<?php
+namespace L;
+enum Suit: string { case H = 'h'; case S = 's'; const D = self::H; public static function pick(int $i): self { return self::cases()[$i]; } public function label(): string { return \ucfirst(\strtolower($this->name)) . $this->value; } }
+class Reg { public static int $n = 1; protected static array $m = []; private static ?Reg $me = null; public static ?string $s = null; public static float $f = 1.5; public static Suit $suit = Suit::S;
+ const A = 'a' . 'b'; const L = [1, 2, self::A]; public const EN = Suit::H;
+ public function __construct(public readonly string $id = self::A, protected Suit $x = Suit::H, public array $opt = ['k' => [1, 2]]) {}
+ public static function get(): self { return self::$me ??= new self('single'); }
+ public static function put(string $k, mixed $v): int { self::$m[$k] = $v; self::$n++; static $calls = 0; return ++$calls; }
+ public static function dump(): string { return \json_encode(self::$m) . self::$n . (self::$s ?? 'null') . self::$f . self::$suit->label(); }
+ public function x(): Suit { return $this->x; } }
+---
+<?php
+use L\Reg; use L\Suit;
+class R2 extends Reg { public static function peek(): array { return self::$m; } }
+echo Reg::put('a', 1), R2::put('b', [2]), Reg::$n, count(R2::peek()), "\n"; Reg::$n = 100; Reg::$s = 'str'; Reg::$f += 1; Reg::$suit = Suit::from('h');
+echo Reg::dump(), ' ', Reg::get() === Reg::get() ? 'same' : 'diff', Reg::get()->id, "\n";
+$r = new Reg(); echo $r->id, $r->x()->label(), json_encode($r->opt), json_encode(Reg::L), Reg::EN->label(), Suit::D->name, Suit::pick(1)->name, "\n";
+$q = new R2(x: Suit::S, opt: []); echo $q->x()->name, $q->id, count($q->opt), "\n"; var_dump(Suit::tryFrom('zz'), $r == new Reg(), $r == $q, $r <=> new Reg());
+try { $r->id = 'z'; } catch (Error $e) { echo $e->getMessage(), "\n"; }
+echo match (Suit::pick(0)) { Suit::H => 'hearts', Suit::S => 'spades' }, "\n"; $ref = &Reg::$n; $ref++; echo Reg::dump(), "\n";
+---
+1232
+{"a":1,"b":[2]}100str2.5Hh samesingle
+abHh{"k":[1,2]}[1,2,"ab"]HhHS
+Sab0
+NULL
+bool(true)
+bool(false)
+int(0)
+Cannot modify readonly property L\Reg::$id
+hearts
+{"a":1,"b":[2]}101str2.5Hh

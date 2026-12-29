@@ -1,0 +1,32 @@
+<?php
+namespace L;
+class E extends \LogicException { private array $ctx = [];
+ public static function with(array $c): static { $e = new static('with ' . \count($c)); $e->ctx = $c; return $e; }
+ public function ctx(): array { return $this->ctx; }
+ public function shout(): string { return \strtoupper($this->message) . $this->code . \basename($this->file) . $this->line; } }
+function run(callable $f): string {
+  try { return 'ret ' . $f(); }
+  catch (E | \RuntimeException $e) { return \get_class($e) . ':' . $e->getMessage() . ':' . $e->getCode() . ':' . $e->getLine(); }
+  finally { echo "[fin]"; } }
+function wrap(callable $f): mixed { try { return $f(); } catch (\Throwable $t) { throw new E('wrapped', 7, $t); } }
+function dtor(object $o): void { unset($o); echo 'in '; }
+---
+<?php
+use L\E;
+class F extends E {}
+class X extends RuntimeException {}
+echo L\run(fn() => 5), "\n", L\run(function () { throw F::with([1, 2]); }), "\n", L\run(function () { throw new X('x', 3); }), "\n";
+try { L\run(function () { throw new DomainException('dom'); }); } catch (Exception $e) { echo get_class($e), $e->getMessage(), "\n"; }
+try { L\wrap(fn() => intdiv(1, 0)); } catch (E $e) { echo $e->getMessage(), $e->getCode(), get_class($e->getPrevious()), $e->getPrevious()->getMessage(), "\n"; }
+echo L\wrap(fn() => 'fine'), "\n"; $f = F::with(['k' => 1]); echo get_class($f), $f->ctx()['k'], $f->shout(), $f->getCode(), "\n";
+class D { public function __destruct() { echo 'dtor '; } }
+$d = new D(); L\dtor($d); unset($d); echo "end\n";
+---
+[fin]ret 5
+[fin]F:with 2:0:4
+[fin]X:x:3:5
+[fin]DomainExceptiondom
+wrapped7DivisionByZeroErrorDivision by zero
+fine
+F1WITH 10L.php40
+in dtor end

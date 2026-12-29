@@ -1,0 +1,13 @@
+<?php
+namespace L;
+class E extends \RuntimeException {}
+function a(): void { try { throw new \Exception('one'); } finally { throw new \LogicException('two'); } }
+function b(): void { try { throw new E('one'); } finally { throw new E('two'); } }
+---
+<?php
+class T { public function __destruct() { echo 'gone '; } }
+foreach (['L\a', 'L\b'] as $f) { $t = new T(); try { $f(); } catch (Exception $e) { echo $e->getMessage(), $e->getPrevious()->getMessage(), "\n"; } }
+---
+twoone
+gone twoone
+gone 

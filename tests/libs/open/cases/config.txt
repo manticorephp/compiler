@@ -1,0 +1,28 @@
+<?php
+namespace L;
+class Cfg { public int $n; public ?string $s = null; private const D = 5; public function dd(int $x = self::D): int { return $x; } protected array $d = ['a' => ['b' => 1]]; public readonly array $ro; public static array $reg = [];
+ public function __construct() { $this->ro = [1, 2]; }
+ public function uninit(): int { return $this->n; } public function typed(mixed $v): void { $this->n = $v; } public function ro(): void { $this->ro = []; }
+ public function get(string $k): mixed { $c = $this->d; foreach (\explode('.', $k) as $p) { if (!\is_array($c) || !isset($c[$p])) { return null; } $c = $c[$p]; } return $c; }
+ public function set(string $k, mixed $v): static { $p = &$this->d; foreach (\explode('.', $k) as $s) { if (!isset($p[$s])) { $p[$s] = []; } $p = &$p[$s]; } $p = $v; return $this; }
+ public static function reg(string $k, callable $f): void { static::$reg[$k][] = $f; } public static function fire(string $k, mixed ...$a): array { $o = []; foreach (self::$reg[$k] ?? [] as $f) { $o[] = $f(...$a); } return $o; } public function swap(self $o): void { [$this->n, $o->n] = [$o->n, $this->n]; $this->s ??= "def"; $this->s .= "x"; $this->n++; --$o->n; } }
+---
+<?php
+class C2 extends L\Cfg { public $z = 1; public function __get($k) { return "magic $k"; } function d() { return $this->d; } }
+$c = new C2; try { echo $c->uninit(); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+foreach (["12", "x", 1.0, null] as $v) { try { $c->typed($v); echo $c->n, "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; } }
+try { $c->ro(); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+echo $c->get('a.b'), json_encode($c->set('a.c.d', [5])->set('x', 'y')->d()), json_encode($c->get('q.r')), "\n";
+C2::reg('e', fn($a, $b) => $a + $b); C2::$reg['e'][] = fn($a, $b) => $b; unset(L\Cfg::$reg['e'][0]); echo json_encode(L\Cfg::fire('e', 3, 4)), count(C2::$reg['e']), "\n";
+$o = new L\Cfg; $o->n = 7; $c->n = 2; $r = &$c->n; $c->swap($o); echo $c->n, $r, $o->n, $c->s, "\n"; $r = 50; echo $c->uninit(), "\n";
+---
+Typed property L\Cfg::$n must not be accessed before initialization
+12
+Cannot assign string to property L\Cfg::$n of type int
+1
+Cannot assign null to property L\Cfg::$n of type int
+Cannot modify readonly property L\Cfg::$ro
+1{"a":{"b":1,"c":{"d":[5]}},"x":"y"}null
+[4]1
+881defx
+50

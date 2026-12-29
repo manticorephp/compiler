@@ -1,0 +1,8 @@
+<?php
+namespace L;
+class C { public int $a = 1; protected $b = 2; private $c = 3; public function m(int $x = 1): string { return "m$x"; } public static function s(string $x = "d"): string { return "s$x"; }  public function v(): array { return \get_object_vars($this); } }
+---
+<?php
+class D extends L\C { private $z = 9; } echo count((new L\C)->v()), count((new D)->v());
+---
+33

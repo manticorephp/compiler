@@ -1,0 +1,8 @@
+<?php
+namespace L;
+class H { public int $x { get => 5; } }
+---
+<?php
+echo (new L\H)->x;
+---
+refused: has hooks

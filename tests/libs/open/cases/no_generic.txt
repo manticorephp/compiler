@@ -1,0 +1,9 @@
+<?php
+namespace L;
+/** @template T */
+class Box { /** @param T $v */ public function __construct(private mixed $v) {} /** @return T */ public function get(): mixed { return $this->v; } }
+---
+<?php
+echo (new L\Box(3))->get();
+---
+refused: a generic class

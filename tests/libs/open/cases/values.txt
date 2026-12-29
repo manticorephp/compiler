@@ -1,0 +1,71 @@
+<?php
+namespace L;
+final class Money { public function __construct(public readonly int $c, public readonly string $cur = 'EUR') {} public function plus(Money $o): self { return new self($this->c + $o->c, $this->cur); } public function __toString(): string { return \sprintf('%d.%02d %s', \intdiv($this->c, 100), $this->c % 100, $this->cur); } public function with(int $c): static { $x = clone $this; return new static($c, $x->cur); } }
+class Coll { /** @var Money[] */ private array $items = []; private static int $made = 0;
+ public function __construct(Money ...$m) { $this->items = $m; self::$made++; }
+ public function add(Money $m): static { $this->items[] = $m; return $this; }
+ public function sort(?callable $by = null): static { \usort($this->items, $by ?? static fn(Money $a, Money $b): int => $a->c <=> $b->c); return $this; }
+ public function map(\Closure $f): array { return \array_map($f, $this->items); }
+ public function sum(): Money { return \array_reduce($this->items, fn(Money $a, Money $b): Money => $a->plus($b), new Money(0)); }
+ public function group(callable $k): array { $o = []; foreach ($this->items as $i) { $o[$k($i)][] = $i; } \ksort($o); return $o; }
+ public function first(): ?Money { return $this->items[0] ?? null; }
+ public static function made(): int { return self::$made; }
+ public function __clone(): void { self::$made += 10; }
+ public function fcc(): \Closure { return $this->sum(...); }
+}
+function walk(iterable $it): string { $s = ''; foreach ($it as $k => $v) { $s .= $k . '=' . $v . ';'; } return $s; }
+function pick(mixed $v): string { return match (true) { $v instanceof Money => 'money ' . $v, $v instanceof \Stringable => 'str ' . $v, \is_callable($v) => 'call ' . $v(), \is_array($v) => 'arr ' . \count($v), $v === null => 'null', default => \gettype($v) }; }
+function destr(array $p): string { [0 => $a, 'k' => ['x' => $b]] = $p; return $a . $b; }
+---
+<?php
+use L\{Money, Coll};
+class Vip extends Coll { public function first(): ?Money { return new Money(777); } }
+function gen() { yield 'a' => 1; yield 'b' => 2; return 3; }
+$c = new Coll(new Money(500), new Money(150)); $c->add(new Money(301, 'USD'))->sort();
+echo implode('|', $c->map(fn($m) => (string)$m)), ' ', $c->sum(), ' ', $c->first(), "\n";
+echo $c->sort(fn($a, $b) => $b->c <=> $a->c)->first(), ' ', implode(',', array_keys($c->group(fn($m) => $m->cur))), "\n";
+$d = clone $c; $d->add(new Money(1)); echo count($d->map(fn($x) => 1)), count($c->map(fn($x) => 1)), Coll::made(), "\n";
+$v = new Vip(new Money(5)); echo $v->first(), ' ', $v->fcc()(), ' ', Vip::made(), "\n";
+echo L\walk(gen()), L\walk([1, 'z' => 2]), L\walk(new ArrayObject(['q' => 9])), "\n";
+class S2 { public function __toString(): string { return 's2'; } }
+foreach ([new Money(3), new S2(), fn() => 'hi', [1, 2], null, 1.5, 'strlen2', new Coll()] as $x) echo L\pick($x), '|'; echo "\n";
+echo L\destr([7, 'k' => ['x' => 'y']]), "\n"; echo (new Money(9))->with(12), "\n";
+var_dump(new Money(5)); print_r($v); echo json_encode(new Money(5)), count([1]), "\n";
+echo serialize(new Money(5)), unserialize(serialize(new Money(6))), "\n"; var_dump(new Money(1) == new Money(1), $c < $d);
+$tm = new Money(1); try { $tm->c = 2; } catch (Error $e) { echo $e->getMessage(), "\n"; }
+$r = new ReflectionClass('L\Money'); echo $r->getShortName(), count($r->getProperties()), "\n"; $n = 'L\Money'; echo new $n(100), ' ', method_exists($n, 'plus') ? 'has' : 'no', "\n";
+---
+1.50 EUR|3.01 USD|5.00 EUR 9.51 EUR 1.50 EUR
+5.00 EUR EUR,USD
+4311
+7.77 EUR 0.05 EUR 12
+a=1;b=2;0=1;z=2;q=9;
+money 0.03 EUR|str s2|call hi|arr 2|null|double|string|object|
+7y
+0.12 EUR
+object(L\Money)#13 (2) {
+  ["c"]=>
+  int(5)
+  ["cur"]=>
+  string(3) "EUR"
+}
+Vip Object
+(
+    [items:L\Coll:private] => Array
+        (
+            [0] => L\Money Object
+                (
+                    [c] => 5
+                    [cur] => EUR
+                )
+
+        )
+
+)
+{"c":5,"cur":"EUR"}1
+O:7:"L\Money":2:{s:1:"c";i:5;s:3:"cur";s:3:"EUR";}0.06 EUR
+bool(true)
+bool(true)
+Cannot modify readonly property L\Money::$c
+Money2
+1.00 EUR has

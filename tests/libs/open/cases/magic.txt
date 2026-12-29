@@ -1,0 +1,24 @@
+<?php
+namespace L;
+class M { private array $d = []; public ?M $next = null;
+ public function __get(string $n): mixed { return $this->d[$n] ?? "no $n"; }
+ public function __set(string $n, mixed $v): void { $this->d[$n] = $v; }
+ public function __isset(string $n): bool { return isset($this->d[$n]); }
+ public function __unset(string $n): void { unset($this->d[$n]); }
+ public function __call(string $n, array $a): mixed { return $n . '(' . \implode(',', $a) . ')'; }
+ public static function __callStatic(string $n, array $a): mixed { return 'S' . $n . \count($a); }
+ public function __invoke(int $x): int { return $x * 2; }
+ public function self(): string { $this->foo = 5; $r = $this->foo . (isset($this->foo) ? 'Y' : 'N'); unset($this->foo); return $r . $this->foo . $this->undefinedM(1, 2) . (isset($this->foo) ? 'Y' : 'N'); }
+}
+function poke(M $m): string { $m->bar = 'b'; return $m->bar . $m->zip('q') . (isset($m->bar) ? 1 : 0) . ($m->next?->bar ?? 'nil') . $m(21) . M::stat(1, 2, 3); }
+---
+<?php
+use L\M;
+class N extends M { public function __get(string $n): mixed { return 'N' . parent::__get($n); } }
+echo (new M())->self(), ' ', (new N())->self(), ' ', L\poke(new M()), ' ', L\poke(new N()), "\n";
+$m = new N(); $m->next = new M(); $m->next->bar = 'inner'; echo L\poke($m), $m->x, $m->call(1), N::st(), "\n";
+echo implode(',', array_map(new M(), [1, 2])), "\n";
+---
+5Yno fooundefinedM(1,2)N N5YNno fooundefinedM(1,2)N bzip(q)1nil42Sstat3 Nbzip(q)1nil42Sstat3
+Nbzip(q)1inner42Sstat3Nno xcall(1)Sst0
+2,4

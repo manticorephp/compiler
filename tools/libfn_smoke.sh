@@ -53,14 +53,14 @@ done
 
 # ── what a native library cannot hold yet ─────────────────────────────────────
 mkdir -p "$WORK/cls/lib" "$WORK/cls/app"
-echo '<?php namespace C; class P { public function __construct(public int $x) {} } function mk(int $x): P { return new P($x); }' > "$WORK/cls/lib/p.php"
+echo '<?php namespace C; trait T { public function t(): int { return 1; } } class P { use T; public function __construct(public int $x) {} } function mk(int $x): P { return new P($x); }' > "$WORK/cls/lib/p.php"
 echo '<?php echo \C\mk(5)->x, "\n";' > "$WORK/cls/app/main.php"
 echo '{"libraries":[{"name":"c","src":"lib","output":"c.o"}],"applications":[{"name":"a","src":"app","entry":"app/main.php","output":"a","libraries":["c"]}]}' > "$WORK/cls/manticore.json"
 "$MC" build "$WORK/cls/manticore.json" > "$WORK/cls.log" 2>&1 || { fail "class library fallback"; tail -5 "$WORK/cls.log"; }
-grep -q "cannot hold classes yet; building the libraries with --backend=llvm" "$WORK/cls.log" || fail "the fallback names no reason"
+grep -q "a native library cannot hold a trait; building the libraries with --backend=llvm" "$WORK/cls.log" || fail "the fallback names no reason"
 [ "$("$WORK/cls/a" 2>&1)" = 5 ] || fail "the fallback application's output"
 before="$(cksum "$WORK/cls/c.o" "$WORK/cls/c.o.sig")"
-"$MC" build --backend=native "$WORK/cls/manticore.json" > "$WORK/cls2.log" 2>&1 && fail "--backend=native built a class library"
+"$MC" build --backend=native "$WORK/cls/manticore.json" > "$WORK/cls2.log" 2>&1 && fail "--backend=native built a library with a trait"
 [ "$before" = "$(cksum "$WORK/cls/c.o" "$WORK/cls/c.o.sig")" ] || fail "a refused build changed the old .o / .sig pair"
 
 if [ "$fails" -eq 0 ]; then echo "=== RESULT: libfn OK"; exit 0; fi

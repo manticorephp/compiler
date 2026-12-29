@@ -1,0 +1,33 @@
+<?php
+namespace L;
+interface Shape extends \JsonSerializable { public function name(): string; }
+abstract class Node2 { public ?Node2 $next = null; protected int $id = 0; private static int $seq = 0; public function __construct() { $this->id = ++self::$seq; } abstract protected function visit(int $d): string; public function walk(int $d = 0): string { return $this->visit($d) . ($this->next?->walk($d + 1) ?? '.'); } public function __toString(): string { return static::class . $this->id; } public function __clone() { $this->id += 100; } }
+final class Bag implements \IteratorAggregate, \ArrayAccess, \Countable { /** @var Shape[] */ private array $xs = []; public function add(Shape ...$s): self { foreach ($s as $x) { $this->xs[$x->name()] = $x; } return $this; } public function getIterator(): \Iterator { return new \ArrayIterator($this->xs); } public function offsetExists(mixed $o): bool { return isset($this->xs[$o]); } public function offsetGet(mixed $o): mixed { return $this->xs[$o] ?? null; } public function offsetSet(mixed $o, mixed $v): void { $this->xs[$o] = $v; } public function offsetUnset(mixed $o): void { unset($this->xs[$o]); } public function count(): int { return \count($this->xs); } }
+function show(mixed $x): string { return match (true) { $x instanceof Shape => 'shape:' . $x->name(), $x instanceof Node2 => "node:$x", $x instanceof \Closure => 'clo:' . $x(2), \is_object($x) => 'obj:' . \get_class($x), \is_array($x) => '[' . \implode(',', \array_map(show(...), $x)) . ']', default => \var_export($x, true) }; }
+function eq(mixed $a, mixed $b): string { return ($a == $b ? '=' : '!') . ($a === $b ? '=' : '!') . ($a <=> $b); }
+function sum(Bag $b): string { $o = ''; foreach ($b as $k => $s) { $o .= $k . '=' . \json_encode($s) . ';'; } return $o . \json_encode(['b' => $b['sq'], 'n' => $b['zz']]); }
+function link(Node2 $a, Node2 ...$r): Node2 { $c = $a; foreach ($r as $n) { $c->next = $n; $c = $n; } return $a; }
+function guard(callable $f): string { try { return 'r' . $f(); } catch (\DomainException $e) { return 'D' . $e->getMessage(); } finally { echo 'fin '; } }
+---
+<?php
+final class Sq implements L\Shape { const A = 1; public function __construct(public string $n, public int $v) {} public function name(): string { return $this->n; } public function jsonSerialize(): mixed { return ["v" => $this->v]; } } $qa = new Sq("A", 3); $qb = new Sq("B", 4);
+class Circ implements L\Shape { public $r = 2; function name(): string { return 'sq'; } function count(): int { return 1; } function jsonSerialize(): mixed { return $this; } }
+class Leaf extends L\Node2 { public $w = [1]; protected function visit(int $d): string { return "L$d"; } }
+class Two extends Leaf { public function __construct(private string $t) { parent::__construct(); } protected function visit(int $d): string { return $this->t . parent::visit($d); } }
+class Inv { function __invoke() { throw new DomainException('inv'); } }
+$b = (new L\Bag)->add($qa, $qb)->add(new Circ); echo L\sum($b), count($b), isset($b['A']) ? 'y' : 'n'; unset($b['A']); echo count($b), "\n";
+echo L\show([$qa, new Circ, new Leaf, fn($x) => $x * 3, new Inv, 1.5, null, 'q']), "\n";
+$n = L\link(new Leaf, new Two('t'), new Leaf); echo $n->walk(), ' ', $n, ' ', $n->next, "\n"; $c = clone $n->next; echo $c, "\n";
+echo L\eq(new Circ, new Circ), L\eq($b, $b), L\eq($qa, $qb), L\eq([1, new Circ], [1, new Circ]), "\n";
+echo L\guard(new Inv), L\guard('time') > 'r1' ? 'ok' : 'no', "\n";
+try { L\guard(fn() => throw new LengthException('len')); } catch (LogicException $e) { echo get_class($e), $e->getMessage(), $e->getLine(), "\n"; }
+$n = null; $c = null; echo "end\n";
+---
+A={"v":3};B={"v":4};sq={"r":2};{"b":{"r":2},"n":null}3y2
+[shape:A,shape:sq,node:Leaf1,clo:6,obj:Inv,1.5,NULL,'q']
+L0tL1L2. Leaf2 Two3
+Two103
+=!0==0!!-1=!0
+fin Dinvfin ok
+fin LengthExceptionlen12
+end

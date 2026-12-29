@@ -1,0 +1,15 @@
+<?php
+namespace L;
+class Cfg { public int $n = 3; public ?string $s = "a"; private int $p = 1; protected float $f = 1.0; public ?Cfg $c = null; public bool $b = false; public array $a = []; public int|string $u = 1; public function typed(mixed $v): string { $o = ""; try { $this->n = $v; } catch (\TypeError $e) { $o .= $e->getMessage(); } try { $this->p = $v; } catch (\TypeError $e) { $o .= $e->getMessage(); } try { $this->s = $v; } catch (\TypeError $e) { $o .= $e->getMessage(); } try { $this->f = $v; } catch (\TypeError $e) { $o .= $e->getMessage(); } try { $this->c = $v; } catch (\TypeError $e) { $o .= $e->getMessage(); } try { $this->b = $v; } catch (\TypeError $e) { $o .= $e->getMessage(); } try { $this->a = $v; } catch (\TypeError $e) { $o .= $e->getMessage(); } try { $this->u = $v; } catch (\TypeError $e) { $o .= $e->getMessage(); } return $o . \json_encode([$this->n, $this->p, $this->s, $this->f, $this->b, $this->a, $this->u]); } }
+---
+<?php
+class D extends L\Cfg {}
+foreach (["12", "x", 1.0, null, true, [1], new D] as $v) { echo (new D)->typed($v), "\n"; }
+---
+Cannot assign string to property L\Cfg::$c of type ?L\CfgCannot assign string to property L\Cfg::$a of type array[12,12,"12",12,true,[],"12"]
+Cannot assign string to property L\Cfg::$n of type intCannot assign string to property L\Cfg::$p of type intCannot assign string to property L\Cfg::$f of type floatCannot assign string to property L\Cfg::$c of type ?L\CfgCannot assign string to property L\Cfg::$a of type array[3,1,"x",1,true,[],"x"]
+Cannot assign float to property L\Cfg::$c of type ?L\CfgCannot assign float to property L\Cfg::$a of type array[1,1,"1",1,true,[],1]
+Cannot assign null to property L\Cfg::$n of type intCannot assign null to property L\Cfg::$p of type intCannot assign null to property L\Cfg::$f of type floatCannot assign null to property L\Cfg::$b of type boolCannot assign null to property L\Cfg::$a of type arrayCannot assign null to property L\Cfg::$u of type string|int[3,1,null,1,false,[],1]
+Cannot assign true to property L\Cfg::$c of type ?L\CfgCannot assign true to property L\Cfg::$a of type array[1,1,"1",1,true,[],1]
+Cannot assign array to property L\Cfg::$n of type intCannot assign array to property L\Cfg::$p of type intCannot assign array to property L\Cfg::$s of type ?stringCannot assign array to property L\Cfg::$f of type floatCannot assign array to property L\Cfg::$c of type ?L\CfgCannot assign array to property L\Cfg::$b of type boolCannot assign array to property L\Cfg::$u of type string|int[3,1,"a",1,false,[1],1]
+Cannot assign D to property L\Cfg::$n of type intCannot assign D to property L\Cfg::$p of type intCannot assign D to property L\Cfg::$s of type ?stringCannot assign D to property L\Cfg::$f of type floatCannot assign D to property L\Cfg::$b of type boolCannot assign D to property L\Cfg::$a of type arrayCannot assign D to property L\Cfg::$u of type string|int[3,1,"a",1,false,[],1]

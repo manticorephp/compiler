@@ -1,0 +1,9 @@
+<?php
+namespace L;
+class P { public int $n = 1; public array $xs = [1, 2]; public ?string $s = 'a';
+ public function &refless(): int { return $this->n; } }
+---
+<?php
+echo 1;
+---
+refused: returns by reference

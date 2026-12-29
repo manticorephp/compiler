@@ -1,0 +1,8 @@
+<?php
+namespace L;
+function f(): int { global $zz; return ++$zz; }
+---
+<?php
+$zz = 4; echo L\f(), $zz;
+---
+refused: global variable $zz

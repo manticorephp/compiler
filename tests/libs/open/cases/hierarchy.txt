@@ -1,0 +1,39 @@
+<?php
+namespace L;
+class Coll2 extends \ArrayObject { public function twice(): int { return \count($this) * 2; } }
+class Ex extends \InvalidArgumentException { public function __construct(string $m, public readonly array $extra = []) { parent::__construct($m, 5); } }
+class It implements \Iterator { private int $i = 0; public function __construct(private array $d) {} public function current(): mixed { return $this->d[$this->i]; } public function key(): mixed { return $this->i; } public function next(): void { ++$this->i; } public function rewind(): void { $this->i = 0; } public function valid(): bool { return isset($this->d[$this->i]); } }
+abstract class Node2 { protected ?Node2 $parent = null; /** @var Node2[] */ protected array $kids = []; protected static int $count = 0; public bool $seen = false;
+ public function add(Node2 $n): static { $n->parent = $this; $this->kids[] = $n; static::$count++; return $this; }
+ public function path(): string { return ($this->parent?->path() ?? '') . '/' . $this->name(); }
+ abstract public function name(): string;
+ public function visit(callable $f): void { $f($this); foreach ($this->kids as $k) { $k->visit($f); } $this->seen = true; }
+ public static function count(): int { return self::$count; } }
+function mk(string $m): never { throw new Ex($m, ['a' => 1]); }
+function tryit(\Closure $c): string { try { $c(); return 'none'; } catch (Ex $e) { return 'ex' . $e->getMessage() . $e->getCode() . \json_encode($e->extra); } catch (\TypeError $t) { return 'type'; } }
+function sumit(It $i): int { $t = 0; foreach ($i as $k => $v) { if ($v === 3) { continue; } if ($v === 9) { break; } $t += $k * $v; } return $t; }
+function nested(array $rows): array { foreach ($rows as &$r) { $r['n'] = ($r['n'] ?? 0) + 1; $r['tags'][] = 'new'; } unset($r); return $rows; }
+function cnt(): \Closure { $n = 0; return function (int $by = 1) use (&$n): int { return $n += $by; }; }
+---
+<?php
+use L\{Coll2, Ex, It, Node2};
+class A extends Node2 { public function __construct(private string $n) {} public function name(): string { return $this->n; } }
+class B extends A { public function name(): string { return strtoupper(parent::name()); } public function path(): string { return '<' . parent::path() . '>'; } }
+$c = new Coll2([1, 2, 3]); $c[] = 4; echo $c->twice(), count($c), $c[1], "\n";
+try { L\mk('boom'); } catch (InvalidArgumentException $e) { echo get_class($e), $e->getMessage(), $e->getCode(), $e->extra['a'], basename($e->getFile()), $e->getLine(), "\n"; }
+echo L\tryit(fn() => L\mk('q')), L\tryit(fn() => 1), L\tryit(function () { throw new TypeError("t"); }), "\n";
+echo L\sumit(new It([5, 6, 3, 7, 9, 100])), "\n"; foreach (new It(['x', 'y']) as $k => $v) echo $k, $v; echo "\n";
+$r = new A('root'); $b = new B('kid'); $r->add($b)->add(new A('z')); $b->add(new B('deep')); $names = []; $r->visit(function (Node2 $n) use (&$names) { $names[] = $n->path(); }); echo implode(' ', $names), Node2::count(), var_export($b->seen, true), "\n";
+echo json_encode(L\nested([['n' => 1, 'tags' => ['a']], []])), "\n"; $f = L\cnt(); $f(); $g = L\cnt(); echo $f(5), $g(), "\n";
+echo $r instanceof Node2 ? 'y' : 'n', is_subclass_of($b, 'L\Node2') ? 'y' : 'n', get_parent_class($r), "\n"; echo "end\n";
+---
+842
+L\Exboom51L.php12
+exq5{"a":1}nonetype
+27
+0x1y
+/root </root/KID> <</root/KID>/DEEP> /root/z3true
+[{"n":2,"tags":["a","new"]},{"n":1,"tags":["new"]}]
+61
+yyL\Node2
+end

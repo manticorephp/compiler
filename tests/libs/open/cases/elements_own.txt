@@ -1,0 +1,8 @@
+<?php
+namespace L;
+class A { private array $l = []; protected array $m = ["q" => ["r" => 1]]; public array $s = []; public function f(): string { $this->l["x"]["y"] = 3; $this->l["x"]["y"]++; $this->l["x"]["z"][] = 1; $this->m["q"]["r"] += 4; $this->m["q"]["r"]--; $this->m["w"][] = 1; $this->s["k"] ??= []; $this->s["k"][] = 5; $this->s["k"][0] .= "p"; unset($this->l["x"]["y"], $this->m["w"]); return \json_encode([$this->l, $this->m, $this->s]); } }
+---
+<?php
+class B extends L\A { public array $s = ["k" => [1]]; public function g() { $this->m["b"]["c"][] = 9; $this->s["k"]["h"]["i"] = 1; $r = $this->f(); $this->m["q"]["r"]++; return $r . json_encode($this->m); } } echo (new L\A)->f(), (new B)->g();
+---
+[{"x":{"z":[1]}},{"q":{"r":4}},{"k":["5p"]}][{"x":{"z":[1]}},{"q":{"r":4},"b":{"c":[9]}},{"k":{"0":"1p","h":{"i":1},"1":5}}]{"q":{"r":5},"b":{"c":[9]}}

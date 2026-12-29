@@ -420,6 +420,9 @@ echo
 echo "=== tools/libfn_smoke.sh (native library objects) ==="
 bash tools/libfn_smoke.sh > "$MC_LOGDIR/libfn.log" 2>&1 || class_rc=1
 tail -5 "$MC_LOGDIR/libfn.log"
+echo "=== tools/libopen_smoke.sh (native library classes the program extends) ==="
+bash tools/libopen_smoke.sh > "$MC_LOGDIR/libopen.log" 2>&1 || class_rc=1
+tail -5 "$MC_LOGDIR/libopen.log"
 
 # An entry app's own src files run at their require (lazy units), in the global scope.
 echo

@@ -1,0 +1,8 @@
+<?php
+namespace L;
+interface G2 { public function it(): iterable; } function f(G2 $g): int { $t = 0; foreach ($g->it() as $k => $v) { $t += $v; } return $t; }
+---
+<?php
+class A implements L\G2 { public function it(): iterable { yield 1; yield 2; } } class B implements L\G2 { public function it(): iterable { return [3, 4]; } } echo L\f(new A), L\f(new B);
+---
+37

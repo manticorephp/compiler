@@ -38,11 +38,11 @@ if ! "$MC" build "$FIX/manticore.json" > "$WORK/build.log" 2>&1; then
 fi
 
 # Symbol split: the library DEFINES, the application only references. This is
-# what proves the class really crossed as a link-time dependency instead of
-# being compiled twice.
-libsyms="$(nm -g "$WORK/acme.o" 2>/dev/null)"
-for sym in Acme.Point____construct Acme.Point__sum Acme_Point__sp_count; do
-    if ! printf '%s' "$libsyms" | grep -q "$sym"; then
+# what proves the bodies really crossed as a link-time dependency instead of
+# being compiled twice. (nm lists a hidden Mach-O global as `t`.)
+libsyms="$(nm "$WORK/acme.o" 2>/dev/null)"
+for sym in mclib_Acme_Point____construct mclib_Acme_Point__sum; do
+    if ! printf '%s' "$libsyms" | grep -Eq " [Tt] .*$sym"; then
         fail "library does not define $sym"
     fi
 done

@@ -1,0 +1,8 @@
+<?php
+namespace L;
+class A { public ?A $n = null; public int $c = 0; /** @var A[] */ public array $k = []; } function f(A $a): string { $a->n ??= new A; $a->n->c++; $a->n->c .= "1"; $a->k[] = new A; $a->k[0]->c = 5; $a->k[0]->k["z"] = $a; $a->n->n = $a->k[0]; return $a->n->c . $a->n->n->c . \count($a->k[0]->k); }
+---
+<?php
+$q = new L\A; echo L\f($q); $q->k = [];
+---
+1151
