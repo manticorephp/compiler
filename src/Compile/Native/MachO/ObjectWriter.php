@@ -175,8 +175,10 @@ final class ObjectWriter
         }
         $nExt = $n - $nLocal;
         foreach ($undef as $name => $_) {
-            $nlist[] = \pack('VCCvP', \strlen($strtab), 0x01, 0, 0, 0);
-            $strtab .= '_' . $name . "\0";
+            // (n_desc 0x40: N_WEAK_REF)
+            $plain = Target::plain($name);
+            $nlist[] = \pack('VCCvP', \strlen($strtab), 0x01, 0, $plain === $name ? 0 : 0x40, 0);
+            $strtab .= '_' . $plain . "\0";
             $symIdx[$name] = $n++;
         }
         $nUndef = $n - $nLocal - $nExt;

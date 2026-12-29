@@ -26,6 +26,8 @@ final class Program
     public int $instCount = 0;
     /** @var string[] the system libraries the program's FFI bindings name (`-l<name>` at the link) */
     public array $libs = [];
+    /** @var string[] the C symbols its `#[Ffi\Weak]` bindings reference: ld64 wants `-U` for one no library has */
+    public array $weak = [];
     /** @var array<string, string> NBE_EH_ASSERT messages, data symbol → bytes */
     public array $assertData = [];
     /** Names, files and inline scopes for the symbol table, DWARF and the crash trace (docs/design/native/debuginfo.md) */
@@ -299,8 +301,15 @@ final class Program
         $names = $lower->debugNames();
         /** @var string[] $libs */
         $libs = [];
+        /** @var string[] $weak */
+        $weak = [];
         foreach ($lower->ffiLibs as $l => $_) {
-            $libs[] = (string)$l;
+            $l = (string)$l;
+            if (Target::plain($l) !== $l) {
+                $weak[] = Target::plain($l);
+            } else {
+                $libs[] = $l;
+            }
         }
         $data = $lower->data;
         $ptrData = $lower->ptrData;
@@ -334,6 +343,7 @@ final class Program
         $p->debug->names = $names;
         $p->debug->unit = $unit;
         $p->libs = $libs;
+        $p->weak = $weak;
         MemTrace::mark('link done');
         self::emitObjects($p);
         MemTrace::mark('objects written');

@@ -2418,6 +2418,10 @@ trait LowerBuiltins
             // must not hold printed bytes back: the echo buffer goes out first
             $this->call(Runtime::FLUSH, [], '');
         }
+        if ($fd->ffiWeak) {
+            $sym = Target::WEAK . $sym;
+            $this->ffiLibs[$sym] = true;
+        }
         if ($vfix >= 0) {
             // a C variadic: the trailing arguments as the platform passes them (Darwin arm64: stack slots)
             $d = $rt === 'void' ? -1 : ($rt === 'double' ? $this->f->newFvreg() : $this->f->newVreg());

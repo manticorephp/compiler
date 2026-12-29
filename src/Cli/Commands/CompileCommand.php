@@ -431,6 +431,9 @@ final class CompileCommand extends Command
         $strip = \Manticore\CompileArgs::$strip ? ' -Wl,-S -Wl,-x' : '';
         // the host's probed library paths are its own arch's: a foreign arch (Rosetta) links the SDK's by name
         $libFlags = $prog->libs === [] ? '' : ($arch !== $hostArch ? ' -l' . \implode(' -l', $prog->libs) : \Manticore\ffi_link_flags($prog->libs));
+        if ($os === 'darwin') {
+            $libFlags .= \Manticore\weak_undef_flags($prog->weak);
+        }
         $objs = '';
         foreach ($prog->objectPaths as $o) {
             $objs .= ' ' . \escapeshellarg($o);

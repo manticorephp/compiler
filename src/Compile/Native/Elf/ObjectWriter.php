@@ -185,8 +185,9 @@ final class ObjectWriter
             }
         }
         foreach ($undef as $name => $_) {
-            $syms[] = \pack('VCCvPP', \strlen($strtab), 0x10, 0, 0, 0, 0);
-            $strtab .= $name . "\0";
+            $plain = Target::plain($name);
+            $syms[] = \pack('VCCvPP', \strlen($strtab), $plain === $name ? 0x10 : 0x20, 0, 0, 0, 0);
+            $strtab .= $plain . "\0";
             $symIdx[$name] = $n++;
         }
 

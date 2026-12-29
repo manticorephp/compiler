@@ -22,9 +22,22 @@ final class Target
         self::$x64 = $on;
     }
 
+    /**
+     * Prefix of an external symbol an `#[Ffi\\Weak]` binding references: a weak undefined symbol, 0 when no linked library
+     * has it (an older ICU).
+     */
+    public const WEAK = 'weak:';
+
+    /** `$sym` without {@see WEAK}. */
+    public static function plain(string $sym): string
+    {
+        return \str_starts_with($sym, self::WEAK) ? \substr($sym, \strlen(self::WEAK)) : $sym;
+    }
+
     /** Object-file name of a global symbol: Mach-O prefixes `_`, ELF does not. */
     public static function sym(string $name): string
     {
+        $name = self::plain($name);
         return self::$linux ? $name : '_' . $name;
     }
 

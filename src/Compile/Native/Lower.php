@@ -187,7 +187,7 @@ final class Lower
     private int $retWord = -1;
     /** @var array<string, FunctionDef> PHP name → `#[Symbol]` binding, called straight into the C symbol */
     private array $ffi = [];
-    /** @var array<string, bool> the `#[Ffi\Library]` names of the bindings this program calls (linked as `-l<name>`) */
+    /** @var array<string, bool> the `#[Ffi\Library]` names of the bindings this program calls (linked as `-l<name>`), and the {@see Target::WEAK} symbols of its weak ones */
     public array $ffiLibs = [];
     /** @var array<string, FunctionDef> native builtin → its scalar parameters ({@see BI_PARAMS}): php's names and types */
     private array $builtinSigs = [];
