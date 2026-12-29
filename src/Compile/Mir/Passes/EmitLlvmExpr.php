@@ -1624,7 +1624,11 @@ trait EmitLlvmExpr
         $out .= "  %anum = call i1 @__mir_cell_numeric(i64 %a)\n";
         $out .= "  %bnum = call i1 @__mir_cell_numeric(i64 %b)\n";
         $out .= "  %bothnum = and i1 %anum, %bnum\n";
-        $out .= "  br i1 %bothnum, label %fcmp, label %strcmp\n";
+        $out .= "  br i1 %bothnum, label %nstr, label %strcmp\n";
+        $out .= "nstr:\n";
+        $out .= "  %npa = and i64 %a, 281474976710655\n  %nppa = inttoptr i64 %npa to ptr\n";
+        $out .= "  %npb = and i64 %b, 281474976710655\n  %nppb = inttoptr i64 %npb to ptr\n";
+        $out .= "  %nc = call i64 @__mir_num_str_cmp(ptr %nppa, ptr %nppb)\n  ret i64 %nc\n";
         $out .= "strcmp:\n";
         $out .= "  %ppa = call ptr @__manticore_tagged_to_str(i64 %a)\n";
         $out .= "  %ppb = call ptr @__manticore_tagged_to_str(i64 %b)\n";
@@ -1810,6 +1814,158 @@ trait EmitLlvmExpr
         return $out;
     }
 
+    /**
+     * `__mir_num_str_cmp(a, b) -> i64` (-1/0/1): php's `<=>` on two strings already
+     * known to be NUMERIC (`zendi_smart_str_compare`). Two that fit an int compare as
+     * ints, since a double of each rounds past 2^53. An int against an integer past
+     * int64 is decided by that one's sign. Anything else compares as doubles, and where
+     * those are equal though the values may not be, two integers past int64 on the same
+     * side or two of the same infinity, as BYTES.
+     *
+     * `__mir_num_str_int(s, lv) -> i64` reads one: 0 = an int, stored in `lv`; 1 / -1 =
+     * an integer above / below int64; 2 = a float. php's `_is_numeric_string_ex` stops
+     * reading at 20 digits, so a number that long is an integer past int64 even with a
+     * fraction behind it.
+     */
+    private function numericStrCompareRuntime(): string
+    {
+        $out  = '
+define i64 @__mir_num_str_int(ptr %s, ptr %lv) {
+entry:
+  br label %ws
+ws:
+  %p = phi ptr [ %s, %entry ], [ %p1, %wsn ]
+  %c = load i8, ptr %p
+  %w0 = icmp eq i8 %c, 32
+  %w1 = sub i8 %c, 9
+  %w2 = icmp ult i8 %w1, 5
+  %isw = or i1 %w0, %w2
+  br i1 %isw, label %wsn, label %sgn
+wsn:
+  %p1 = getelementptr inbounds i8, ptr %p, i64 1
+  br label %ws
+sgn:
+  %neg = icmp eq i8 %c, 45
+  %pos = icmp eq i8 %c, 43
+  %sg = or i1 %neg, %pos
+  %p2 = getelementptr inbounds i8, ptr %p, i64 1
+  %q = select i1 %sg, ptr %p2, ptr %p
+  br label %zeros
+zeros:
+  %z = phi ptr [ %q, %sgn ], [ %z1, %zn ]
+  %zc = load i8, ptr %z
+  %isz = icmp eq i8 %zc, 48
+  br i1 %isz, label %zn, label %digs
+zn:
+  %z1 = getelementptr inbounds i8, ptr %z, i64 1
+  br label %zeros
+digs:
+  %d = phi ptr [ %z, %zeros ], [ %d1, %more ]
+  %n = phi i64 [ 0, %zeros ], [ %n1, %more ]
+  %v = phi i64 [ 0, %zeros ], [ %v1, %more ]
+  %dc = load i8, ptr %d
+  %dv = sub i8 %dc, 48
+  %isd = icmp ult i8 %dv, 10
+  br i1 %isd, label %more, label %stop
+more:
+  %d1 = getelementptr inbounds i8, ptr %d, i64 1
+  %n1 = add i64 %n, 1
+  %v10 = mul i64 %v, 10
+  %dx = zext i8 %dv to i64
+  %v1 = add i64 %v10, %dx
+  %long = icmp uge i64 %n1, 20
+  br i1 %long, label %over, label %digs
+stop:
+  %dot = icmp eq i8 %dc, 46
+  %lc = or i8 %dc, 32
+  %exp = icmp eq i8 %lc, 101
+  %fl = or i1 %dot, %exp
+  br i1 %fl, label %float, label %len
+len:
+  %n19 = icmp eq i64 %n, 19
+  %top = icmp slt i64 %v, 0
+  %edge = and i1 %n19, %top
+  br i1 %edge, label %min, label %int
+min:
+  %ismin = icmp eq i64 %v, -9223372036854775808
+  %end = icmp eq i8 %dc, 0
+  %m1 = and i1 %ismin, %neg
+  %m2 = and i1 %m1, %end
+  br i1 %m2, label %int, label %over
+int:
+  %nv = sub i64 0, %v
+  %iv = select i1 %neg, i64 %nv, i64 %v
+  store i64 %iv, ptr %lv
+  ret i64 0
+over:
+  %ov = select i1 %neg, i64 -1, i64 1
+  ret i64 %ov
+float:
+  ret i64 2
+}
+';
+        $out .= '
+define i64 @__mir_num_str_cmp(ptr %a, ptr %b) {
+entry:
+  %la = alloca i64
+  %lb = alloca i64
+  %ka = call i64 @__mir_num_str_int(ptr %a, ptr %la)
+  %kb = call i64 @__mir_num_str_int(ptr %b, ptr %lb)
+  %ia = icmp eq i64 %ka, 0
+  %ib = icmp eq i64 %kb, 0
+  %ii = and i1 %ia, %ib
+  br i1 %ii, label %ints, label %past
+ints:
+  %va = load i64, ptr %la
+  %vb = load i64, ptr %lb
+  %ilt = icmp slt i64 %va, %vb
+  %igt = icmp sgt i64 %va, %vb
+  %isel = zext i1 %igt to i64
+  %ires = select i1 %ilt, i64 -1, i64 %isel
+  ret i64 %ires
+past:
+  %fa = icmp eq i64 %ka, 2
+  %fb = icmp eq i64 %kb, 2
+  %anyf = or i1 %fa, %fb
+  br i1 %anyf, label %dbl, label %side
+side:
+  %same = icmp eq i64 %ka, %kb
+  br i1 %same, label %dbl, label %sign
+sign:
+  %sr = select i1 %ia, i64 %kb, i64 %ka
+  %sn = sub i64 0, %sr
+  %sres = select i1 %ia, i64 %sn, i64 %sr
+  ret i64 %sres
+dbl:
+  %da = call double @__mir_php_strtod(ptr %a, ptr null)
+  %db = call double @__mir_php_strtod(ptr %b, ptr null)
+  %deq = fcmp oeq double %da, %db
+  br i1 %deq, label %deqs, label %dne
+dne:
+  %dlt = fcmp olt double %da, %db
+  %dres = select i1 %dlt, i64 -1, i64 1
+  ret i64 %dres
+deqs:
+  %pinf = fcmp oeq double %da, 0x7FF0000000000000
+  %ninf = fcmp oeq double %da, 0xFFF0000000000000
+  %inf = or i1 %pinf, %ninf
+  %inexact = xor i1 %anyf, true
+  %tie = or i1 %inf, %inexact
+  br i1 %tie, label %bytes, label %equal
+equal:
+  ret i64 0
+bytes:
+  %c = call i64 @__mir_str_cmp(ptr %a, ptr %b)
+  %clt = icmp slt i64 %c, 0
+  %cgt = icmp sgt i64 %c, 0
+  %csel = zext i1 %cgt to i64
+  %cres = select i1 %clt, i64 -1, i64 %csel
+  ret i64 %cres
+}
+';
+        return $out;
+    }
+
     private function taggedEqRuntime(): string
     {
         $this->rt->needsStrcmp = true;
@@ -1847,6 +2003,8 @@ trait EmitLlvmExpr
         $out .= "yes:\n  ret i1 true\n";
         $out .= "no:\n  ret i1 false\n}\n";
 
+        $out .= $this->numericStrCompareRuntime();
+
         // isNumericCell(v) -> i1 : tag int/bool/null/float, OR a numeric string.
         $out .= "define i1 @__mir_cell_numeric(i64 %v) {\nentry:\n";
         $out .= "  %t = call i64 @__manticore_tag(i64 %v)\n";
@@ -1882,7 +2040,17 @@ trait EmitLlvmExpr
         $out .= "  %an = call i1 @__mir_cell_numeric(i64 %a)\n";
         $out .= "  %bn = call i1 @__mir_cell_numeric(i64 %b)\n";
         $out .= "  %bothnum = and i1 %an, %bn\n";
-        $out .= "  br i1 %bothnum, label %num, label %chkstr\n";
+        $out .= "  br i1 %bothnum, label %chknstr, label %chkstr\n";
+        // Two numeric strings: exact, where a double of each would round.
+        $out .= "chknstr:\n";
+        $out .= "  %nsa4 = icmp eq i64 %ta, 4\n  %nsb4 = icmp eq i64 %tb, 4\n";
+        $out .= "  %nboth = and i1 %nsa4, %nsb4\n";
+        $out .= "  br i1 %nboth, label %nstr, label %num\n";
+        $out .= "nstr:\n";
+        $out .= "  %npa = and i64 %a, 281474976710655\n  %nppa = inttoptr i64 %npa to ptr\n";
+        $out .= "  %npb = and i64 %b, 281474976710655\n  %nppb = inttoptr i64 %npb to ptr\n";
+        $out .= "  %nc = call i64 @__mir_num_str_cmp(ptr %nppa, ptr %nppb)\n";
+        $out .= "  %ne = icmp eq i64 %nc, 0\n  %nz = zext i1 %ne to i64\n  ret i64 %nz\n";
         $out .= "num:\n";
         $out .= "  %da = call double @__manticore_tagged_to_double(i64 %a)\n";
         $out .= "  %db = call double @__manticore_tagged_to_double(i64 %b)\n";
@@ -1976,9 +2144,8 @@ trait EmitLlvmExpr
         $out .= "chkb:\n  %bn = call i1 @__mir_is_numeric_str(ptr %b)\n";
         $out .= "  br i1 %bn, label %num, label %no\n";
         $out .= "num:\n";
-        $out .= "  %da = call double @__mir_php_strtod(ptr %a, ptr null)\n";
-        $out .= "  %db = call double @__mir_php_strtod(ptr %b, ptr null)\n";
-        $out .= "  %eq = fcmp oeq double %da, %db\n  ret i1 %eq\n";
+        $out .= "  %nc = call i64 @__mir_num_str_cmp(ptr %a, ptr %b)\n";
+        $out .= "  %eq = icmp eq i64 %nc, 0\n  ret i1 %eq\n";
         $out .= "yes:\n  ret i1 true\n";
         $out .= "no:\n  ret i1 false\n}\n";
 
@@ -1991,13 +2158,7 @@ trait EmitLlvmExpr
         $out .= "  %bn = call i1 @__mir_is_numeric_str(ptr %b)\n";
         $out .= "  br i1 %bn, label %num, label %bytes\n";
         $out .= "num:\n";
-        $out .= "  %da = call double @__mir_php_strtod(ptr %a, ptr null)\n";
-        $out .= "  %db = call double @__mir_php_strtod(ptr %b, ptr null)\n";
-        $out .= "  %lt = fcmp olt double %da, %db\n";
-        $out .= "  %gt = fcmp ogt double %da, %db\n";
-        $out .= "  %ltz = sext i1 %lt to i64\n";
-        $out .= "  %gtz = zext i1 %gt to i64\n";
-        $out .= "  %r = add i64 %ltz, %gtz\n  ret i64 %r\n";
+        $out .= "  %r = call i64 @__mir_num_str_cmp(ptr %a, ptr %b)\n  ret i64 %r\n";
         $out .= "bytes:\n";
         $out .= "  %c = call i64 @__mir_str_cmp(ptr %a, ptr %b)\n  ret i64 %c\n}\n";
         return $out;

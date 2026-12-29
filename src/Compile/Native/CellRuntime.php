@@ -57,6 +57,8 @@ final class CellRuntime
     public const MISSING = -1;
     /** bss value slot of `STR_NUM` (int value or float bits). ponytail: one slot, single thread; a 2-word return when LIR has one. */
     public const NUM = 'nrt_num';
+    /** bss slot beside {@see NUM}: 1 / -1 when `STR_NUM` read an integer above / below int64, else 0. */
+    public const NUM_SIDE = 'nrt_num_side';
     /** Lowered by {@see Lower}: class id → immortal class-name string (object type names in messages). */
     public const CNAME = 'nrt_cname';
     /** Lowered by {@see Lower}: object → its `__toString()` string (+1), 0 when the class has none or it threw (x28 set). */
@@ -475,12 +477,14 @@ final class CellRuntime
     /**
      * php's numeric-string reading (`_is_numeric_string_ex`): leading whitespace, sign, digits,
      * fraction, exponent, trailing whitespace. 0 non-numeric, 1 int, 2 float (+4 when garbage follows the
-     * number: leading-numeric); the value goes to {@see NUM}. Integer-only text that leaves int64 and every
+     * number: leading-numeric); the value goes to {@see NUM}, the side of an integer past int64 to
+     * {@see NUM_SIDE} (php stops at 20 digits, so there a fraction or exponent changes nothing). Integer-only text that leaves int64 and every
      * fraction / exponent read through libc `strtod` over the validated prefix (hex, inf, nan never reach it).
      */
     private function strNum(LirBuilder $b): void
     {
         $this->rt->bss[self::NUM] = 8;
+        $this->rt->bss[self::NUM_SIDE] = 8;
         $s = $b->param();
         $end = $b->op('add', $s, $b->ld($s, MemoryAbi::STRING_LEN_OFFSET));
         $p = $b->f->newVreg();
@@ -521,6 +525,7 @@ final class CellRuntime
         // acc accumulates NEGATIVELY so PHP_INT_MIN parses; ovf once it leaves int64.
         $acc = $b->k(0);
         $nd = $b->k(0);
+        $sig = $b->k(0);
         $ovf = $b->k(0);
         $dl = $b->block();
         $dTest = $b->block();
@@ -550,9 +555,29 @@ final class CellRuntime
         $b->at($dOvf);
         $b->mov($ovf, $b->k(1));
         $b->at($dNext);
+        // leading zeros do not count towards php's 20 digits
+        $dSig = $b->block();
+        $dStep = $b->block();
+        $b->cbr('eq', $b->op('orr', $acc, $ovf), 0, true, $dStep, $dSig);
+        $b->at($dSig);
+        $b->addi($sig, 1, $sig);
+        $b->at($dStep);
         $b->addi($p, 1, $p);
         $b->br($dl);
         $b->at($intDone);
+        // 2^63 fits an int only as PHP_INT_MIN with nothing behind it: php reads "-9223372036854775808 " as a float
+        $edge = $b->block();
+        $edgeNeg = $b->block();
+        $edgeOvf = $b->block();
+        $counted = $b->block();
+        $b->cbr('eq', $acc, $b->k(\PHP_INT_MIN), false, $edge, $counted);
+        $b->at($edge);
+        $b->cbr('ne', $neg, 0, true, $edgeNeg, $edgeOvf);
+        $b->at($edgeNeg);
+        $b->cbr('hs', $p, $end, false, $counted, $edgeOvf);
+        $b->at($edgeOvf);
+        $b->mov($ovf, $b->k(1));
+        $b->at($counted);
         $isf = $b->k(0);
         $nf = $b->k(0);
         $frac = $b->block();
@@ -639,6 +664,20 @@ final class CellRuntime
         $b->at($tlGarbage);
         $b->mov($lead, $b->k(4));
         $b->at($tlEnd);
+        $side = $b->k(0);
+        $past = $b->block();
+        $pastF = $b->block();
+        $pastSet = $b->block();
+        $sided = $b->block();
+        $b->cbr('eq', $ovf, 0, true, $sided, $past);
+        $b->at($past);
+        $b->cbr('eq', $isf, 0, true, $pastSet, $pastF);
+        $b->at($pastF);
+        $b->cbr('lt', $sig, 20, true, $sided, $pastSet);
+        $b->at($pastSet);
+        $b->op('sub', $b->op('sub', $b->k(1), $neg), $neg, $side);
+        $b->at($sided);
+        $b->st($side, $b->adr(self::NUM_SIDE), 0);
         $slot = $b->adr(self::NUM);
         $asF = $b->block();
         $asI = $b->block();
@@ -648,9 +687,6 @@ final class CellRuntime
         $store = $b->block();
         $b->cbr('ne', $neg, 0, true, $store, $pos);
         $b->at($pos);
-        $posOk = $b->block();
-        $b->cbr('eq', $acc, $b->k(\PHP_INT_MIN), false, $asF, $posOk);
-        $b->at($posOk);
         $b->emit(new LirOp('neg', $acc, [$acc]));
         $b->at($store);
         $b->st($acc, $slot, 0);
@@ -2145,13 +2181,20 @@ final class CellRuntime
         $b->ret($b->k($un));
     }
 
-    /** Two strings: both numeric → numeric compare, else bytes (memcmp, then length). */
+    /**
+     * Two strings, php's `zendi_smart_str_compare`: both numeric → numeric compare, else bytes (memcmp, then
+     * length). An int against an integer past int64 is decided by that one's side. Two past int64 on the same
+     * side, or two of the same infinity, whose doubles are equal compare as bytes: the doubles lost the difference.
+     */
     private function strStr(LirBuilder $b, int $x, int $y, bool $eq): void
     {
         $this->rt->bss[self::NUM] = 8;
         $slot = $b->adr(self::NUM);
+        $this->rt->bss[self::NUM_SIDE] = 8;
+        $sideSlot = $b->adr(self::NUM_SIDE);
         $rx = $b->call(self::STR_NUM, [$x]);
         $nx = $b->ld($slot, 0);
+        $sx = $b->ld($sideSlot, 0);
         $bytes = $b->block();
         $chkY = $b->block();
         $b->cbr('eq', $b->op('and', $rx, $b->k(4)), 0, true, $chkY, $bytes);
@@ -2161,12 +2204,47 @@ final class CellRuntime
         $b->at($chkY2);
         $ry = $b->call(self::STR_NUM, [$y]);
         $ny = $b->ld($slot, 0);
+        $sy = $b->ld($sideSlot, 0);
         $numer = $b->block();
         $c3 = $b->block();
         $b->cbr('eq', $ry, 0, true, $bytes, $c3);
         $b->at($c3);
         $b->cbr('ne', $b->op('and', $ry, $b->k(4)), 0, true, $bytes, $numer);
         $b->at($numer);
+        $plain = $b->block();
+        $xInt = $b->block();
+        $xFlt = $b->block();
+        $b->cbr('eq', $rx, 1, true, $xInt, $xFlt);
+        $b->at($xInt);
+        $yFlt = $b->block();
+        $yPast = $b->block();
+        $b->cbr('eq', $ry, 1, true, $plain, $yFlt);
+        $b->at($yFlt);
+        $b->cbr('eq', $sy, 0, true, $plain, $yPast);
+        $b->at($yPast);
+        $b->ret($eq ? $b->k(0) : $b->op('sub', $b->k(0), $sy));
+        $b->at($xFlt);
+        $yInt = $b->block();
+        $floats = $b->block();
+        $xPast = $b->block();
+        $b->cbr('eq', $ry, 1, true, $yInt, $floats);
+        $b->at($yInt);
+        $b->cbr('eq', $sx, 0, true, $plain, $xPast);
+        $b->at($xPast);
+        $b->ret($eq ? $b->k(0) : $sx);
+        $b->at($floats);
+        $tie = $b->block();
+        $finite = $b->block();
+        $lost = $b->block();
+        $b->cbr('eq', self::bitsF($b, $nx), self::bitsF($b, $ny), false, $tie, $plain);
+        $b->at($tie);
+        $inf = $b->k(0x7FF0000000000000);
+        $b->cbr('eq', $b->op('and', $nx, $inf), $inf, false, $bytes, $finite);
+        $b->at($finite);
+        $b->cbr('eq', $sx, 0, true, $plain, $lost);
+        $b->at($lost);
+        $b->cbr('eq', $sx, $sy, false, $bytes, $plain);
+        $b->at($plain);
         $this->numNum($b, $rx, $nx, $ry, $ny, $eq);
         $b->at($bytes);
         if ($eq) {
