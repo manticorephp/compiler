@@ -284,6 +284,24 @@ final class NativeLib
         }
     }
 
+    /**
+     * The bare `array` parameters of what a library exports, before anything is inferred: arrays of cells, as the program will
+     * pass them. Left open, the body's own stores would type them (`$a = [1]` into an `array &$a`).
+     */
+    public static function openParams(Module $m): void
+    {
+        foreach (self::$building ? $m->functions : [] as $fd) {
+            if (!self::owns($fd) || !\Manticore\Sig::isExported($m, $fd)) {
+                continue;
+            }
+            foreach ($fd->params as $p) {
+                if ($p->arrayHinted && !$p->variadic && !$p->nullHinted && !($p->default instanceof \Compile\Mir\NullConst) && $p->type->kind === Type::KIND_UNKNOWN) {
+                    $p->type = Type::assoc(Type::cell(), Type::cell());
+                }
+            }
+        }
+    }
+
     /** The adapter for `$rec`, noted as an import; `$scope`: the class it acts in. @param string[] $rec */
     public static function import(array $rec, string $scope = ''): string
     {

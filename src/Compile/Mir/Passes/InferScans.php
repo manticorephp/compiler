@@ -1980,8 +1980,12 @@ trait InferScans
         $this->rescanTouched = [];
         $this->rescanProps = [];
         $cand = [];                      // "fn#idx" → true
+        // A native library's caller is a program nobody has seen: its keys are the program's.
+        /** @var array<string, bool> $open */
+        $open = [];
         foreach ($module->functions as $fn) {
             if ($fn->isExtern || $fn->isPrelude) { continue; }
+            $exported = \Compile\Native\NativeLib::$building && self::exportedFn($module, $fn);
             $idx = 0;
             foreach ($fn->params as $p) {
                 $i = $idx;
@@ -1994,6 +1998,7 @@ trait InferScans
                 $k = $p->type->key;
                 if ($k !== null && $k->kind === Type::KIND_CELL) { continue; }
                 $cand[$fn->name . '#' . (string)$i] = true;
+                if ($exported) { $open['a|' . $fn->name . '#' . (string)$i] = true; }
             }
         }
         // The same question for a PROPERTY declared `@var T[]`: the slot the
@@ -2019,7 +2024,7 @@ trait InferScans
         }
         if (\count($cand) === 0 && \count($propCand) === 0) { return false; }
         /** @var array<int, array<string, bool>> $factsByFn */
-        $factsByFn = [];
+        $factsByFn = [$open];
         foreach ($module->functions as $fn) {
             if ($fn->isExtern) { continue; }
             $factsByFn[] = $this->extractDocListKeyFacts($fn);
@@ -5646,7 +5651,9 @@ trait InferScans
                     // Only while the param IS still that array: a later retype to a whole
                     // cell (a generator's by-ref param) shares the caller's SLOT instead,
                     // which the slot sink below widens.
-                    if (isset($this->byRefElemRetyped[$fname . '#' . (string)($offset + $i)]) && $p->type->isArray()) {
+                    // (a native library's was compiled as one: what its body stores there is not to be seen here)
+                    if ($p->type->isArray() && (isset($this->byRefElemRetyped[$fname . '#' . (string)($offset + $i)])
+                        || (isset(\Compile\Native\NativeLib::$from[$fname]) && ($p->type->element->kind ?? '') === Type::KIND_CELL))) {
                         // The callee's by-ref array became a cell-element one;
                         // the argument's buffer is that same buffer.
                         $this->refArrayArgSink($a, $elems, $props, $statics);

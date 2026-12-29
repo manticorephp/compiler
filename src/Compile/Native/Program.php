@@ -179,7 +179,6 @@ final class Program
                 if (!Lower::libraryOwns($fd)) {
                     continue;
                 }
-                $lower->libraryGate($fd);
             }
             if (isset($byWorker[$i])) {
                 $lower->releaseMir($fd);
@@ -193,6 +192,9 @@ final class Program
             try {
                 ClassTable::$open = NativeLib::$building;
                 ClassTable::$in = $fd->name;
+                if (NativeLib::$building) {
+                    $lower->libraryGate($fd);
+                }
                 $lf = $lower->lowerFunction($fd);
                 ClassTable::$open = false;
                 if (NativeLib::$building) {

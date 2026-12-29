@@ -2334,8 +2334,7 @@ trait LowerRefs
             $rc = $root->object->type->class ?? '';
             $pt = $this->ct->has($rc) && isset($this->ct->classes[$rc]->propertyTypes[$root->property]) ? ($this->trefDeclType($rc, $root->property) ?? $root->type) : $root->type;
             $scalar = [Type::KIND_INT, Type::KIND_FLOAT, Type::KIND_STRING, Type::KIND_BOOL];
-            if (\in_array($pt->kind, $scalar, true) && \in_array($p->type->kind, $scalar, true) && $pt->kind !== $p->type->kind
-                && !isset(Program::$tref[($root->object->type->class ?? '') . '::' . $root->property])) {
+            if (\in_array($pt->kind, $scalar, true) && \in_array($p->type->kind, $scalar, true) && $pt->kind !== $p->type->kind) {
                 // a typed scalar property bound by reference to a param of another scalar type: php refuses the
                 // binding (no coercion through a typed reference), the boundary's TypeError naming the value's type
                 return $this->refTypeRefused($root, $p, $ctx, $pi, $line);

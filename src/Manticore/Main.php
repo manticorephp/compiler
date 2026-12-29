@@ -6198,6 +6198,7 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         \Compile\Stats::step('LowerFromAst', $statT, \count($module->functions), \count($module->classes));
         if (CompileArgs::$backend === 'native') {
             \Compile\Native\Lower::nullArrayRefParams($module);
+            \Compile\Native\NativeLib::openParams($module);
         }
         // `if (is_int($x))` reads an unboxed copy of a cell $x ({@see NarrowScalarGuards}).
         $module = (new \Compile\Mir\Passes\NarrowScalarGuards())->run($module);
