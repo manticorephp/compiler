@@ -1743,7 +1743,8 @@ final class Ownership
     {
         $v = self::promotedInvoke($v);
         $t = $this->returnOwnershipType($v, $retType);
-        $tk = $t->kind;
+        // an object of one of several classes is a bare object pointer
+        $tk = $t->kind === Type::KIND_UNION ? Type::KIND_OBJ : $t->kind;
         $isArr = $t->isVec() || $t->isAssoc();
         if ($tk !== Type::KIND_OBJ && !$isArr && $tk !== Type::KIND_STRING && $tk !== Type::KIND_CLOSURE) { return false; }
         if ($tk === Type::KIND_OBJ) {
