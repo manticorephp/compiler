@@ -642,7 +642,9 @@ final class BuildCommand extends Command
                 $cacheKey = \Manticore\build_cache_key($sources, $paths, $output, true, [], "", $libStdlib);
                 if ($nat) {
                     $rc = CompileCommand::runNativeLibrary($sources, $paths, $output, false);
-                    if ($rc === 65 && !$explicit && CompileCommand::$refusal !== '') {
+                    if ($explicit && CompileCommand::$refusal !== '') {
+                        \Manticore\dprint("build: library '" . $name . "': " . CompileCommand::$refusal);
+                    } elseif ($rc === 65 && CompileCommand::$refusal !== '') {
                         \Manticore\dprint("build: library '" . $name . "': " . CompileCommand::$refusal . '; building the libraries with --backend=llvm');
                         \Manticore\CompileArgs::$exportTypes = true;
                         \Manticore\CompileArgs::$backend = $backend;

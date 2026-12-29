@@ -91,9 +91,6 @@ final class Program
         ObjectRuntime::$poison = \getenv('NBE_POOL_POISON') === '1';
         ObjectRuntime::$pool = \getenv('NBE_OBJ_POOL') !== '0';
         self::$check = \getenv('NBE_CHECK') === '1';
-        if (NativeLib::$linked) {
-            NativeLib::checkRuntime();
-        }
         ClassTable::widenNarrowSlots($module);
         ClassTable::grantInitMaps($module);
         \Compile\Mir\DynPropBags::grant($module);
@@ -136,6 +133,9 @@ final class Program
         $rt->shutdown = $lower->shutdownSym();
         $rt->exitUsed = Lower::$exitUsed;
         $lower->useTrace($module);
+        if (NativeLib::$linked) {
+            NativeLib::checkRuntime();
+        }
         if (NativeLib::$building) {
             NativeLib::reach($fns, new ClassTable($module));
         }

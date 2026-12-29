@@ -336,11 +336,12 @@ trait LowerImports
             if (!isset($this->data[$s]) && !isset($this->ptrData[$s]) && !isset($this->rwData[$s])) {
                 continue;
             }
-            if ($s === Runtime::EXIT_OBJ || $s === Runtime::EXIT_CODE) {
+            if ($s === Runtime::EXIT_OBJ || $s === Runtime::EXIT_CODE || $s === Runtime::NULL_STR) {
+                // (told by its address: one in the whole program)
                 unset($keep[$s]);
                 continue;
             }
-            if (\str_starts_with($s, 'nrt_') && !\str_starts_with($s, 'nrt_g_') && $s !== Runtime::NULL_STR) {
+            if (\str_starts_with($s, 'nrt_') && !\str_starts_with($s, 'nrt_g_')) {
                 throw new \RuntimeException('a native library cannot hold a table over the program\'s classes yet (' . $s . ')');
             }
             foreach ($this->relocs[$s] ?? [] as $to) {
@@ -384,5 +385,6 @@ trait LowerImports
         }
         $rt->exitUsed = true;
         $this->exitData();
+        $this->data[Runtime::NULL_STR] = Runtime::literal('');
     }
 }

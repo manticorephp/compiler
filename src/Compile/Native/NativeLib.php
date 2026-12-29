@@ -37,6 +37,12 @@ final class NativeLib
     public static array $raises = [];
     /** @var array<string, bool> per-program functions the libraries call: `cname`, `ocmp`, `tostr`, a `late` helper's symbol */
     public static array $needs = [];
+    /**
+     * Global functions the libraries' sources call. The front end loads a prelude body for the name a source calls, while an
+     * import names what that call became (`var_export` → `__mir_var_export`).
+     * @var array<string, bool>
+     */
+    public static array $calls = [];
     /** @var array<string, string> exported function → its native signature ({@see abi}); a program: as the `.sig` files say */
     public static array $abi = [];
     /** @var string[] the linked libraries' objects */
@@ -68,6 +74,7 @@ final class NativeLib
         self::$rt = [];
         self::$raises = [];
         self::$needs = [];
+        self::$calls = [];
         self::$abi = [];
         self::$from = [];
         self::$objects = [];
@@ -219,7 +226,8 @@ final class NativeLib
 
     /**
      * What inlined copies of the runtime's helpers depend on: a hash of the code generated for the helpers `$roots` reach.
-     * Computed on both sides, so a library of a compiler whose runtime differs is refused.
+     * Computed on both sides, so a library of a compiler whose runtime differs is refused (after {@see Lower::useExceptions}
+     * set the layouts; whether this compile traces crashes changes no inlined helper).
      * @param string[] $roots
      */
     public static function nabi(array $roots): string
@@ -229,11 +237,14 @@ final class NativeLib
         $rt->hasToString = true;
         $rt->dtorsThrow = true;
         $rt->exitUsed = true;
+        $trace = CrashTrace::$on;
+        CrashTrace::$on = false;
         $h = \hash_init('sha1');
         \hash_update($h, (string)\Compile\MemoryAbi::VERSION);
         foreach ($rt->functions($roots) as $f) {
             \hash_update($h, $f->symbol . "\n" . PartCache::encodeLir($f) . "\n");
         }
+        CrashTrace::$on = $trace;
         return \hash_final($h);
     }
 
@@ -253,7 +264,7 @@ final class NativeLib
         }
         $rt = self::names(self::$rt);
         return \Manticore\Sig::stringLists(['native' => [self::target(), self::nabi($rt)], 'imports' => $imports, 'rt' => $rt,
-            'raises' => self::names(self::$raises), 'needs' => self::names(self::$needs), 'signatures' => $abi]);
+            'raises' => self::names(self::$raises), 'needs' => self::names(self::$needs), 'calls' => self::names(self::$calls), 'signatures' => $abi]);
     }
 
     /** @param array<string, bool> $set @return string[] its keys, sorted */
@@ -293,6 +304,9 @@ final class NativeLib
         foreach (\Manticore\Sig::strListFromJson($json, 'needs') ?? [] as $s) {
             self::$needs[$s] = true;
         }
+        foreach (\Manticore\Sig::strListFromJson($json, 'calls') ?? [] as $s) {
+            self::$calls[$s] = true;
+        }
         foreach (\Manticore\Sig::strListFromJson($json, 'signatures') ?? [] as $s) {
             $cut = (int)\strpos($s, "\t");
             $fn = \substr($s, 0, $cut);
@@ -328,6 +342,9 @@ final class NativeLib
     {
         self::$roots = [];
         $out = '';
+        foreach (self::names(self::$calls) as $i => $n) {
+            $out .= 'use function ' . $n . ' as ' . self::PREFIX . 'c' . (string)$i . ";\n";
+        }
         \ksort(self::$imports);
         foreach (self::$imports as $n => $rec) {
             self::$roots[] = (string)$n;

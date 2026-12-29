@@ -333,6 +333,7 @@ trait LowerFns
             // is how fputcsv's element-consuming `$fields` reaches the caller.
             $fnp->cellArg = $this->paramCellArg($p) || isset($cellArgNames[$p->name]);
             $fnp->nullRejectHint = $p->nullRejectHint;
+            $fnp->nullHinted = $this->isNullableHint($p->typeHint);
             $params[] = $fnp;
         }
         $ext = new FunctionDef(

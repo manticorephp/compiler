@@ -2887,7 +2887,7 @@ final class CompileArgs
  */
 function apply_default_backend(): void
 {
-    // an explicit --backend stays: `compile --backend=native --emit-library` writes the `.sig` only
+    // `compile --emit-library` alone stays LLVM: it cannot fall back once the native backend refused what it cannot hold
     if (CompileArgs::$backend === '' && !CompileArgs::$emitLibrary) {
         CompileArgs::$backend = 'native';
     }
@@ -3918,7 +3918,7 @@ function build_compile_module(
         }
         // an object of an earlier LLVM build does not belong to this interface (its layouts may differ)
         if (file_exists($output)) { @\unlink($output); }
-        dprint("build: wrote " . $output . ".sig only: the native backend emits no library object yet");
+        dprint("build: wrote " . $output . ".sig only: native programs compile the stdlib from source");
         return 0;
     }
     /** @var string[] $undefTraps */

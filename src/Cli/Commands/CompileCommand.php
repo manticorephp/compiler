@@ -120,8 +120,14 @@ final class CompileCommand extends Command
         }
         if (\Manticore\CompileArgs::$backend === 'native' && \Manticore\CompileArgs::$emitLibrary) {
             // (the stdlib: programs compile it from source, its `.sig` is what they import)
-            return \Manticore\CompileArgs::$runtimeLibrary ? \Manticore\build_compile_module($sources, $output, true, [], '', false, $paths, true)
-                : self::runNativeLibrary($sources, $paths, $output, $this->noCache);
+            if (\Manticore\CompileArgs::$runtimeLibrary) {
+                return \Manticore\build_compile_module($sources, $output, true, [], '', false, $paths, true);
+            }
+            $rc = self::runNativeLibrary($sources, $paths, $output, $this->noCache);
+            if (self::$refusal !== '') {
+                \Manticore\dprint('compile: native library: ' . self::$refusal);
+            }
+            return $rc;
         }
         // Collect bundled-stdlib signatures here (native path: the libc file
         // bindings resolve to real syscalls). compile_via_mir consumes them via
@@ -365,7 +371,6 @@ final class CompileCommand extends Command
         $class = \Compile\Native\StdlibSource::classIn($sources);
         if ($class !== '') {
             self::$refusal = 'it declares ' . $class . ': a native library cannot hold classes yet';
-            \Manticore\dprint('compile: native library: ' . self::$refusal);
             return 65;
         }
         \Manticore\CompileArgs::$emitLibrary = true;
@@ -374,6 +379,11 @@ final class CompileCommand extends Command
         }
         \Compile\Native\NativeLib::reset();
         \Compile\Native\NativeLib::$building = true;
+        foreach ((new \Compile\Mir\PreludeDemand($sources))->called() as $n) {
+            if (!\str_contains($n, '\\')) {
+                \Compile\Native\NativeLib::$calls[$n] = true;
+            }
+        }
         $rc = self::nativeLibrary($sources, $paths, $output);
         \Compile\Native\NativeLib::reset();
         \Manticore\CompileArgs::$emitLibrary = false;
@@ -444,7 +454,9 @@ final class CompileCommand extends Command
             return 0;
         } catch (\RuntimeException $e) {
             self::$refusal = $e->getMessage();
-            \Manticore\dprint('compile: native library: ' . self::$refusal . (\getenv('MANTICORE_FE_TRACE') === '1' ? "\n" . $e->getTraceAsString() : ''));
+            if (\getenv('MANTICORE_FE_TRACE') === '1') {
+                \Manticore\dprint($e->getTraceAsString());
+            }
             return 65;
         } catch (\LogicException | \Error $e) {
             \Manticore\dprint('compile: internal compiler error: ' . $e->getMessage() . "\n" . $e->getTraceAsString());

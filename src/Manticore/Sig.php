@@ -819,7 +819,9 @@ final class Sig
     /** A pack crosses as its element's type, what `int ...$ns` spells. */
     private static function encodeParam(\Compile\Mir\Param $p): string
     {
-        return self::encodeType($p->variadic && $p->type->element !== null ? $p->type->element : $p->type);
+        $t = $p->variadic && $p->type->element !== null ? $p->type->element : $p->type;
+        // (a type keeps no null: the declaration's `?string` / `?C` must reach the importer, which rejects null for a bare one)
+        return ($p->nullHinted && ($t->kind === Type::KIND_STRING || $t->kind === Type::KIND_OBJ) ? '?' : '') . self::encodeType($t);
     }
 
     private static function emitFunction(FunctionDef $fn): string
@@ -849,7 +851,14 @@ final class Sig
             . ",\"refout\":" . ($p->refOut ? "true" : "false")
             . ",\"cellarg\":" . ($p->cellArg ? "true" : "false")
             . ",\"variadic\":" . ($p->variadic ? "true" : "false");
-        $def = self::encodeDefault($p->default);
+        // (an array crosses whole: null in its place read as "no array", a wrong value)
+        $def = $p->default === null ? '' : self::encodeValue($p->default);
+        if ($def === '' && $p->default !== null) {
+            if (\Compile\Native\NativeLib::$building) {
+                throw new \RuntimeException('a native library cannot hold a default of parameter $' . $p->name . ' that is no literal yet');
+            }
+            $def = self::encodeDefault($p->default);
+        }
         if ($def !== "") { $out = $out . ",\"default\":" . $def; }
         if ($p->nullRejectHint !== "") { $out = $out . ",\"nonnull\":" . self::jsonStr($p->nullRejectHint); }
         return $out . "}";
@@ -1350,6 +1359,7 @@ final class Sig
         $d = $p["default"];
         if (!\is_array($d)) { return null; }
         $k = (string)$d["k"];
+        if ($k === "arr") { return self::decodeValue($d, $span); }
         $v = (string)$d["v"];
         if ($k === "int")   { return new IntLiteral((int)$v, $span); }
         if ($k === "str")   { return new StringLiteral($v, $span); }

@@ -77,6 +77,15 @@ final class PreludeDemand
         }
     }
 
+    /** @return string[] every global function called, lowercase */
+    public function called(): array
+    {
+        $out = [];
+        foreach ($this->calls as $n => $_) { $out[] = (string)$n; }
+        \sort($out);
+        return $out;
+    }
+
     /** A global function CALL: `name(`, `\name(`. Not a definition, method or static call. */
     public function calls(string $name): bool
     {
