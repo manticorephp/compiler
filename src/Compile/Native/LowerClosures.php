@@ -1581,9 +1581,8 @@ trait LowerClosures
             }
             $d = $p->default;
             if ($d === null) {
-                if ($defaults !== []) {
-                    return null;
-                }
+                // (php: a default before a required parameter is none)
+                $defaults = [];
                 $req = $i + 1;
                 continue;
             }
