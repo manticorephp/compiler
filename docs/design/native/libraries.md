@@ -92,6 +92,18 @@ program compiles the stdlib functions it reaches from source). prelude/ and prel
   what it reaches needs, and the linker must drop the rest of the object (`-dead_strip`; ELF: a section per function).
 - No crash table: it would keep every function alive. A crash inside the stdlib shows the frames around it.
 
+Measured 2026-12-29, macOS arm64, no object cache (source / prebuilt / `--backend=llvm`):
+
+| | from source | prebuilt | LLVM |
+|---|---|---|---|
+| build the stdlib | – | 7.4 s, 518 MB, 7.4 MB object | 36.6 s, 671 MB, 9.7 MB object |
+| `bench/cases/json.php`: compile, size | 1.85 s, 299 KB | 1.21 s, 650 KB | 0.69 s, 279 KB |
+| `bench/cases/http_parse.php` | 2.63 s, 387 KB | 1.79 s, 1268 KB | 7.97 s, 8771 KB |
+| `examples/symfony-console` | 18.0 s, 532 MB, 22.7 MB | 13.0 s, 486 MB, 22.5 MB | 29.3 s, 848 MB, 30.0 MB |
+
+A small program grows by about 400 KB, the general configuration below. Run times are equal within the noise on 20 of
+`bench/cases`, except `http_parse` (0.86 s / 0.92 s).
+
 ## General configuration
 
 What a program otherwise chooses for itself takes its general form in a library and in a program linking one
