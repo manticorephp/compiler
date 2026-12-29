@@ -175,8 +175,8 @@ trait LowerImports
         $ps = $ctor !== '' && isset($this->callees[$ctor]) ? \array_slice($this->callees[$ctor]->params, 1) : [];
         $scope = $ctor !== '' && ($this->ct->classes[$n->class]->methodMeta['__construct']->visibility ?? 'public') !== 'public' ? $this->scopeClass() : '';
         $d = $this->importCall('n', $c, $n->args, self::boundParams($ps), Type::obj($n->class), $n, $scope);
-        if ($this->ct->isA($n->class, 'Throwable')) {
-            // (built by the program's own code: its place is this site)
+        if ($this->f->file !== '' && $this->ct->isA($n->class, 'Throwable')) {
+            // (built by the program's own code: its place is this site; the stdlib's has none)
             $this->call(ObjectRuntime::EXC_SITE, [$d, $this->kInt($this->curLine), $this->fileLit()], '');
         }
         return $d;
@@ -478,7 +478,7 @@ trait LowerImports
     /** `$d` as `$method` returned it: an exception `new static` of {@see LibSource::add} made says this site, not the added method. */
     private function excSite(string $method, int $d, Type $t): int
     {
-        if (\str_starts_with($method, LibSource::ADDED . 'new_') && $this->ct->isA(\ltrim((string)$t->class, '\\'), 'Throwable')) {
+        if ($this->f->file !== '' && \str_starts_with($method, LibSource::ADDED . 'new_') && $this->ct->isA(\ltrim((string)$t->class, '\\'), 'Throwable')) {
             $this->call(ObjectRuntime::EXC_SITE, [$d, $this->kInt($this->curLine), $this->fileLit()], '');
         }
         return $d;

@@ -351,7 +351,7 @@ trait LowerExceptions
         if ($this->internalSyms === []) {
             $this->internalSyms['@'] = true;
             foreach ($this->callees as $name => $fd) {
-                if ($fd->isPrelude || StdlibSource::owns((string)$name) || isset(self::$dynHelpers[(string)$name]) || isset(self::$cellHelpers[(string)$name])) {
+                if ($fd->isPrelude || StdlibSource::owns((string)$name) || (NativeLib::$from[(string)$name] ?? ' ') === PrebuiltStdlib::path() || isset(self::$dynHelpers[(string)$name]) || isset(self::$cellHelpers[(string)$name])) {
                     $this->internalSyms[self::symbol((string)$name)] = true;
                 }
             }

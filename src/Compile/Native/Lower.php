@@ -1223,7 +1223,7 @@ final class Lower
         $this->cidDesc = [];
         // a stdlib / prelude/native body (or a method of such a class) has no user file: its frames print bare, as php's internal ones
         $cut = \strpos($fd->name, '__');
-        $internal = isset(StdlibSource::$internal['f:' . \strtolower($fd->name)])
+        $internal = PrebuiltStdlib::$building || isset(StdlibSource::$internal['f:' . \strtolower($fd->name)])
             || ($cut > 0 && isset(StdlibSource::$internal['c:' . \strtolower(\substr($fd->name, 0, $cut))]));
         // (what a library had the program make for it was thrown at the library's own line: {@see LowerImports::excSite})
         $this->f->file = $fd->isPrelude || $internal || \str_starts_with($fd->name, NativeLib::PREFIX) || \str_contains($fd->name, '__' . LibSource::ADDED) ? '' : ($fd->file !== '' ? $fd->file : $this->srcFile);
