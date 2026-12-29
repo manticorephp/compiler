@@ -88,6 +88,7 @@ final class Lower
     use LowerFibers;
     use LowerMerge;
     use LowerGenerators;
+    use LowerImports;
     use LowerObjects;
     use LowerRefl;
     use LowerRefs;
@@ -285,7 +286,7 @@ final class Lower
             if ($fd->ffiSymbol !== null) {
                 $this->ffi[$fd->name] = $fd;
             }
-            if (\in_array($fd->name, self::$dead, true) || isset(self::$refusedExterns[$fd->name])) {
+            if (\in_array($fd->name, self::$dead, true) || isset(self::$refusedExterns[$fd->name]) || isset(NativeLib::$from[$fd->name])) {
                 $this->callees[$fd->name] = $fd;
             }
         }
@@ -533,6 +534,15 @@ final class Lower
         $out = [];
         /** @var string[] $work */
         $work = ['__main'];
+        foreach (NativeLib::$roots as $r) {
+            // a library's exports; what the libraries this program links ask of it
+            $seen[$r] = true;
+            $work[] = $r;
+        }
+        if (NativeLib::$linked && isset($byName['__mc_finally_chain'])) {
+            $seen['__mc_finally_chain'] = true;
+            $work[] = '__mc_finally_chain';
+        }
         foreach ($ct->classes as $cd) {
             // a destructor that throws chains under what is pending (ObjectRuntime::MERGE)
             if (!$cd->isPreludeClass && $ct->resolve($cd->name, '__destruct') !== '' && isset($byName['__mc_finally_chain'])) {
@@ -584,6 +594,10 @@ final class Lower
                 // ponytail: a constructor-less allocation (reflection / unserialize by name) of a class only the stdlib
                 // `.sig` declares: its slots have no body here, the arm traps; demand the class's unit to compile it
                 $uninitDead[] = $name;
+                continue;
+            }
+            if ($fd->isExtern && isset(NativeLib::$from[$name])) {
+                // its body is in a linked library's object
                 continue;
             }
             if ($fd->isExtern && $fd->ffiSymbol === null) {
@@ -1005,6 +1019,7 @@ final class Lower
                 \fwrite(\STDERR, 'walk: ' . \implode(' <- ', $chain) . "\n");
             }
         }
+        self::$exitUsed = self::$exitUsed || NativeLib::general();
         self::$dead = \array_merge($arms, $uninitDead);
         self::cellTabCover($ct, $seen);
         return $out;

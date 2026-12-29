@@ -173,6 +173,7 @@ trait LowerCellObjects
      */
     private function cidSwitch(array $groups, int $cid, string $name, callable $arm, string $rk, int $d, LirBlock $join, ?LirBlock $default = null): void
     {
+        $this->closedWorld('an operation on an object of any class');
         \uasort($groups, static fn(array $a, array $b): int => \count($a) <=> \count($b));
         $last = $default === null ? \count($groups) - 1 : \count($groups);
         $j = 0;
@@ -443,6 +444,9 @@ trait LowerCellObjects
      */
     private function cellMethodCall(MethodCall_ $n, string $base = ''): int
     {
+        if (NativeLib::$building) {
+            return $this->importMethod($n);
+        }
         // the site's class: a cell, or the one class every target answers (the front end typed it so); void → a dropped cell
         $want = self::kind($n->type);
         $rk = $want === '' ? 'c' : $want;
@@ -1696,6 +1700,9 @@ trait LowerCellObjects
     /** Does any class of the program implement `$iface`? */
     private function anyClassIs(string $iface): bool
     {
+        if (NativeLib::$building) {
+            return true;
+        }
         foreach ($this->ct->classes as $k => $_) {
             if ($this->cellArmClass((string)$k) && $this->ct->isA((string)$k, $iface)) {
                 return true;

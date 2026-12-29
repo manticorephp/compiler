@@ -74,9 +74,10 @@ final class Sig
      * @param string[] $libs  native library names ('c' already dropped)
      * @param string[] $weak  C symbols declared extern_weak
      * @param array<string, int> $dynf  function => exported dynamic-call thunk shapes
+     * @param string $more  further keys, `,"key":…` ({@see \Compile\Native\NativeLib::sigKeys})
      */
     public static function emitModule(Module $module, array $libs = [],
-                                      array $weak = [], array $dynf = []): string
+                                      array $weak = [], array $dynf = [], string $more = ''): string
     {
         /** @var string[] $dynfList */
         $dynfList = [];
@@ -98,7 +99,7 @@ final class Sig
             . "],\"constants\":[" . self::emitGlobalConsts($module)
             . "],\"libs\":[" . self::jsonStrList($libs)
             . "],\"weak\":[" . self::jsonStrList($weak)
-            . "],\"dynf\":[" . self::jsonStrList($dynfList) . "]}\n";
+            . "],\"dynf\":[" . self::jsonStrList($dynfList) . "]" . $more . "}\n";
         return $out;
     }
 
@@ -141,6 +142,7 @@ final class Sig
         $out = '';
         $first = true;
         foreach ($module->typeDecls as $tname => $tdecl) {
+            if (self::internal('c:', (string)$tname)) { continue; }
             $body = self::emitType($module, $fnByName, $tname, $tdecl);
             if ($body === '') { continue; }
             if (!$first) { $out = $out . ','; }
@@ -579,7 +581,7 @@ final class Sig
         $first = true;
         foreach ($module->globalConstValues as $cname => $node) {
             $v = self::encodeValue($node);
-            if ($v === '') { continue; }
+            if ($v === '' || self::internal('k:', (string)$cname)) { continue; }
             if (!$first) { $out = $out . ','; }
             $first = false;
             $out = $out . "{\"n\":" . self::jsonStr((string)$cname) . ",\"v\":" . $v . "}";
@@ -699,6 +701,25 @@ final class Sig
         return $any ? $val : 0;
     }
 
+    /** A class / constant the native front end took from the stdlib's sources, not one the module declares. */
+    private static function internal(string $kind, string $name): bool
+    {
+        return isset(\Compile\Native\StdlibSource::$internal[$kind . \strtolower(\ltrim($name, '\\'))]);
+    }
+
+    /**
+     * `,"key":["…",…]` per list: additive keys for {@see emitModule}'s `$more`.
+     * @param array<string, string[]> $lists
+     */
+    public static function stringLists(array $lists): string
+    {
+        $out = '';
+        foreach ($lists as $k => $l) {
+            $out .= ',' . self::jsonStr((string)$k) . ':[' . self::jsonStrList($l) . ']';
+        }
+        return $out;
+    }
+
     /** A JSON list body (no brackets) of quoted strings. @param string[] $names */
     private static function jsonStrList(array $names): string
     {
@@ -752,7 +773,7 @@ final class Sig
     }
 
     /** @return string[]|null */
-    private static function strListFromJson(string $json, string $key): ?array
+    public static function strListFromJson(string $json, string $key): ?array
     {
         $data = self::decoded($json);
         if (!\is_array($data)) { return null; }
@@ -765,8 +786,12 @@ final class Sig
     }
 
     /** A function is exported iff it has a real body and is a public symbol. */
-    private static function isExported(Module $module, FunctionDef $fn): bool
+    public static function isExported(Module $module, FunctionDef $fn): bool
     {
+        // (a native library compiles the stdlib from source: not the library's own, nor are the trampolines of its classes;
+        // a clone for argument types is called by the library alone)
+        if (\Compile\Native\StdlibSource::owns($fn->name) || (\Compile\Native\NativeLib::$building
+            && (\str_contains($fn->name, '$') || \str_starts_with($fn->name, '__mc_') || \str_ends_with($fn->name, '__mc_defaults')))) { return false; }
         if ($fn->name === '__main') { return false; }
         if ($fn->isPrelude) { return false; }
         if ($fn->isExtern) { return false; }
@@ -791,6 +816,12 @@ final class Sig
         return self::encodeType($fn->returnType);
     }
 
+    /** A pack crosses as its element's type, what `int ...$ns` spells. */
+    private static function encodeParam(\Compile\Mir\Param $p): string
+    {
+        return self::encodeType($p->variadic && $p->type->element !== null ? $p->type->element : $p->type);
+    }
+
     private static function emitFunction(FunctionDef $fn): string
     {
         $out = "{\"name\":" . self::jsonStr($fn->name)
@@ -813,7 +844,7 @@ final class Sig
     private static function emitParam(\Compile\Mir\Param $p): string
     {
         $out = "{\"name\":" . self::jsonStr($p->name)
-            . ",\"type\":" . self::jsonStr(self::encodeType($p->type))
+            . ",\"type\":" . self::jsonStr(self::encodeParam($p))
             . ",\"byref\":" . ($p->byRef || $p->refPack ? "true" : "false")
             . ",\"refout\":" . ($p->refOut ? "true" : "false")
             . ",\"cellarg\":" . ($p->cellArg ? "true" : "false")

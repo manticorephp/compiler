@@ -292,6 +292,18 @@ final class StdlibSource
         return true;
     }
 
+    /** The first class, interface, trait or enum `$sources` declare at the top level, '' for none. @param string[] $sources */
+    public static function classIn(array $sources): string
+    {
+        $lib = new self($sources);
+        foreach ($lib->kind as $u => $k) {
+            if ($k === 'c') {
+                return ($lib->ns[$u] === '' ? '' : $lib->ns[$u] . '\\') . $lib->name[$u];
+            }
+        }
+        return '';
+    }
+
     /** A function (or class) unit is defined under bare lowercased name `$n`. */
     public function has(string $n, bool $global = false): bool
     {
@@ -443,7 +455,7 @@ final class StdlibSource
      * @param array<string, bool> $roots
      * @param array<string, bool> $own lowercased names the program declares
      * A native builtin ({@see Lower::BUILTIN_SET}) is lowered inline, so its stdlib twin is not a demand.
-     * @param array<string, bool> $taken out: `f:name` / `c:name` (namespace-qualified, lowercased) per unit taken
+     * @param array<string, bool> $taken out: `f:name` / `c:name` / `k:name` (namespace-qualified, lowercased) per unit taken
      */
     public function source(array $roots, array $own, array &$taken, bool $embedded = false): string
     {
@@ -528,9 +540,7 @@ final class StdlibSource
                 $blocks[$key] = $this->uses[$this->file[$u]];
             }
             $blocks[$key] .= $this->text[$u] . "\n";
-            if ($this->kind[$u] !== 'k') {
-                $taken[$this->kind[$u] . ':' . ($this->ns[$u] === '' ? '' : \strtolower($this->ns[$u]) . '\\') . $this->name[$u]] = true;
-            }
+            $taken[$this->kind[$u] . ':' . ($this->ns[$u] === '' ? '' : \strtolower($this->ns[$u]) . '\\') . $this->name[$u]] = true;
         }
         $out = "<?php\n";
         foreach ($blocks as $key => $body) {
@@ -800,6 +810,12 @@ final class StdlibSource
             /** @var array<string, bool> $taken */
             $taken = [];
             $unit = $lib->source($roots, $own, $taken, $embedded);
+            if (NativeLib::$linked) {
+                // (the libraries' adapters stand for the runtime: frames without a file, as the stdlib's)
+                foreach (NativeLib::$roots as $r) {
+                    $taken['f:' . $r] = true;
+                }
+            }
             self::$internal = $taken;
             \Compile\Mir\Passes\LowerFromAst::$internalFns = $taken;
             $dump = (string)\getenv('NBE_STDLIB_DUMP');
@@ -832,6 +848,9 @@ final class StdlibSource
             $module = \Manticore\lower_module($srcs, null, $pths);
             if ($module === null) {
                 return null;
+            }
+            if (NativeLib::$building) {
+                NativeLib::begin($module);
             }
             try {
                 $externs = Lower::externCallees($module);

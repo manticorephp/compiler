@@ -1426,7 +1426,8 @@ trait InferScans
             // types: narrowed to its static callers' shape it throws or crashes on any other. php resolves a
             // string callable by name, so a name spelled as a literal anywhere keeps the declared (erased) params: its
             // candidates stay in the scan but are forced to a conflict below, so a body-usage guess is withdrawn too.
-            $dynNamed = isset($this->dynNameLiterals($module)[\strtolower($fn->name)]);
+            // A library's own function is called by programs this scan does not see: its call sites here are not all of them.
+            $dynNamed = isset($this->dynNameLiterals($module)[\strtolower($fn->name)]) || self::exportedFn($module, $fn);
             $idx = 0;
             foreach ($fn->params as $p) {
                 // A prelude BY-REF array param must not be refined here — the
@@ -2196,6 +2197,12 @@ trait InferScans
         }
     }
 
+    /** A function a library exports: neither a class's, a `$mono$` clone nor a closure (those keep this module's call sites). */
+    private static function exportedFn(Module $module, FunctionDef $fn): bool
+    {
+        return $module->isLibraryModule && !\str_contains($fn->name, '$') && !\str_contains($fn->name, '__') && \Manticore\Sig::isExported($module, $fn);
+    }
+
     /**
      * Refine an UNTYPED by-ref param (`&$p` with no type hint → cell) to the
      * concrete type every call site passes. Only pointer-carrying types
@@ -2207,6 +2214,7 @@ trait InferScans
     {
         $cand = [];                      // "fn#idx" → true
         foreach ($module->functions as $fn) {
+            if (self::exportedFn($module, $fn)) { continue; }
             foreach ($this->extractRefParamCands($fn) as $ck => $unusedC) { $cand[$ck] = true; }
         }
         if (\count($cand) === 0) { return false; }

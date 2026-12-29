@@ -807,7 +807,7 @@ trait LowerRefs
         $sym = 'nrt_g_' . \substr(self::symbol(\ltrim($cell, '@')), 4);
         $this->rwData[$sym] ??= \pack('P', MemoryAbi::REF_TAG_MAGIC) . \pack('P', $cellKind ? MemoryAbi::CELL_NULL : 0) . \pack('P', MemoryAbi::REF_RC_STATIC)
             // a program with typed references: the source-list word (RefRuntime::T_SRC_OFFSET) a global bound to a typed property fills
-            . (Program::$tref !== [] ? \pack('P', 0) : '');
+            . (Program::typedBoxes() ? \pack('P', 0) : '');
         return $sym;
     }
 

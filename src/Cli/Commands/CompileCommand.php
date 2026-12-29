@@ -119,7 +119,9 @@ final class CompileCommand extends Command
             }
         }
         if (\Manticore\CompileArgs::$backend === 'native' && \Manticore\CompileArgs::$emitLibrary) {
-            return \Manticore\build_compile_module($sources, $output, true, [], '', !\Manticore\CompileArgs::$runtimeLibrary, $paths, true);
+            // (the stdlib: programs compile it from source, its `.sig` is what they import)
+            return \Manticore\CompileArgs::$runtimeLibrary ? \Manticore\build_compile_module($sources, $output, true, [], '', false, $paths, true)
+                : self::runNativeLibrary($sources, $paths, $output, $this->noCache);
         }
         // Collect bundled-stdlib signatures here (native path: the libc file
         // bindings resolve to real syscalls). compile_via_mir consumes them via
@@ -313,6 +315,142 @@ final class CompileCommand extends Command
         }
         return 0;
     }
+
+    /** Set the native backend up for `--os` / `--arch` (default: this host), `-g`, `-j` and the NBE_OFF passes; 0, or the exit code. */
+    public static function nativeTarget(): int
+    {
+        $nbeOff = \getenv('NBE_OFF');
+        if (\is_string($nbeOff) && $nbeOff !== '') {
+            foreach (\explode(',', $nbeOff) as $pass) {
+                \Compile\Native\Optimize::$off[$pass] = true;
+                \Compile\Native\Arm64\Isel::$noLeaf = $pass === 'leaf' || \Compile\Native\Arm64\Isel::$noLeaf;
+                \Compile\Native\X64\Isel::$noLeaf = \Compile\Native\Arm64\Isel::$noLeaf;
+            }
+        }
+        $os = \Manticore\CompileArgs::$targetOs === '' ? \strtolower(\Manticore\target_os_family()) : \Manticore\CompileArgs::$targetOs;
+        if ($os !== 'linux' && $os !== 'darwin') {
+            \Manticore\dprint('compile: --os must be linux or darwin');
+            return 64;
+        }
+        $arch = \Manticore\CompileArgs::$targetArch === '' ? \Manticore\host_arch() : \Manticore\CompileArgs::$targetArch;
+        if ($arch !== 'arm64' && $arch !== 'x86_64') {
+            \Manticore\dprint('compile: --arch must be arm64 or x86_64');
+            return 64;
+        }
+        \Compile\Native\Target::linux($os === 'linux');
+        \Compile\Native\Target::x64($arch === 'x86_64');
+        \Compile\Native\Debug::$full = \Manticore\CompileArgs::$debugInfo;
+        \Compile\Native\Program::$jobs = \Manticore\CompileArgs::$jobs === 0 ? \Manticore\host_jobs() : \Manticore\CompileArgs::$jobs;
+        return 0;
+    }
+
+    /** Why the last {@see runNativeLibrary} refused the library (exit code 65), '' when it is an error of the source itself. */
+    public static string $refusal = '';
+
+    /**
+     * A library with the native backend: `$output` (its own functions; docs/design/native/libraries.md) and `$output.sig`.
+     * The pair is replaced only once both are written.
+     *
+     * @param string[] $sources
+     * @param string[] $paths
+     */
+    public static function runNativeLibrary(array $sources, array $paths, string $output, bool $noCache): int
+    {
+        self::$refusal = '';
+        \Compile\Native\PartCache::$on = !$noCache && \getenv('NBE_CACHE') !== '0';
+        $rc = self::nativeTarget();
+        if ($rc !== 0) {
+            return $rc;
+        }
+        $class = \Compile\Native\StdlibSource::classIn($sources);
+        if ($class !== '') {
+            self::$refusal = 'it declares ' . $class . ': a native library cannot hold classes yet';
+            \Manticore\dprint('compile: native library: ' . self::$refusal);
+            return 65;
+        }
+        \Manticore\CompileArgs::$emitLibrary = true;
+        if (!\Manticore\import_stdlib_decls(false, false)) {
+            return 65;
+        }
+        \Compile\Native\NativeLib::reset();
+        \Compile\Native\NativeLib::$building = true;
+        $rc = self::nativeLibrary($sources, $paths, $output);
+        \Compile\Native\NativeLib::reset();
+        \Manticore\CompileArgs::$emitLibrary = false;
+        return $rc;
+    }
+
+    /**
+     * @param string[] $sources
+     * @param string[] $paths
+     */
+    private static function nativeLibrary(array $sources, array $paths, string $output): int
+    {
+        try {
+            $module = \Compile\Native\StdlibSource::frontEnd($sources, $paths);
+            if ($module === null) {
+                \Manticore\dprint('compile: front-end (parse/typeck/IR) returned null (rc=65)');
+                return 65;
+            }
+            /** @var array<string, bool> $libs */
+            $libs = [];
+            /** @var array<string, bool> $weak */
+            $weak = [];
+            foreach ($module->functions as $fn) {
+                if ($fn->ffiSymbol === null || $fn->isPrelude || \Compile\Native\StdlibSource::owns($fn->name)) {
+                    continue;
+                }
+                if ($fn->ffiLibrary !== '' && $fn->ffiLibrary !== 'c') {
+                    $libs[$fn->ffiLibrary] = true;
+                }
+                if ($fn->ffiWeak) {
+                    $weak[$fn->ffiSymbol] = true;
+                }
+            }
+            // (before the backend: it erases the module as it goes)
+            $sig = \Manticore\Sig::emitModule($module, \array_keys($libs), \array_keys($weak));
+            $asm = \Manticore\CompileArgs::$emitAsm;
+            \Compile\Native\Program::$keepInsts = $asm;
+            \Compile\Native\Program::$objects = false;
+            \Compile\Native\CrashTrace::$on = false;
+            \Compile\Native\Debug::$machoDwarf = true;
+            $prog = \Compile\Native\Program::build($module);
+            $text = $prog->text ?? \Compile\Native\Text::encode($prog->functions);
+            $sig = \substr($sig, 0, (int)\strrpos($sig, '}')) . \Compile\Native\NativeLib::sigKeys() . "}\n";
+            if ($asm) {
+                return \Manticore\write_file($output, \Compile\Native\Target::asm($prog->functions, $prog->data, $prog->bss, $prog->ptrData, $prog->rwData, $prog->relocs)) ? 0 : 73;
+            }
+            $tmp = $output . '.new';
+            if (\Compile\Native\Target::$linux) {
+                \Compile\Native\Elf\ObjectWriter::writeObject($tmp, $prog->functions, $prog->data, $prog->bss, $prog->ptrData, $prog->rwData, $prog->relocs, $prog->debug, $text, false, $prog->exported);
+            } else {
+                \Compile\Native\MachO\ObjectWriter::writeObject($tmp, $prog->functions, $prog->data, $prog->bss, $prog->ptrData, $prog->rwData, $prog->relocs, $prog->debug, $text, false, $prog->exported);
+            }
+            \Compile\Native\Program::finish();
+            if (!\Manticore\write_file($tmp . '.sig', $sig)) {
+                @\unlink($tmp);
+                @\unlink($tmp . '.sig');
+                \Manticore\dprint('compile: cannot write ' . $tmp . '.sig (rc=73)');
+                return 73;
+            }
+            // the old interface goes first: whatever stops this half-way leaves no `.sig` beside another build's object
+            if (\file_exists($output . '.sig')) {
+                @\unlink($output . '.sig');
+            }
+            if (!\rename($tmp, $output) || !\rename($tmp . '.sig', $output . '.sig')) {
+                \Manticore\dprint('compile: cannot write ' . $output . ' (rc=73)');
+                return 73;
+            }
+            return 0;
+        } catch (\RuntimeException $e) {
+            self::$refusal = $e->getMessage();
+            \Manticore\dprint('compile: native library: ' . self::$refusal . (\getenv('MANTICORE_FE_TRACE') === '1' ? "\n" . $e->getTraceAsString() : ''));
+            return 65;
+        } catch (\LogicException | \Error $e) {
+            \Manticore\dprint('compile: internal compiler error: ' . $e->getMessage() . "\n" . $e->getTraceAsString());
+            return 70;
+        }
+    }
     /**
      * `--backend=native`: MIR -> LIR -> linear scan -> arm64 / x86_64 -> Mach-O / ELF .o, no LLVM.
      * A Lower rejection is an error, never a fallback to LLVM. Also a manifest application's ({@see BuildCommand}),
@@ -324,36 +462,25 @@ final class CompileCommand extends Command
     public static function runNative(array $sources, array $paths, string $output, bool $noCache, string $linkFlags = ''): int
     {
         \Compile\Native\PartCache::$on = !$noCache && \getenv('NBE_CACHE') !== '0';
+        $adapters = \Compile\Native\NativeLib::adapters();
+        if ($adapters !== '') {
+            \array_unshift($sources, $adapters);
+            \array_unshift($paths, '');
+        }
         $module = \Compile\Native\StdlibSource::frontEnd($sources, $paths);
         if ($module === null) {
             \Manticore\dprint("compile: front-end (parse/typeck/IR) returned null (rc=65)");
             return 65;
         }
-        $nbeOff = \getenv('NBE_OFF');
-        if (\is_string($nbeOff) && $nbeOff !== '') {
-            foreach (\explode(',', $nbeOff) as $pass) {
-                \Compile\Native\Optimize::$off[$pass] = true;
-                \Compile\Native\Arm64\Isel::$noLeaf = $pass === 'leaf' || \Compile\Native\Arm64\Isel::$noLeaf;
-                \Compile\Native\X64\Isel::$noLeaf = \Compile\Native\Arm64\Isel::$noLeaf;
-            }
-        }
         $asm = \Manticore\CompileArgs::$emitAsm;
-        $os = \Manticore\CompileArgs::$targetOs === '' ? \strtolower(\Manticore\target_os_family()) : \Manticore\CompileArgs::$targetOs;
-        if ($os !== 'linux' && $os !== 'darwin') {
-            \Manticore\dprint('compile: --os must be linux or darwin');
-            return 64;
+        $rc = self::nativeTarget();
+        if ($rc !== 0) {
+            return $rc;
         }
         $hostArch = \Manticore\host_arch();
-        $arch = \Manticore\CompileArgs::$targetArch === '' ? $hostArch : \Manticore\CompileArgs::$targetArch;
-        if ($arch !== 'arm64' && $arch !== 'x86_64') {
-            \Manticore\dprint('compile: --arch must be arm64 or x86_64');
-            return 64;
-        }
-        \Compile\Native\Target::linux($os === 'linux');
-        \Compile\Native\Target::x64($arch === 'x86_64');
-        \Compile\Native\Debug::$full = \Manticore\CompileArgs::$debugInfo;
+        $os = \Compile\Native\Target::$linux ? 'linux' : 'darwin';
+        $arch = \Compile\Native\Target::$x64 ? 'x86_64' : 'arm64';
         \Compile\Native\CrashTrace::$on = true;
-        \Compile\Native\Program::$jobs = \Manticore\CompileArgs::$jobs === 0 ? \Manticore\host_jobs() : \Manticore\CompileArgs::$jobs;
         // Darwin links either arch (`cc -arch`, Rosetta runs x86_64); a foreign arch on Linux only writes the object
         $cross = $os !== \strtolower(\Manticore\target_os_family()) || ($os === 'linux' && $arch !== $hostArch);
         $objPath = $cross ? $output : $output . ($asm ? '.native.s' : '.native.o');
@@ -409,6 +536,12 @@ final class CompileCommand extends Command
             \Manticore\dprint('compile: internal compiler error: ' . $e->getMessage() . "\n" . $e->getTraceAsString());
             return 70;
         }
+        foreach (\Compile\Native\NativeLib::$libs as $l) {
+            if (!\in_array($l, $prog->libs, true)) {
+                $prog->libs[] = $l;
+            }
+        }
+        $prog->weak = \array_merge($prog->weak, \Compile\Native\NativeLib::$weak);
         if ($cross) {
             \Compile\Native\Program::finish();
             // the link happens elsewhere: the chunk objects (by name, linked from the output's directory) and the
@@ -416,6 +549,9 @@ final class CompileCommand extends Command
             $ld = '';
             foreach ($prog->objectPaths as $o) {
                 $ld .= \basename($o) . "\n";
+            }
+            foreach (\Compile\Native\NativeLib::$objects as $o) {
+                $ld .= \realpath($o) . "\n";
             }
             foreach ($prog->libs as $l) {
                 $ld .= '-l' . $l . "\n";
@@ -434,6 +570,9 @@ final class CompileCommand extends Command
             $libFlags .= \Manticore\weak_undef_flags($prog->weak);
         }
         $objs = '';
+        foreach (\Compile\Native\NativeLib::$objects as $o) {
+            $linkFlags .= ' ' . \escapeshellarg($o);
+        }
         foreach ($prog->objectPaths as $o) {
             $objs .= ' ' . \escapeshellarg($o);
         }

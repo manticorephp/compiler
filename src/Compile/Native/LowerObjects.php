@@ -129,7 +129,7 @@ trait LowerObjects
             $w = MemoryAbi::STRING_HEADER_SIZE;
         }
         $this->rwData[$sym] = \pack('P', MemoryAbi::REF_TAG_MAGIC) . \pack('P', $w) . \pack('P', MemoryAbi::REF_RC_STATIC)
-            . (Program::$tref !== [] ? \pack('P', 0) : '');
+            . (Program::typedBoxes() ? \pack('P', 0) : '');
         return $sym;
     }
 
@@ -1747,6 +1747,9 @@ trait LowerObjects
     private function newObj(NewObj $n): int
     {
         $c = $n->class;
+        if (NativeLib::$building && $this->ct->has($c)) {
+            return $this->importNew($n);
+        }
         if (!$this->ct->has($c)) {
             // a class this program does not have (prelude code behind a feature the program never enables: the lazy
             // ghosts' WeakMap): php's Error at the site, as an undeclared class is; an interface / enum: php's own Error
@@ -2681,6 +2684,9 @@ trait LowerObjects
 
     private function methodCall(MethodCall_ $n): int
     {
+        if (NativeLib::$building) {
+            return $this->importMethod($n);
+        }
         if ($n->object->type->kind === Type::KIND_OBJ && $n->object->type->class === 'Ffi\\Ptr' && !$this->ct->has('Ffi\\Ptr')) {
             // a pointer is its address natively (no class linked): `isNull()` / `offset(n)` inline, as LLVM's isPtrReceiver
             if (\strcasecmp($n->method, 'isNull') === 0 && $n->args === []) {
@@ -3167,6 +3173,7 @@ trait LowerObjects
      */
     private function cidIn(int $cid, array $ids, LirBlock $yes, LirBlock $no, array $hot = []): void
     {
+        $this->closedWorld('a test of an object\'s class');
         $ids = \array_values(\array_unique($ids));
         \sort($ids);
         if (\count($ids) > self::CID_INLINE) {
@@ -3209,6 +3216,7 @@ trait LowerObjects
      */
     private function dispatchFp(array $byFn, int $ncand, int $cid): int
     {
+        $this->closedWorld('a method call by class');
         /** @var array<int, string> $rows */
         $rows = [];
         foreach ($byFn as $fn => $ids) {
@@ -3339,6 +3347,9 @@ trait LowerObjects
     /** `C::m(args)` / `parent::m()` / `self::m()`: one resolved body (an instance one already has `$this` as its first arg). */
     private function staticCall(StaticCall_ $n): int
     {
+        if (NativeLib::$building) {
+            return $this->importStatic($n);
+        }
         if (self::enumBuiltin($n)) {
             return $this->enumStatic($n);
         }
@@ -3467,6 +3478,9 @@ trait LowerObjects
             // a call-site shim of a callable literal (`cb('strlen')`, `cb([$o, 'm'])`) is a string / array in php (#806)
             $shim = isset($this->module->callableShims[(string)$op->type->class]);
             return $this->kInt(!$shim && \strcasecmp(\ltrim($n->class, '\\'), 'Closure') === 0 ? 1 : 0);
+        }
+        if (NativeLib::$building && !$strict) {
+            return $this->importInstanceOf($n);
         }
         if ($op instanceof \Compile\Mir\LoadLocal && $op->type->kind === Type::KIND_CELL
             && ($this->localKind[$op->name] ?? '') === 'o' && isset($this->locals[$op->name])) {
@@ -5447,6 +5461,7 @@ trait LowerObjects
      */
     private function protoCall(Type $t, int $recv, string $m, array $args, array $live): int
     {
+        $this->closedWorld('a call of ' . $m . '() on ' . $t->toString());
         $route = $this->claimRoute($t, $m, $args);
         if ($route !== '') {
             // a reified receiver whose argument does not fit the binding's claim runs the origin's erased method
@@ -5866,6 +5881,9 @@ trait LowerObjects
     /** `count($o)` of a Countable object. */
     private function countObj(Node $a): int
     {
+        if (NativeLib::$building) {
+            return $this->importCall('m', 'count', [$a], [], Type::int_(), $a);
+        }
         $mark = \count($this->tmpV);
         $o = $this->expr($a);
         $this->holdIfFresh($a, $o);
@@ -5892,6 +5910,9 @@ trait LowerObjects
      */
     private function offsetCall(Node $obj, string $m, ?Node $key, ?Node $value, Type $want): int
     {
+        if (NativeLib::$building) {
+            return $this->importOffset($obj, $m, $key, $value, $want);
+        }
         $mark = \count($this->tmpV);
         $o = $this->expr($obj);
         $this->holdIfFresh($obj, $o);

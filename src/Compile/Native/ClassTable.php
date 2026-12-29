@@ -48,6 +48,9 @@ final class ClassTable
         foreach ($m->enums as $ed) {
             $this->closureId = \max($this->closureId, $ed->classId + 1);
         }
+        if (NativeLib::general()) {
+            $this->closureId = \Compile\MemoryAbi::CLASS_ID_LIMIT;
+        }
         foreach ($this->classes as $cd) {
             /** @var array<string, bool> $seen */
             $seen = [];

@@ -107,7 +107,12 @@ trait LowerExceptions
     public function useExceptions(Runtime $rt): void
     {
         $this->rt = $rt;
-        $rt->hasToString = $this->hasToString();
+        if (NativeLib::$building) {
+            // a class of the program linking the library may have either; its releases may run what forgets weak references
+            $this->hasDtors = true;
+            $rt->weakHook = NativeLib::OPEN;
+        }
+        $rt->hasToString = NativeLib::$building || $this->hasToString();
         $rt->dtorsThrow = $this->hasDtors;
         ObjectRuntime::$closureId = $this->ct->closureId;
         $both = $this->ct->has('Exception') && $this->ct->has('Error');
@@ -349,7 +354,7 @@ trait LowerExceptions
                 }
             }
         }
-        if (!isset($this->internalSyms[$sym]) || !$this->ct->has('Exception') || !$this->ct->has('Error')) {
+        if ((!isset($this->internalSyms[$sym]) && !\str_starts_with($sym, 'php_' . NativeLib::PREFIX)) || !$this->ct->has('Exception') || !$this->ct->has('Error')) {
             return $pad;
         }
         $ex = $this->ct->classes['Exception'];
@@ -1043,9 +1048,10 @@ trait LowerExceptions
     public function useTrace(\Compile\Mir\Module $m): void
     {
         $this->srcFile = $m->sourceFile;
-        $this->bt = $m->needsBacktrace;
+        // ponytail: a library's frames are missing from traces (libraries.md); its raise sites and calls keep no entries
+        $this->bt = $m->needsBacktrace && !NativeLib::$building;
         // an entry: {name, line, file} (32 bytes), and with frame objects {…, $this, the name it was stored beside} (64)
-        ObjectRuntime::$btShift = !$this->bt ? 4 : (\Compile\Debug::$btObjects ? 6 : 5);
+        ObjectRuntime::$btShift = NativeLib::general() ? 6 : (!$this->bt ? 4 : (\Compile\Debug::$btObjects ? 6 : 5));
         if (!$this->bt) {
             return;
         }
@@ -1192,7 +1198,7 @@ trait LowerExceptions
     private function btPassName(string $n): bool
     {
         // a generator's resume steps (`foreach`, Generator methods) and a fiber's entry steps are hops too
-        return isset(self::$thunks[$n]) || isset(self::$dynHelpers[$n]) || isset(self::$cellHelpers[$n]) || $n === self::DYN || $n === self::DYN_ARR || $n === self::DYN_ARR_REF || $n === '__nat_call_meth' || $n === self::MRES || $n === self::MMAGIC || $n === Routes::TRAV_ITER || $n === Routes::ITER_OF
+        return isset(self::$thunks[$n]) || \str_starts_with($n, NativeLib::PREFIX) || isset(self::$dynHelpers[$n]) || isset(self::$cellHelpers[$n]) || $n === self::DYN || $n === self::DYN_ARR || $n === self::DYN_ARR_REF || $n === '__nat_call_meth' || $n === self::MRES || $n === self::MMAGIC || $n === Routes::TRAV_ITER || $n === Routes::ITER_OF
             || \str_starts_with($n, '__nat_gen_') || \str_starts_with($n, 'Generator__')
             || $n === 'Fiber__enter' || $n === 'Fiber__natRun' || $n === 'Fiber__natCall' || $n === '__nat_fib_run';
     }
@@ -1662,7 +1668,11 @@ trait LowerExceptions
                 }
                 $arm = $this->f->newBlock();
                 $next = $this->f->newBlock();
-                $this->classTest($c->types, $cid, $arm, $next);
+                if (NativeLib::$building) {
+                    $this->importCatch($c->types, $exc, $arm, $next);
+                } else {
+                    $this->classTest($c->types, $cid, $arm, $next);
+                }
                 $this->start($arm);
                 $savedCaught = $this->caught;
                 $this->caught = $exc;

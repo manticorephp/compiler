@@ -36,6 +36,8 @@ final class Program
     public array $objectPaths = [];
     /** objects mode: every function of every object in link order, size and marks only: the crash table's input */
     public ?Text $index = null;
+    /** @var array<string, bool> a library's object: the symbols other objects call ({@see MachO\ObjectWriter::writeObject}) */
+    public array $exported = [];
     /** objects mode: the program object is one of several, its symbols private externals ({@see MachO\ObjectWriter::writeObject}) */
     public bool $shared = false;
 
@@ -60,6 +62,12 @@ final class Program
      */
     public static array $tref = [];
 
+    /** A reference box carries the source-list word ({@see RefRuntime::T_SRC_OFFSET}). */
+    public static function typedBoxes(): bool
+    {
+        return self::$tref !== [] || NativeLib::general();
+    }
+
     /**
      * By-ref functions that return a property or element slot by reference: the box they hand out is the slot's, which
      * holds a cell, so every caller reads it as one. Set by {@see Lower} (`trefScan`).
@@ -83,6 +91,9 @@ final class Program
         ObjectRuntime::$poison = \getenv('NBE_POOL_POISON') === '1';
         ObjectRuntime::$pool = \getenv('NBE_OBJ_POOL') !== '0';
         self::$check = \getenv('NBE_CHECK') === '1';
+        if (NativeLib::$linked) {
+            NativeLib::checkRuntime();
+        }
         ClassTable::widenNarrowSlots($module);
         ClassTable::grantInitMaps($module);
         \Compile\Mir\DynPropBags::grant($module);
@@ -97,7 +108,7 @@ final class Program
         $fns = Lower::reachable($module);
         \Compile\Stats::line('native reachable: ' . (string)\count($fns) . ' functions');
         MemTrace::mark('reachable', 'fns=' . (string)\count($fns));
-        self::$refCells = $module->hasRefCells || self::refForms($fns) || Lower::dynRefUsed($fns);
+        self::$refCells = NativeLib::general() || $module->hasRefCells || self::refForms($fns) || Lower::dynRefUsed($fns);
         $dump = (string)\getenv('NBE_MIR');
         if ($dump !== '') {
             // debug: the final MIR of every reachable function whose name contains $dump (`|` separates several; debugging.md)
@@ -117,11 +128,19 @@ final class Program
                 $rt->weakHook = Lower::symbol($wfd->name);
             }
         }
+        if (NativeLib::$linked) {
+            NativeLib::check($module);
+        }
         $lower = new Lower($fns, $module);
         $lower->useExceptions($rt);
         $rt->shutdown = $lower->shutdownSym();
         $rt->exitUsed = Lower::$exitUsed;
         $lower->useTrace($module);
+        if (NativeLib::$building) {
+            NativeLib::reach($fns, new ClassTable($module));
+        }
+        /** @var array<string, bool> $exports a library's */
+        $exports = NativeLib::$building ? \array_fill_keys(NativeLib::$roots, true) : [];
         /** @var LirFunc[] $lirs */
         $lirs = [];
         $tl = \hrtime(true);
@@ -131,7 +150,7 @@ final class Program
         // `__main` comes first and is lowered here before the fork, as in the serial order (later bodies read what
         // its static initialisation decided)
         // (NBE_REFUSE_ALL too: each worker notes its chunks' refusals and lowers on; the parent unions them, {@see lowerWorker})
-        $par = self::$jobs > 1 && \getenv('NBE_LOWER_PAR') !== '0' && self::lowerWorth($fns);
+        $par = !NativeLib::$building && self::$jobs > 1 && \getenv('NBE_LOWER_PAR') !== '0' && self::lowerWorth($fns);
         \Compile\Stats::line('native lowering: jobs=' . (string)self::$jobs . ($par ? ' (forked)' : ' (in process)'));
         /** @var array<int, LirFunc> $byWorker */
         $byWorker = [];
@@ -156,6 +175,12 @@ final class Program
             if (isset(Lower::$refusals[$fd->name])) {
                 continue;
             }
+            if (NativeLib::$building) {
+                if (!Lower::libraryOwns($fd)) {
+                    continue;
+                }
+                $lower->libraryGate($fd);
+            }
             if (isset($byWorker[$i])) {
                 $lower->releaseMir($fd);
                 if (isset($posChunk[$i])) {
@@ -167,6 +192,12 @@ final class Program
             }
             try {
                 $lf = $lower->lowerFunction($fd);
+                if (NativeLib::$building) {
+                    $lower->importCalls($lf);
+                    if (isset($exports[$fd->name])) {
+                        NativeLib::$abi[$fd->name] = NativeLib::abi($fd);
+                    }
+                }
                 if ($verify) {
                     CellVerify::check($lf);
                 }
@@ -239,6 +270,13 @@ final class Program
         // the callable analysis holds MIR nodes (millions of objects) its rounds no longer read
         CallableFlow::reset();
         MemTrace::mark('lowering done, before static inits');
+        if (NativeLib::$building) {
+            return self::library($lower, $lirs, $rt, $module);
+        }
+        if (NativeLib::$linked) {
+            $lower->linkLibraries($rt);
+            $rt->functions(\array_keys(NativeLib::$rt));
+        }
         $lower->staticInits($lirs);
         foreach ($lower->raisePartFunctions() as $rf) {
             $lirs[] = $rf;
@@ -346,6 +384,7 @@ final class Program
         $p->libs = $libs;
         $p->weak = $weak;
         MemTrace::mark('link done');
+        $p->shared = NativeLib::$linked;
         self::emitObjects($p);
         MemTrace::mark('objects written');
         return $p;
@@ -855,6 +894,74 @@ final class Program
     }
 
     /**
+     * A library's object: its own functions, the literals and static cells they name. The runtime's helpers are generated
+     * here to be inlined and judged only; the raise helpers and per-program functions are the linking program's.
+     * @param LirFunc[] $lirs
+     */
+    private static function library(Lower $lower, array $lirs, Runtime $rt, Module $module): self
+    {
+        foreach (Lower::runtimeRoots($lirs) as $s) {
+            NativeLib::$rt[$s] = true;
+        }
+        $rt->functions(\array_keys(NativeLib::$rt));
+        $rt->setDropTargets(NativeLib::OPEN);
+        $lower->libraryData($lirs, $rt);
+        foreach (NativeLib::$imports as $n => $rec) {
+            NativeLib::$leaving[Lower::symbol((string)$n)] = $rec[0] !== 'i';
+        }
+        foreach ([NativeLib::OPEN, CellRuntime::TOSTR, CellRuntime::OCMP] as $s) {
+            NativeLib::$leaving[$s] = true;
+        }
+        /** @var string[] $libs */
+        $libs = [];
+        /** @var string[] $weak */
+        $weak = [];
+        foreach ($lower->ffiLibs as $l => $_) {
+            $l = (string)$l;
+            if (Target::plain($l) !== $l) {
+                $weak[] = Target::plain($l);
+            } else {
+                $libs[] = $l;
+            }
+        }
+        $names = $lower->debugNames();
+        $p = self::link($lirs, $rt, $lower->data, false, $lower->ptrData, $lower->relocs, $lower->rwData);
+        $p->debug->names = $names;
+        $p->debug->unit = $module->sourceFile;
+        $p->libs = $libs;
+        $p->weak = $weak;
+        foreach (NativeLib::$abi as $fn => $_) {
+            $p->exported[Lower::symbol((string)$fn)] = true;
+        }
+        return $p;
+    }
+
+    /**
+     * The helpers a library may inline: a body naming what only the whole program holds (drop functions, the weak
+     * reference hook, a compiled function) stays the program's, called.
+     * @param LirFunc[] $lirs
+     * @return LirFunc[]
+     */
+    private static function openHelpers(array $lirs): array
+    {
+        /** @var LirFunc[] $out */
+        $out = [];
+        foreach ($lirs as $f) {
+            $ok = true;
+            foreach (\str_starts_with($f->symbol, '__nrt_') ? Skel::ops($f) : [] as $op) {
+                if ($op->sym === NativeLib::OPEN || \str_starts_with($op->sym, 'php_')) {
+                    $ok = false;
+                    break;
+                }
+            }
+            if ($ok) {
+                $out[] = $f;
+            }
+        }
+        return $out;
+    }
+
+    /**
      * Runtime helpers, EhVerify, optimization, selection for lowered functions `$lirs`.
      * `$assert` (NBE_EH_ASSERT=1): trap when x28 is set after a call judged nothrow.
      * @param LirFunc[] $lirs
@@ -880,7 +987,7 @@ final class Program
         }
         /** @var array<string, bool> $have */
         $have = [];
-        foreach ($rt->functions(\array_merge(Lower::runtimeRoots($lirs), [StdRuntime::START])) as $rf) {
+        foreach ($rt->functions(NativeLib::$building ? Lower::runtimeRoots($lirs) : \array_merge(Lower::runtimeRoots($lirs), \array_keys(NativeLib::$rt), [StdRuntime::START])) as $rf) {
             $lirs[] = $rf;
             $have[$rf->symbol] = true;
         }
@@ -888,7 +995,7 @@ final class Program
         $ctData = [];
         /** @var array<string, int> $ctBss */
         $ctBss = [];
-        if (CrashTrace::$on) {
+        if (CrashTrace::$on && !NativeLib::$building) {
             foreach (CrashTrace::functions(isset($rt->bss[ObjectRuntime::BT]), $ctData, $ctBss) as $cf) {
                 $lirs[] = $cf;
             }
@@ -926,7 +1033,7 @@ final class Program
         // what a parked body replays when its turn comes ({@see unpark})
         $leaves0 = $leaves;
         $exc = $assert || $rt->fibers || self::raises($lirs);
-        if ($exc) {
+        if ($exc && !NativeLib::$building) {
             foreach ($rt->functions([Runtime::UNCAUGHT]) as $rf) {
                 if (!isset($have[$rf->symbol])) {
                     $lirs[] = $rf;
@@ -949,6 +1056,9 @@ final class Program
                 $p->debug->files[$lf->symbol] = $lf->file;
             }
         }
+        if (NativeLib::$building) {
+            $lirs = self::openHelpers($lirs);
+        }
         $inl = new Inline($lirs, $leaves, $relocs);
         \Compile\Stats::line('native inline built');
         MemTrace::mark('inline built');
@@ -956,7 +1066,7 @@ final class Program
         $cache = Inline::$trace ? null : PartCache::open();
         // objects mode (docs/design/native/object-chunks.md): every function selected, one object per lowering chunk;
         // a chunk whose functions' keys all match a cached object takes it, its functions final from the start
-        self::$objOn = self::$objects && !self::$keepInsts;
+        self::$objOn = self::$objects && !self::$keepInsts && !NativeLib::$building;
         self::$wire = [];
         self::$exports = [];
         self::$members = [];
@@ -1028,7 +1138,8 @@ final class Program
         }
         if ($inline && !self::$objOn) {
             $all = $lirs;
-            $lirs = self::live($lirs, $relocs, self::$refs);
+            $lirs = self::live($lirs, $relocs, self::$refs, NativeLib::$building ? \array_map(Lower::symbol(...), NativeLib::$roots) : \array_map(
+                static fn(LirFunc $h): string => $h->symbol, NativeLib::$linked ? $rt->functions(\array_keys(NativeLib::$rt)) : []));
             self::$names = [];
             self::$refs = [];
             if ($cache !== null) {
@@ -1049,6 +1160,10 @@ final class Program
                 }
                 unset($all);
             }
+        }
+        if (NativeLib::$building) {
+            // the runtime's helpers were here to be inlined
+            $lirs = \array_values(\array_filter($lirs, static fn(LirFunc $lf): bool => \str_starts_with($lf->symbol, 'php_')));
         }
         /** @var LirFunc[] $todo the functions to select: no cache hit, or a hit that holds no machine code */
         $todo = [];
@@ -1131,6 +1246,14 @@ final class Program
             \fwrite(\STDERR, $line . "\n");
         }
         $init = StdRuntime::START;
+        if (NativeLib::$building) {
+            $p->data = $data;
+            $p->ptrData = $ptrData;
+            $p->relocs = $relocs;
+            $p->rwData = $rwData;
+            $p->instCount = $p->text !== null ? $p->text->insts : 0;
+            return $p;
+        }
         self::emitCode($p, 'main', InstList::of(Target::$x64 ? X64\Isel::mainStub($exc, $init) : Arm64\Isel::mainStub($exc, $init)));
         if ($rt->fibers) {
             foreach (FiberRuntime::code() as $sym => $code) {
@@ -2762,9 +2885,10 @@ final class Program
      * @param LirFunc[] $lirs
      * @param array<string, array<int, string>> $relocs
      * @param array<string, string[]> $refs
+     * @param string[] $roots what a library exports; what the linked libraries call
      * @return LirFunc[]
      */
-    private static function live(array $lirs, array $relocs, array $refs = []): array
+    private static function live(array $lirs, array $relocs, array $refs = [], array $roots = []): array
     {
         /** @var array<string, LirFunc> $by */
         $by = [];
@@ -2773,6 +2897,9 @@ final class Program
         }
         /** @var string[] $work */
         $work = [Lower::symbol('__main'), Runtime::FLUSH, Runtime::UNCAUGHT, CrashTrace::INIT, StdRuntime::START];
+        foreach ($roots as $s) {
+            $work[] = $s;
+        }
         foreach ($relocs as $at) {
             foreach ($at as $s) {
                 $work[] = $s;

@@ -102,7 +102,7 @@ final class RefRuntime
             $b->ret();
         } elseif ($name === self::NEW) {
             $v = $b->param();
-            $base = $b->call('malloc', [$b->k(Program::$tref !== [] ? MemoryAbi::REF_BOX_BYTES + 8 : MemoryAbi::REF_BOX_BYTES)]);
+            $base = $b->call('malloc', [$b->k(Program::typedBoxes() ? MemoryAbi::REF_BOX_BYTES + 8 : MemoryAbi::REF_BOX_BYTES)]);
             $b->st($b->k(MemoryAbi::REF_TAG_MAGIC), $base, 0);
             $d = $b->addi($base, -MemoryAbi::REF_MAGIC_OFFSET);
             $b->st($v, $d, MemoryAbi::REF_VALUE_OFFSET);
@@ -169,7 +169,7 @@ final class RefRuntime
         if ($sym !== '') {
             $b->call($sym, [$b->ld($d, MemoryAbi::REF_VALUE_OFFSET)], false);
         }
-        if (Program::$tref !== []) {
+        if (Program::typedBoxes()) {
             $typed = $b->block();
             $go = $b->block();
             $b->cbr('eq', $b->ld($d, MemoryAbi::REF_MAGIC_OFFSET), $b->k(self::TYPED_MAGIC), false, $typed, $go);

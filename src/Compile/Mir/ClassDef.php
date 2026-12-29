@@ -43,7 +43,7 @@ final class ClassDef
         $h = 0;
         $n = \strlen($fqn);
         for ($i = 0; $i < $n; $i = $i + 1) {
-            $h = ($h * 131 + \ord(\substr($fqn, $i, 1))) % 1000000000000037;
+            $h = ($h * 131 + \ord(\substr($fqn, $i, 1))) % \Compile\MemoryAbi::CLASS_ID_LIMIT;
         }
         if ($h === 0) { $h = 1; }
         return $h;

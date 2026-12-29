@@ -35,10 +35,11 @@ final class ObjectWriter
      * @param array<string, string> $ptrData symbol → bytes (.data.rel.ro)
      * @param array<string, string> $rwData symbol → bytes (.data)
      * @param array<string, array<int, string>> $relocs data symbol → byte offset → target symbol
+     * @param array<string, bool> $exports a library's object: functions other objects call, hidden globals under their own names
      */
     public static function writeObject(string $path, array $functions, array $data, array $bss = [],
                                        array $ptrData = [], array $rwData = [], array $relocs = [],
-                                       ?Debug $dbg = null, ?Text $t = null, bool $shared = false): void
+                                       ?Debug $dbg = null, ?Text $t = null, bool $shared = false, array $exports = []): void
     {
         $t ??= Text::encode($functions);
         $text = $t->bytes;
@@ -165,9 +166,9 @@ final class ObjectWriter
             }
         }
         $local = $dbg !== null && !$shared;
-        $names = $local ? $dbg->symbolNames(\array_keys($fns), $undef + ['main' => true]) : [];
+        $names = $local ? $dbg->symbolNames(\array_keys($fns), $undef + $exports + ['main' => true]) : [];
         foreach ($fns as $name => $o) {
-            if ($local && $name !== 'main') {
+            if ($local && $name !== 'main' && !isset($exports[$name])) {
                 $syms[] = \pack('VCCvPP', \strlen($strtab), 0x02, 0, self::TEXT, $o, $t->size[$name]);
                 $strtab .= $names[$name] . "\0";
                 $symIdx[$name] = $n++;
@@ -178,8 +179,8 @@ final class ObjectWriter
             $n = self::dataSyms($roOff, $data, $pdOff, $ptrData, $rwOff, $rwData, $bssOff, $bss, true, $strtab, $syms, $symIdx, $n);
         }
         foreach ($fns as $name => $o) {
-            if (!$local || $name === 'main') {
-                $syms[] = \pack('VCCvPP', \strlen($strtab), 0x12, $shared && $name !== 'main' ? 2 : 0, self::TEXT, $o, $t->size[$name]);
+            if (!$local || $name === 'main' || isset($exports[$name])) {
+                $syms[] = \pack('VCCvPP', \strlen($strtab), 0x12, ($shared || $exports !== []) && $name !== 'main' ? 2 : 0, self::TEXT, $o, $t->size[$name]);
                 $strtab .= $name . "\0";
                 $symIdx[$name] = $n++;
             }

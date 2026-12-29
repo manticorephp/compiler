@@ -33,10 +33,11 @@ final class ObjectWriter
      * @param array<string, string> $ptrData symbol → bytes (__DATA,__const)
      * @param array<string, string> $rwData symbol → bytes (__DATA,__data)
      * @param array<string, array<int, string>> $relocs data symbol → byte offset → target symbol
+     * @param array<string, bool> $exports a library's object: functions other objects call, private externals under their own names
      */
     public static function writeObject(string $path, array $functions, array $data, array $bss = [],
                                        array $ptrData = [], array $rwData = [], array $relocs = [],
-                                       ?Debug $dbg = null, ?Text $t = null, bool $shared = false): void
+                                       ?Debug $dbg = null, ?Text $t = null, bool $shared = false, array $exports = []): void
     {
         $t ??= Text::encode($functions);
         // `$shared` (docs/design/native/object-chunks.md): one of several objects of one program — every data and function
@@ -156,9 +157,9 @@ final class ObjectWriter
         }
         // functions: readable names, local (all but `main`) with a Debug; the mangled names, all external, without
         $local = $dbg !== null && !$shared;
-        $names = $local ? $dbg->symbolNames(\array_keys($fns), $undef + ['main' => true]) : [];
+        $names = $local ? $dbg->symbolNames(\array_keys($fns), $undef + $exports + ['main' => true]) : [];
         foreach ($fns as $name => $o) {
-            if ($local && $name !== 'main') {
+            if ($local && $name !== 'main' && !isset($exports[$name])) {
                 $nlist[] = \pack('VCCvP', \strlen($strtab), 0x0E, 1, 0, $o);
                 $strtab .= '_' . $names[$name] . "\0";
                 $symIdx[$name] = $n++;
@@ -167,8 +168,8 @@ final class ObjectWriter
         // (shared: the data symbols above are external too, so no symbol is local)
         $nLocal = $shared ? 0 : $n;
         foreach ($fns as $name => $o) {
-            if (!$local || $name === 'main') {
-                $nlist[] = \pack('VCCvP', \strlen($strtab), $shared && $name !== 'main' ? 0x1F : 0x0F, 1, 0, $o);
+            if (!$local || $name === 'main' || isset($exports[$name])) {
+                $nlist[] = \pack('VCCvP', \strlen($strtab), ($shared || $exports !== []) && $name !== 'main' ? 0x1F : 0x0F, 1, 0, $o);
                 $strtab .= '_' . $name . "\0";
                 $symIdx[$name] = $n++;
             }

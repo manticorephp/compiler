@@ -1252,6 +1252,9 @@ trait LowerBuiltins
      */
     private function instanceOfCell(Instanceof_ $n): int
     {
+        if (NativeLib::$building) {
+            return $this->importInstanceOf($n);
+        }
         $ids = $this->instanceIds($n->class);
         $c = $this->cellOf($n->operand);
         $own = $this->cellOwned($n->operand);
