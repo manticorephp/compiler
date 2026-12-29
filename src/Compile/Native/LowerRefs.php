@@ -1623,17 +1623,9 @@ trait LowerRefs
             }
             return $addr;
         }
-        $bc = $obj instanceof LoadLocal && self::kind($obj->type) === 'o' ? $this->objClass($obj) : '';
-        if ($bc !== '' && $this->ct->has($bc) && $this->ct->classes[$bc]->propertyOffset($p->property) < 0 && $this->ct->classes[$bc]->hasBag
-            && ($k === '' || $k === 'c') && $this->magicFn($obj->type, $p->property, '__get') === '' && !$this->freshObj($obj)) {
-            // a dynamic property (`$inc($std->p)`): its bag element promoted to a REF box, whose value word is the slot
-            $o = $this->expr($obj);
-            $this->nullGuard($obj, $o, 'Attempt to modify property "' . $p->property . '" on null');
-            $this->late[self::BAGSLOT] = true;
-            $s = $this->call(self::BAGSLOT, [$o], 'i');
-            $box = $this->call(RefRuntime::BOX . '_s', [$s, $this->lit($p->property)], 'i');
-            $this->stamp($this->ldw($s, 0), MemoryAbi::ARRAY_ELEM_HINT_CELL);
-            return $box;
+        if ($obj instanceof LoadLocal && ($k === '' || $k === 'c') && $this->refBagProp($p)) {
+            // (its box's value word is the slot)
+            return $this->bagBox($p);
         }
         if (!($obj instanceof LoadLocal || $obj instanceof \Compile\Mir\ArrayAccess_ || $obj instanceof \Compile\Mir\PropertyAccess_) || self::kind($obj->type) !== 'o' || $this->freshObj($obj)
             || $this->magicFn($obj->type, $p->property, '__get') !== '' || $this->hookFn($obj->type, $p->property, 'get') !== ''
@@ -1659,6 +1651,24 @@ trait LowerRefs
             $this->slotDeref($a);
         }
         return $a;
+    }
+
+    /** Is `$p` a dynamic property ({@see LowerBags::bagProp}) a reference can bind (no `__get`)? */
+    private function refBagProp(\Compile\Mir\PropertyAccess_ $p): bool
+    {
+        return $this->bagProp($p->object->type, $p->property) && $this->magicFn($p->object->type, $p->property, '__get') === '' && !$this->freshObj($p->object);
+    }
+
+    /** The box of dynamic property `$p` ({@see refBagProp}): its bag element promoted to a REF cell. */
+    private function bagBox(\Compile\Mir\PropertyAccess_ $p): int
+    {
+        $o = $this->expr($p->object);
+        $this->nullGuard($p->object, $o, 'Attempt to modify property "' . $p->property . '" on null');
+        $this->late[self::BAGSLOT] = true;
+        $s = $this->call(self::BAGSLOT, [$o], 'i');
+        $box = $this->call(RefRuntime::BOX . '_s', [$s, $this->lit($p->property)], 'i');
+        $this->stamp($this->ldw($s, 0), MemoryAbi::ARRAY_ELEM_HINT_CELL);
+        return $box;
     }
 
     /** A cell slot address `$a` holding a REF becomes its box's value word. */
@@ -1687,6 +1697,9 @@ trait LowerRefs
             || $this->magicFn($obj->type, $p->property, '__get') !== '' || $this->hookFn($obj->type, $p->property, 'get') !== ''
             || $this->hookFn($obj->type, $p->property, 'set') !== '') {
             $this->reject('reference to property ' . $p->property . ' of ' . $obj->kind, $at->kind);
+        }
+        if ($this->refBagProp($p)) {
+            return $this->bagBox($p);
         }
         $c = $this->objClass($obj);
         if (self::kind($this->slotType($c, $p->property)) !== 'c') {
