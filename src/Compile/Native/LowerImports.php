@@ -385,6 +385,13 @@ trait LowerImports
         return $m !== null && !$m->isStatic && isset(NativeLib::$classes[$m->declaringClass === '' ? $c : $m->declaringClass]);
     }
 
+    /** Is it a slot of $c's own library (an inherited one of another is that library's to state)? */
+    private function statedSlot(string $c, string $prop): bool
+    {
+        $of = $this->ct->classes[$c]->propertyMeta[$prop]->declaringClass ?? '';
+        return $this->librarySlot($c, $prop) && NativeLib::$classes[$of === '' ? $c : $of] === NativeLib::$classes[$c];
+    }
+
     /** {@see initCheck} of slot `$c::$prop` in a library: when it holds no value the program answers (its `__get`, php's Error). */
     private function openInitCheck(string $c, string $prop, int $o): void
     {
@@ -683,7 +690,7 @@ trait LowerImports
             /** @var string[] $s */
             $s = ['size ' . (string)$cd->initMapOffset];
             foreach ($cd->propertyNames as $p) {
-                if (!$this->librarySlot($c, $p)) {
+                if (!$this->statedSlot($c, $p)) {
                     $s[] = $p . ':' . (string)$cd->propertyOffset($p);
                     continue;
                 }
@@ -736,7 +743,7 @@ trait LowerImports
             $c = (string)$c;
             $cd = $this->ct->has($c) && self::enumNamed($c) === null ? $this->ct->classes[$c] : null;
             foreach ($cd === null ? [] : $cd->propertyNames as $p) {
-                if (!$this->librarySlot($c, $p)) {
+                if (!$this->statedSlot($c, $p)) {
                     continue;
                 }
                 if (NativeLib::$building) {

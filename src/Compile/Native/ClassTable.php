@@ -147,7 +147,7 @@ final class ClassTable
                 }
             }
         }
-        foreach (NativeLib::$classes as $name => $_) {
+        foreach (NativeLib::$published as $name => $_) {
             // what a program does to a library's object (`unset`, an allocation without the constructor) the library never sees:
             // every typed slot is tracked, on both sides
             $cd = $classes[(string)$name] ?? null;
@@ -170,10 +170,10 @@ final class ClassTable
         $rootOf = [];
         foreach ($classes as $name => $cd) {
             $cur = (string)$name;
-            $lib = isset(NativeLib::$classes[$cur]) ? $cur : '';
+            $lib = isset(NativeLib::$published[$cur]) ? $cur : '';
             while ($classes[$cur]->parent !== '' && isset($classes[$classes[$cur]->parent])) {
                 $cur = $classes[$cur]->parent;
-                $lib = isset(NativeLib::$classes[$cur]) ? $cur : $lib;
+                $lib = isset(NativeLib::$published[$cur]) ? $cur : $lib;
             }
             $rootOf[(string)$name] = $lib !== '' ? $lib : $cur;
         }
@@ -198,7 +198,7 @@ final class ClassTable
                 $props[$rootOf[(string)$name]][$p] = true;
             }
         }
-        foreach (NativeLib::$classes as $root => $_) {
+        foreach (NativeLib::$published as $root => $_) {
             $root = (string)$root;
             if (($rootOf[$root] ?? '') !== $root) {
                 continue;
@@ -213,7 +213,13 @@ final class ClassTable
                     continue;
                 }
                 $cd->placeInitMap($at, self::LIB_MAP_WORDS);
-                $cd->initMapProps = $set;
+                // (each class numbers its own slots, its parent's first: two libraries may both extend a class of a third)
+                $cd->initMapProps = [];
+                foreach ($cd->propertyNames as $pn) {
+                    if (isset($set[$pn])) {
+                        $cd->initMapProps[$pn] = true;
+                    }
+                }
                 foreach ($set as $pn => $_) {
                     if ($cd->initMapBit((string)$pn) >= self::LIB_MAP_WORDS * MemoryAbi::INIT_MAP_WORD_BITS) {
                         throw new \RuntimeException('class ' . \ltrim((string)$name, '\\') . ' has more than '

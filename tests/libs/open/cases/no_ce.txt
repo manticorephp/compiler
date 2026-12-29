@@ -1,8 +1,0 @@
-<?php
-namespace L;
-class C { public int $a = 1; protected $b = 2; private $c = 3; public function m(int $x = 1): string { return "m$x"; } public static function s(string $x = "d"): string { return "s$x"; }  } function f(string $k): bool { return \class_exists($k); }
----
-<?php
-var_dump(L\f("L\\\\C"));
----
-refused: looks a class, a function or a member up by a run-time name

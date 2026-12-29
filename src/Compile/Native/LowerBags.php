@@ -90,7 +90,8 @@ trait LowerBags
                         $lists[] = $arm->body;
                     }
                 }
-                foreach ($lists as $list) {
+                // (a library's site is one call of an adapter: nothing to share)
+                foreach (NativeLib::$building ? [] : $lists as $list) {
                     foreach ($list as $s) {
                         $unset = $s instanceof \Compile\Mir\Unset_;
                         if ($unset ? !self::dynUnsetEligible($s, $fd) : (!($s instanceof \Compile\Mir\StoreDynProp_) || !self::dynOutEligible($s, $fd))) {

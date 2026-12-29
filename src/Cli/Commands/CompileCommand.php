@@ -359,8 +359,9 @@ final class CompileCommand extends Command
      *
      * @param string[] $sources
      * @param string[] $paths
+     * @param string[] $uses the objects of the libraries it uses
      */
-    public static function runNativeLibrary(array $sources, array $paths, string $output, bool $noCache): int
+    public static function runNativeLibrary(array $sources, array $paths, string $output, bool $noCache, array $uses = []): int
     {
         self::$refusal = '';
         \Compile\Native\PartCache::$on = !$noCache && \getenv('NBE_CACHE') !== '0';
@@ -374,6 +375,22 @@ final class CompileCommand extends Command
         }
         \Compile\Native\NativeLib::reset();
         \Compile\Native\NativeLib::$building = true;
+        foreach ($uses as $lib) {
+            $json = (string)\Manticore\read_file($lib . '.sig');
+            $why = $json === '' ? 'no ' . $lib . '.sig: build that library first' : \Compile\Native\NativeLib::using($json, $lib);
+            if ($why !== '') {
+                self::$refusal = $why;
+                return 65;
+            }
+            foreach (\Manticore\Sig::declsFromJson($json) as $d) {
+                \Manticore\CompileArgs::$externDecls[] = $d;
+            }
+            foreach (\Manticore\Sig::constantsFromJson($json) as $cn => $cv) {
+                \Manticore\CompileArgs::$externConstants[$cn] = $cv;
+            }
+        }
+        $theirs = \Compile\Native\NativeLib::declarations();
+        $theirFiles = \Compile\Native\NativeLib::files();
         foreach ((new \Compile\Mir\PreludeDemand($sources))->called() as $n) {
             if (!\str_contains($n, '\\')) {
                 \Compile\Native\NativeLib::$calls[$n] = true;
@@ -393,6 +410,8 @@ final class CompileCommand extends Command
             \array_unshift($sources, $world);
             \array_unshift($paths, '');
         }
+        $sources = [...$theirs, ...$sources];
+        $paths = [...$theirFiles, ...$paths];
         $rc = self::nativeLibrary($sources, $paths, $output);
         \Compile\Native\NativeLib::reset();
         \Manticore\CompileArgs::$emitLibrary = false;

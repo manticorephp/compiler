@@ -1,0 +1,103 @@
+<?php
+namespace Lib;
+class Base { private int $p = 1; protected int $q = 2; public int $r = 3; private function priv() {} public function pub() {}
+  function vars(object $o) { return get_object_vars($o); } function meths(object $o) { return get_class_methods($o); } function can($c) { return is_callable($c); } }
+function has(): string { if (class_exists('App\\Foo')) { return 'class'; } return 'none'; }
+function fx(): string { return function_exists('App\\foo') ? 'fn' : 'nofn'; }
+function df(): string { if (defined('APPC')) { return 'def ' . constant('APPC'); } return 'undef'; }
+function me($o): array { return [method_exists($o, 'zap'), property_exists($o, 'r'), get_parent_class($o), \class_implements($o), $o instanceof \Countable, class_exists('Nope')]; }
+function any(string $f, array $a) { return $f(...$a); }
+function mk(string $c, ...$a) { return new $c(...$a); }
+function un(string $s) { return unserialize($s); }
+function ser($s) { return serialize($s); }
+class C { public int $a = 1; protected $b = 2; public function m(int $x = 1): string { return "m$x"; }
+  function put(string $p, mixed $v): mixed { $this->$p = $v; return $this->$p . isset($this->$p); } function drop(string $p): bool { unset($this->$p); return isset($this->$p); } }
+#[\AllowDynamicProperties] class D extends C {}
+function ex(string $k): bool { return class_exists($k); }
+function call(C $c, string $m): string { return $c->$m(5); }
+function prop(object $c, string $p): mixed { $c->$p = 5; return $c->$p + 1; }
+function parts(string $m, int ...$a): mixed { return [new C, $m](...$a) . \call_user_func_array([new C, $m], $a); }
+---
+<?php
+namespace App;
+const X = 1; \define('APPC', 7);
+class Foo extends \Lib\Base implements \Countable { private $own = 9; function count(): int { return 1; } function zap() { return 'z'; } }
+function foo() { return 'foo!'; }
+echo \Lib\has(), \Lib\fx(), \Lib\df(), "\n";
+var_dump(\Lib\me(new Foo));
+$f = new Foo; print_r($f->vars($f)); var_dump($f->can([$f, 'priv']), $f->can([$f, 'zap']), $f->can('App\\foo'), $f->can('nope'));
+echo \Lib\any('App\\foo', []), \Lib\any('strtoupper', ['x']), "\n";
+var_dump(\Lib\un(\Lib\ser($f)), \Lib\mk('App\\Foo'));
+echo get_class(\Lib\mk('App\\Foo')), get_class(\Lib\mk('ArrayObject', [1])), count(\Lib\mk('ArrayObject', [1, 2])), "\n";
+class E extends \Lib\C { public $z = 1; public function twice(int $n): int { return 2 * $n; } }
+$c = new E; $d = new \Lib\D;
+var_dump(\Lib\ex('Lib\\C'), \Lib\ex('App\\E'), \Lib\call($c, 'm'), \Lib\call($c, 'twice'), \Lib\prop($c, 'a'), \Lib\prop($c, 'z'), \Lib\prop($d, 'free'), $d->free);
+var_dump($c->put('b', 7), $d->put('dyn', 'x'), $d->drop('dyn'), \Lib\parts('m', 3));
+foreach (['nope', 'b'] as $n) { try { echo \Lib\call($c, $n); } catch (\Error $e) { echo $e->getMessage(), "\n"; } }
+try { \Lib\mk('App\\Nope'); } catch (\Error $e) { echo $e->getMessage(), "\n"; }
+---
+classfndef 7
+array(6) {
+  [0]=>
+  bool(true)
+  [1]=>
+  bool(true)
+  [2]=>
+  string(8) "Lib\Base"
+  [3]=>
+  array(1) {
+    ["Countable"]=>
+    string(9) "Countable"
+  }
+  [4]=>
+  bool(true)
+  [5]=>
+  bool(false)
+}
+Array
+(
+    [p] => 1
+    [q] => 2
+    [r] => 3
+)
+bool(true)
+bool(true)
+bool(true)
+bool(false)
+foo!X
+object(App\Foo)#2 (4) {
+  ["p":"Lib\Base":private]=>
+  int(1)
+  ["q":protected]=>
+  int(2)
+  ["r"]=>
+  int(3)
+  ["own":"App\Foo":private]=>
+  int(9)
+}
+object(App\Foo)#3 (4) {
+  ["p":"Lib\Base":private]=>
+  int(1)
+  ["q":protected]=>
+  int(2)
+  ["r"]=>
+  int(3)
+  ["own":"App\Foo":private]=>
+  int(9)
+}
+App\FooArrayObject2
+bool(true)
+bool(true)
+string(2) "m5"
+string(2) "10"
+int(6)
+int(6)
+int(6)
+int(5)
+string(2) "71"
+string(2) "x1"
+bool(false)
+string(4) "m3m3"
+Call to undefined method App\E::nope()
+Call to undefined method App\E::b()
+Class "App\Nope" not found

@@ -1,0 +1,9 @@
+PHP native crash: SIGSEGV
+  #0 Crash\inner at L.php:24
+  #1 Crash\boom at L.php:29
+  #2 Mine::cb at main.php:7
+  #5 Crash\Deep::go at L.php:12
+  #6 Crash\Deep::go at L.php:10
+  #7 Crash\Deep::go at L.php:10
+  #8 Crash\run at L.php:19
+  #9 {main} at main.php:13

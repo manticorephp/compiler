@@ -46,6 +46,7 @@ if [ -z "$only" ]; then
     fi
 fi
 for c in "$FIX"/cases/*"$only"*.txt; do
+    [ -e "$c" ] || continue
     n="$(basename "$c" .txt)"
     d="$WORK/$n"
     mkdir -p "$d/lib" "$d/app"
@@ -78,6 +79,39 @@ JSON
     diff <(norm "$d/want") <(norm "$d/got") || fail "$n: output differs from php"
 done
 rm -rf "$WORK"
+
+# a library that uses another (tests/libs/uses): built against its `.sig`, linked with it, refused without it
+USES="$ROOT/tests/libs/uses"
+if [ -z "$only" ] || [ "$only" = uses ]; then
+    rm -rf "$USES/.work"
+    mkdir -p "$USES/.work"
+    if ! "$MC" build --backend=native "$USES/manticore.json" > "$USES/.work/log" 2>&1; then
+        fail "uses: build"
+        tail -5 "$USES/.work/log"
+    else
+        "$USES/.work/usesapp" > "$USES/.work/got" 2>&1 || fail "uses: exited rc=$?"
+        diff <(norm "$USES/expected.out") <(norm "$USES/.work/got") || fail "uses: output differs from php"
+        sed 's/"libraries": \["base", "top"\]/"libraries": ["top"]/' "$USES/manticore.json" > "$USES/.without.json"
+        "$MC" build --backend=native --apps-only "$USES/.without.json" > "$USES/.work/log" 2>&1 && fail "uses: linked without its library"
+        grep -q 'top.o was compiled against base.o' "$USES/.work/log" || { fail "uses: refused, but not for the missing library"; tail -5 "$USES/.work/log"; }
+    fi
+    rm -rf "$USES/.work" "$USES/.without.json"
+fi
+
+# a crash inside a library's code names the frames of both sides
+if [ -z "$only" ] || [ "$only" = crash ]; then
+    d="$ROOT/tests/libs/crash"
+    rm -rf "$d/.work"
+    mkdir -p "$d/.work"
+    if "$MC" build --backend=native "$d/manticore.json" > "$d/.work/log" 2>&1; then
+        MANTICORE_BACKTRACE=1 "$d/.work/crashapp" > /dev/null 2> "$d/.work/err"
+        diff "$d/expected.err" <(grep -E '^PHP native|^  #.* at ' "$d/.work/err") || fail "crash: another trace"
+    else
+        fail "crash: build"
+        tail -5 "$d/.work/log"
+    fi
+    rm -rf "$d/.work"
+fi
 
 if [ "$fails" -eq 0 ]; then
     echo "=== RESULT: libopen OK"

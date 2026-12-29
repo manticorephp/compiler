@@ -286,7 +286,7 @@ final class Lower
             if ($fd->ffiSymbol !== null) {
                 $this->ffi[$fd->name] = $fd;
             }
-            if (\in_array($fd->name, self::$dead, true) || isset(self::$refusedExterns[$fd->name]) || isset(NativeLib::$from[$fd->name])) {
+            if (\in_array($fd->name, self::$dead, true) || isset(self::$refusedExterns[$fd->name]) || isset(NativeLib::$from[$fd->name]) || isset(NativeLib::$foreign[$fd->name])) {
                 $this->callees[$fd->name] = $fd;
             }
         }
@@ -606,7 +606,7 @@ final class Lower
                 $uninitDead[] = $name;
                 continue;
             }
-            if ($fd->isExtern && isset(NativeLib::$from[$name])) {
+            if ($fd->isExtern && (isset(NativeLib::$from[$name]) || isset(NativeLib::$foreign[$name]))) {
                 // its body is in a linked library's object
                 continue;
             }

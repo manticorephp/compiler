@@ -458,6 +458,11 @@ final class BuildCommand extends Command
                     }
                 }
             }
+            $why = $backend === 'native' ? \Compile\Native\NativeLib::missing() : '';
+            if ($why !== '') {
+                \Manticore\dprint("build: application '" . $name . "': " . $why);
+                return 65;
+            }
             if (!\Manticore\CompileArgs::$checkOnly && \Manticore\build_cache_hit($sources, $paths, $output, false, $linkObjs, $linkFlags, !$skipStdlib)) {
                 \Manticore\dprint("build: cache hit application " . $name);
                 $rc = 0;
@@ -628,20 +633,29 @@ final class BuildCommand extends Command
             // Every library but the stdlib itself declares the stdlib's functions
             // ({@see build_compile_module}).
             $libStdlib = \Manticore\CompileArgs::$exportTypes;
+            /** @var string[] $uses the libraries it names, built before it */
+            $uses = [];
+            foreach ($lib["libraries"] ?? [] as $un) {
+                foreach ($libs as $l) {
+                    if ((string)$l["name"] === (string)$un) {
+                        $uses[] = (string)$l["output"];
+                    }
+                }
+            }
             // (the stdlib: programs compile it from source with the native backend, its object is the LLVM backend's)
             $nat = $native && $libStdlib && !\Manticore\CompileArgs::$checkOnly;
             $sigOnly = $explicit && !$libStdlib;
             $backend = \Manticore\CompileArgs::$backend;
             \Manticore\CompileArgs::$backend = $nat ? 'native' : 'llvm';
-            if (!$sigOnly && !\Manticore\CompileArgs::$checkOnly && \Manticore\build_cache_hit($sources, $paths, $output, true, [], "", $libStdlib)) {
+            if (!$sigOnly && !\Manticore\CompileArgs::$checkOnly && \Manticore\build_cache_hit($sources, $paths, $output, true, $uses, "", $libStdlib)) {
                 \Manticore\dprint("build: cache hit library " . $name);
                 $rc = 0;
             } else {
                 // Preserve the cache identity before lower_module releases source
                 // contents through its reference parameter.
-                $cacheKey = \Manticore\build_cache_key($sources, $paths, $output, true, [], "", $libStdlib);
+                $cacheKey = \Manticore\build_cache_key($sources, $paths, $output, true, $uses, "", $libStdlib);
                 if ($nat) {
-                    $rc = CompileCommand::runNativeLibrary($sources, $paths, $output, false);
+                    $rc = CompileCommand::runNativeLibrary($sources, $paths, $output, false, $uses);
                     if ($explicit && CompileCommand::$refusal !== '') {
                         \Manticore\dprint("build: library '" . $name . "': " . CompileCommand::$refusal);
                     } elseif ($rc === 65 && CompileCommand::$refusal !== '') {
@@ -650,10 +664,13 @@ final class BuildCommand extends Command
                         \Manticore\CompileArgs::$backend = $backend;
                         return self::LLVM_LIBRARIES;
                     }
+                } elseif ($uses !== []) {
+                    \Manticore\dprint("build: library '" . $name . "' uses other libraries: only the native backend builds one that does");
+                    $rc = 65;
                 } else {
                     $rc = \Manticore\build_compile_module($sources, $output, true, [], "", $libStdlib, $paths, $sigOnly);
                 }
-                if ($rc === 0 && !\Manticore\CompileArgs::$checkOnly) { \Manticore\build_cache_store($sources, $paths, $output, true, [], "", $libStdlib, $cacheKey); }
+                if ($rc === 0 && !\Manticore\CompileArgs::$checkOnly) { \Manticore\build_cache_store($sources, $paths, $output, true, $uses, "", $libStdlib, $cacheKey); }
             }
             \Manticore\CompileArgs::$exportTypes = true;
             \Manticore\CompileArgs::$backend = $backend;

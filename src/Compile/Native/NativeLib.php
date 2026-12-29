@@ -57,6 +57,8 @@ final class NativeLib
     public static ?LibSource $source = null;
     /** @var array<string, string> class, interface or enum of a library → the library ('' the one being compiled) */
     public static array $classes = [];
+    /** @var array<string, bool> {@see $classes}, and those of the libraries the one being compiled uses */
+    public static array $published = [];
     /** @var array<string, bool> {@see $classes} nothing can extend */
     public static array $finals = [];
     /** @var array<string, string> method body (`C__m`) → the name it is published by ({@see LibSource::bodyFn}) */
@@ -124,10 +126,14 @@ final class NativeLib
         self::$nabi = [];
         self::$source = null;
         self::$classes = [];
+        self::$published = [];
         self::$finals = [];
         self::$bodies = [];
         self::$forwards = [];
         self::$crash = [];
+        self::$foreign = [];
+        self::$requires = [];
+        self::$linkedSigs = [];
         self::$late = [];
         self::$scope = [];
         self::$uses = [];
@@ -143,10 +149,56 @@ final class NativeLib
         Lower::$exitUsed = false;
     }
 
-    /** A function whose body belongs in the library's object: not the prelude's, the stdlib's or C's. */
+    /** @var array<string, string> function, method (`C__m`), class or compiled body of a library the one being compiled uses → that library */
+    public static array $foreign = [];
+    /** @var array<string, string> a library's `.sig` (its sha1) another was compiled against → both, as a message names them */
+    private static array $requires = [];
+    /** @var array<string, bool> {@see $requires} met: the sha1 of each linked library's `.sig` */
+    private static array $linkedSigs = [];
+
+    /**
+     * The library being compiled uses library `$path` (`$json` its `.sig`): that one's declarations stand beside the source, as a
+     * class of the stdlib does — its bodies are its own, every use goes through the program. '' or why it cannot.
+     */
+    public static function using(string $json, string $path): string
+    {
+        $nat = \Manticore\Sig::strListFromJson($json, 'native');
+        if ($nat === null || $nat[0] !== self::target()) {
+            return $path . ($nat === null ? ' holds no native object' : ' was built for ' . $nat[0]);
+        }
+        foreach (['declares', 'forwards', 'signatures'] as $key) {
+            foreach (\Manticore\Sig::strListFromJson($json, $key) ?? [] as $s) {
+                self::$foreign[\explode("\t", $s)[0]] = $path;
+            }
+        }
+        foreach (\Manticore\Sig::strListFromJson($json, 'declares') ?? [] as $s) {
+            self::$published[$s] = true;
+        }
+        foreach (\Manticore\Sig::strListFromJson($json, 'declarations') ?? [] as $s) {
+            self::$declared[] = $s;
+        }
+        foreach (\Manticore\Sig::strListFromJson($json, 'files') ?? [] as $s) {
+            self::$files[] = $s;
+        }
+        self::$requires[\sha1($json)] = \basename($path);
+        return '';
+    }
+
+    /** After the last {@see link}: '' or the library one of them was compiled against that the program lacks, or has another build of. */
+    public static function missing(): string
+    {
+        foreach (self::$requires as $h => $who) {
+            if (!isset(self::$linkedSigs[(string)$h])) {
+                return $who . ', which this program does not link (or links another build of: build both again)';
+            }
+        }
+        return '';
+    }
+
+    /** A function whose body belongs in the library's object: not the prelude's, the stdlib's, another library's or C's. */
     public static function owns(FunctionDef $fd): bool
     {
-        return !$fd->isPrelude && !$fd->isExtern && $fd->ffiSymbol === null && $fd->name !== '__main' && !StdlibSource::owns($fd->name)
+        return !isset(self::$foreign[$fd->name]) && !$fd->isPrelude && !$fd->isExtern && $fd->ffiSymbol === null && $fd->name !== '__main' && !StdlibSource::owns($fd->name)
             && !\str_ends_with($fd->name, '__mc_defaults') && (!\str_starts_with($fd->name, '__mc_') || \str_starts_with($fd->name, '__mc_fuse_'))
             && !\str_contains($fd->name, LibSource::WORLD);
     }
@@ -164,6 +216,7 @@ final class NativeLib
                 throw new \RuntimeException($n . ' uses a trait: a native library cannot hold a class that does');
             }
             self::$classes[$n] = '';
+            self::$published[$n] = true;
             if ($c->final) {
                 self::$finals[$n] = true;
             }
@@ -209,11 +262,11 @@ final class NativeLib
         if (isset(self::$bodies[$name])) {
             return true;
         }
-        if (\str_contains($name, '$') || \str_starts_with($name, '__mc_') || \str_contains($name, '__lsb') || \str_ends_with($name, '__mc_defaults') || \str_contains($name, LibSource::WORLD)) {
+        if (isset(self::$foreign[$name]) || \str_contains($name, '$') || \str_starts_with($name, '__mc_') || \str_contains($name, '__lsb') || \str_ends_with($name, '__mc_defaults') || \str_contains($name, LibSource::WORLD)) {
             return false;
         }
         for ($i = \strlen($name) > 1 ? \strpos($name, '__', 1) : false; $i !== false; $i = \strpos($name, '__', $i + 1)) {
-            if (isset(self::$classes[\substr($name, 0, $i)])) {
+            if (isset(self::$classes[\substr($name, 0, $i)]) || isset(self::$foreign[\substr($name, 0, $i)])) {
                 return false;
             }
         }
@@ -284,7 +337,7 @@ final class NativeLib
         self::$roots = [];
         foreach ($m->typeDecls as $c => $_) {
             $c = \ltrim((string)$c, '\\');
-            if (!isset(StdlibSource::$internal['c:' . \strtolower($c)]) && !isset(self::$classes[$c]) && !\str_contains($c, LibSource::WORLD)) {
+            if (!isset(StdlibSource::$internal['c:' . \strtolower($c)]) && !isset(self::$classes[$c]) && !isset(self::$foreign[$c]) && !\str_contains($c, LibSource::WORLD)) {
                 throw new \RuntimeException('it declares ' . $c . ' inside a function or a condition: a native library cannot hold such a class yet');
             }
             $cd = $m->classes[$c] ?? null;
@@ -500,11 +553,16 @@ final class NativeLib
                 $fwd[] = $n . "\t" . self::$bodies[$n];
             }
         }
+        /** @var string[] $req */
+        $req = [];
+        foreach (self::$requires as $h => $n) {
+            $req[] = (string)$h . "\t" . $n;
+        }
         $rt = self::names(self::$rt);
         return \Manticore\Sig::stringLists(['native' => [self::target(), self::nabi($rt)], 'imports' => $imports, 'rt' => $rt,
             'raises' => self::names(self::$raises), 'needs' => self::names(self::$needs), 'calls' => self::names(self::$calls), 'signatures' => $abi,
             'declares' => $names, 'declarations' => self::$declared, 'slots' => $slots, 'uses' => self::names(self::$uses), 'refargs' => $refs,
-            'names' => self::names(self::$names), 'forwards' => $fwd, 'crash' => self::names(self::$crash), 'files' => self::$files, 'promoted' => self::names(self::$promoted)]);
+            'names' => self::names(self::$names), 'forwards' => $fwd, 'crash' => self::names(self::$crash), 'requires' => $req, 'files' => self::$files, 'promoted' => self::names(self::$promoted)]);
     }
 
     /** Write the library's declarations as its `.sig` publishes them, slots typed as the front end typed them. */
@@ -582,6 +640,11 @@ final class NativeLib
             return $path . ' was built for ' . $nat[0] . ', this program is for ' . self::target();
         }
         self::$linked = true;
+        self::$linkedSigs[\sha1($json)] = true;
+        foreach (\Manticore\Sig::strListFromJson($json, 'requires') ?? [] as $s) {
+            $f = \explode("\t", $s);
+            self::$requires[$f[0]] = $path . ' was compiled against ' . $f[1];
+        }
         self::$objects[] = $path;
         /** @var string[] $rt */
         $rt = \Manticore\Sig::strListFromJson($json, 'rt') ?? [];
@@ -613,6 +676,7 @@ final class NativeLib
                 return 'class ' . $s . ' is in both ' . self::$classes[$s] . ' and ' . $path;
             }
             self::$classes[$s] = $path;
+            self::$published[$s] = true;
         }
         foreach (\Manticore\Sig::strListFromJson($json, 'declarations') ?? [] as $s) {
             self::$declared[] = $s;
