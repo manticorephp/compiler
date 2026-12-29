@@ -166,7 +166,7 @@ trait LowerBags
                                 self::$unscoped[$h] = self::$unscoped[$fd->name];
                             }
                         }
-                        self::$dynOut[\spl_object_id($s)] = $made[$key];
+                        self::$dynOut[MirFixups::note($s)] = $made[$key];
                     }
                 }
                 foreach ($n->children() as $c) {
@@ -1118,7 +1118,7 @@ trait LowerBags
             $this->emit(new LirOp('cbr', -1, [$o], 0, true, '', 'eq', $join->id, $nz->id));
             $this->start($nz);
             $inner = new \Compile\Mir\DynProp_(new \Compile\Mir\LoadLocal($tmp, $t->object->type), $t->name, $t->type);
-            $this->nonNullRecv[\spl_object_id($inner)] = true;
+            $this->nonNullRecv[MirFixups::note($inner)] = true;
             $this->emit(new LirOp('mov', $d, [$this->dynPropIsset($inner)]));
             $this->br($join);
             $this->start($join);

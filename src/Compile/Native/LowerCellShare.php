@@ -232,7 +232,7 @@ trait LowerCellShare
         } elseif ($n instanceof Isset_) {
             foreach ($n->targets as $t) {
                 if ($t instanceof PropertyAccess_ || $t instanceof DynProp_) {
-                    self::$cellProbe[\spl_object_id($t)] = 'i';
+                    self::$cellProbe[MirFixups::note($t)] = 'i';
                     self::cellQuietChain($t->object);
                 } elseif ($t instanceof ArrayAccess_) {
                     self::cellQuietChain($t->array);
@@ -242,7 +242,7 @@ trait LowerCellShare
         if ($n instanceof Unset_) {
             foreach ($n->targets as $t) {
                 if ($t instanceof PropertyAccess_ || $t instanceof DynProp_) {
-                    self::$cellProbe[\spl_object_id($t)] = 'u';
+                    self::$cellProbe[MirFixups::note($t)] = 'u';
                 } elseif ($t instanceof ArrayAccess_ && self::kind($t->array->type) === 'c') {
                     $ix = IntConst::asWritten($t->index);
                     if ($ix->kind !== Node::KIND_NULL_CONST && self::kind($ix->type) !== '') {
@@ -449,7 +449,7 @@ trait LowerCellShare
     private static function cellQuietChain(Node $n): void
     {
         while ($n instanceof PropertyAccess_ || $n instanceof ArrayAccess_ || $n instanceof DynProp_) {
-            self::$cellQuiet[\spl_object_id($n)] = true;
+            self::$cellQuiet[MirFixups::note($n)] = true;
             $n = $n instanceof ArrayAccess_ ? $n->array : $n->object;
         }
     }

@@ -36,6 +36,20 @@ final class MirFixups
     /** @var array<int, string> a field read of a parameter {@see shapeParams} re-typed (spl_object_id): the shape its error names */
     public static array $shapeWhere = [];
 
+    /** @var Node[] the nodes {@see note} gave a key to */
+    public static array $noted = [];
+
+    /**
+     * The key of `$n` in a map that outlives its body: its spl_object_id, with the node kept alive until the lowering
+     * ends. A body is released once lowered ({@see Lower::releaseMir}), and a node the lowering makes afterwards would
+     * take the freed id and answer to the stale entry.
+     */
+    public static function note(Node $n): int
+    {
+        self::$noted[] = $n;
+        return \spl_object_id($n);
+    }
+
     public static function run(Module $m): void
     {
         $fe = 0;
@@ -48,6 +62,7 @@ final class MirFixups
         ReflData::$lits = [];
         self::reflectScan($m);
         self::$rebinds = false;
+        self::$noted = [];
         self::$quietReads = [];
         self::$shapeWhere = [];
         /** @var array<int, int> $lateThis closure id → index of its untyped `$this` capture */
@@ -1206,7 +1221,7 @@ final class MirFixups
         foreach ($fields as $x) {
             $nm = $x->array instanceof LoadLocal ? $x->array->name : '';
             if (isset($erase[$nm])) {
-                self::$shapeWhere[\spl_object_id($x)] = $orig[$nm]->phpString();
+                self::$shapeWhere[self::note($x)] = $orig[$nm]->phpString();
             }
         }
         foreach ($fd->params as $p) {
@@ -1379,7 +1394,7 @@ final class MirFixups
                         $arms[] = $t->then;
                     }
                 } elseif ($t instanceof \Compile\Mir\PropertyAccess_ && ($t === $st->value || ($t->object instanceof LoadLocal && \str_starts_with($t->object->name, '__ns_')))) {
-                    self::$quietReads[\spl_object_id($t)] = true;
+                    self::$quietReads[self::note($t)] = true;
                 }
             }
         }

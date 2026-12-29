@@ -2806,7 +2806,7 @@ final class Lower
             if (Ownership::erasedArrayReturn($this->fd) && \Compile\Mir\CondOwn::isConditional($v) && !$this->own->condOwnedTemp($v)) {
                 // an erased-array return takes no +1 on a conditional (returnCondNormalized): every arm gives its own, also
                 // when the arms' shapes differ (`$this->p ?? parent::get()`: a borrowed property, a fresh call)
-                $this->own->normalizedConds[\spl_object_id($v)] = true;
+                $this->own->normalizedConds[MirFixups::note($v)] = true;
             }
             $r = $this->expr($v);
             // a word of its own: a cast of a local is the local's vreg, which the drops below may clear
@@ -3101,7 +3101,7 @@ final class Lower
         $ok = $up ? ($cond->op === '<' || ($cond->op === '<=' && $cond->right instanceof IntConst && $cond->right->value < \PHP_INT_MAX))
             : ($cond->op === '>' || ($cond->op === '>=' && $cond->right instanceof IntConst && $cond->right->value > \PHP_INT_MIN));
         if ($ok && !self::stores($body, $step->name)) {
-            $this->safeSteps[\spl_object_id($step)] = true;
+            $this->safeSteps[MirFixups::note($step)] = true;
         }
     }
 
@@ -3139,7 +3139,7 @@ final class Lower
             }
         }
         if ($mark !== null) {
-            $this->safeSteps[\spl_object_id($mark)] = true;
+            $this->safeSteps[MirFixups::note($mark)] = true;
         }
     }
 

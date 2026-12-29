@@ -289,6 +289,7 @@ final class Program
         $rt->messageCell = isset(self::$tref['Exception::message']) || isset(self::$tref['Error::message']);
         self::$lowerUs = \intdiv(\hrtime(true) - $tl, 1000);
         // every body is lowered: the MIR is garbage before optimization and selection grow the LIR
+        MirFixups::$noted = [];
         $void = \Compile\Mir\Type::void();
         foreach ($module->functions as $fd) {
             $fd->body = new \Compile\Mir\Block([], $void);

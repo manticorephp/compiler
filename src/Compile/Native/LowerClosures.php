@@ -292,6 +292,8 @@ trait LowerClosures
         self::$unscoped = $m->unscopedClosures;
         $capN = self::captureCounts($m);
         self::$closureAliasStores = [];
+        self::$borrowedConds = [];
+        self::$closureNarrowed = [];
         foreach ($m->functions as $fd) {
             /** @var array<string, bool> $cellParams params the front end left untyped (php: mixed): cells */
             $cellParams = [];
@@ -309,7 +311,7 @@ trait LowerClosures
                 $n = \array_pop($stack);
                 if ($n instanceof StoreLocal && $n->value instanceof LoadLocal
                     && \Compile\Mir\Passes\InsertMemoryOps::arrayAliasCoOwns($n->value->type, $n->type, [], [])) {
-                    self::$closureAliasStores[\spl_object_id($n)] = true;
+                    self::$closureAliasStores[MirFixups::note($n)] = true;
                 }
                 $e = self::eraseType($n->type);
                 if ($e !== null && $e->kind === Type::KIND_CELL && $n instanceof \Compile\Mir\StaticProp_) {
@@ -322,10 +324,10 @@ trait LowerClosures
                 }
                 if ($e !== null) {
                     if ($n instanceof LoadLocal && $n->type->kind === Type::KIND_OBJ) {
-                        self::$closureNarrowed[\spl_object_id($n)] = true;
+                        self::$closureNarrowed[MirFixups::note($n)] = true;
                     }
                     if ($e->kind === Type::KIND_CELL && \Compile\Mir\CondOwn::isConditional($n)) {
-                        self::$borrowedConds[\spl_object_id($n)] = true;
+                        self::$borrowedConds[MirFixups::note($n)] = true;
                     }
                     $n->type = $e;
                 } elseif ($n instanceof LoadLocal && $n->type->kind === Type::KIND_UNKNOWN && isset($cellParams[$n->name])) {
@@ -1972,7 +1974,7 @@ trait LowerClosures
             }
             foreach ($invokes as $iv) {
                 if (self::closureOnly($iv->callee, \array_diff_key($locals, $other), $props)) {
-                    self::$closureInvokes[\spl_object_id($iv)] = true;
+                    self::$closureInvokes[MirFixups::note($iv)] = true;
                 }
             }
         }
