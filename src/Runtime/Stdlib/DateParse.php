@@ -165,6 +165,15 @@ function __mc_dt_ordinal(string $w): int
     return -99999;
 }
 
+/** Offset in seconds of a military zone letter: a..m (without j) run east, n..y west, z is UTC. */
+function __mc_dt_military(string $w): int
+{
+    $c = \ord($w);
+    if ($c === 122) { return 0; }
+    if ($c >= 110) { return (109 - $c) * 3600; }
+    return ($c >= 107 ? $c - 97 : $c - 96) * 3600;
+}
+
 /** Fixed offset in seconds for a military/common zone abbreviation, sentinel if unknown. */
 function __mc_dt_abbroff(string $w): int
 {
@@ -300,6 +309,13 @@ function __mc_dt_iso_width(string $s): int
         || \__mc_dt_digits($s, 11, 2) !== 2 || \__mc_dt_digits($s, 14, 2) !== 2 || \__mc_dt_digits($s, 17, 2) !== 2)) {
         return 0;
     }
+    // a field out of range is not this layout; the recognizers below reject it
+    if (\__mc_dt_int($s, 5, 2) > 12 || \__mc_dt_int($s, 8, 2) > 31) {
+        return 0;
+    }
+    if ($n === 19 && (\__mc_dt_int($s, 11, 2) > 24 || \__mc_dt_int($s, 14, 2) > 59 || \__mc_dt_int($s, 17, 2) > 60)) {
+        return 0;
+    }
     return $n;
 }
 
@@ -345,7 +361,7 @@ function __mc_strtotime_core(string $str, int $base, int $zid, int $publish): in
         $m = [];
         // Whole-string "YYYY-MM-DD[ HH:MM[:SS]]": the by far most common input,
         // taken in one match instead of the date, separator and time probes below.
-        if ($pos === 0 && \preg_match('/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ t]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?\z/', $s, $m) === 1) {
+        if ($pos === 0 && \preg_match('/^(\d{4})-(1[0-2]|0?\d)-(3[01]|[0-2]?\d)(?:[ t]+(2[0-4]|[01]?\d):([0-5]\d)(?::([0-5]\d|60))?)?\z/', $s, $m) === 1) {
             $y = (int)$m[1]; $mo = (int)$m[2]; $d = (int)$m[3];
             $haveDate = 1; $matched = 1;
             if (isset($m[4]) && $m[4] !== '') {
@@ -385,7 +401,7 @@ function __mc_strtotime_core(string $str, int $base, int $zid, int $publish): in
         }
 
         // ISO 8601 date, optionally with a time and a zone
-        if (\preg_match('/^(\d{4})-(\d{1,2})-(\d{1,2})/', $rest, $m) === 1) {
+        if (\preg_match('/^(\d{4})-(1[0-2]|0?\d)-(3[01]|[0-2]\d|\d(?!\d))/', $rest, $m) === 1) {
             $y = (int)$m[1]; $mo = (int)$m[2]; $d = (int)$m[3];
             $haveDate = 1; $matched = 1;
             $pos = $pos + \strlen($m[0]);
@@ -408,7 +424,7 @@ function __mc_strtotime_core(string $str, int $base, int $zid, int $publish): in
             continue;
         }
         // yyyy/mm/dd
-        if (\preg_match('/^(\d{4})\/(\d{1,2})\/(\d{1,2})/', $rest, $m) === 1) {
+        if (\preg_match('/^(\d{4})\/(1[0-2]|0?\d)\/(3[01]|[0-2]\d|\d(?!\d))/', $rest, $m) === 1) {
             $y = (int)$m[1]; $mo = (int)$m[2]; $d = (int)$m[3];
             $haveDate = 1; $matched = 1;
             $pos = $pos + \strlen($m[0]);
@@ -416,7 +432,7 @@ function __mc_strtotime_core(string $str, int $base, int $zid, int $publish): in
         }
         // mm/dd[/yyyy] — the SLASH selects US ordering. The same digits with
         // dashes are ISO/European; this is a real PHP rule and a parity trap.
-        if (\preg_match('/^(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?/', $rest, $m) === 1) {
+        if (\preg_match('/^(1[0-2]|0?\d)\/(3[01]|[0-2]\d|\d(?!\d))(?:\/(\d{2,4}))?/', $rest, $m) === 1) {
             $mo = (int)$m[1]; $d = (int)$m[2];
             if (isset($m[3]) && $m[3] !== '') { $y = \__mc_dt_y2((int)$m[3]); }
             $haveDate = 1; $matched = 1;
@@ -424,14 +440,14 @@ function __mc_strtotime_core(string $str, int $base, int $zid, int $publish): in
             continue;
         }
         // dd.mm.yyyy — European, dot-separated
-        if (\preg_match('/^(\d{1,2})\.(\d{1,2})\.(\d{4})/', $rest, $m) === 1) {
+        if (\preg_match('/^(3[01]|[0-2]?\d)\.(1[0-2]|0?\d)\.(\d{4})/', $rest, $m) === 1) {
             $d = (int)$m[1]; $mo = (int)$m[2]; $y = (int)$m[3];
             $haveDate = 1; $matched = 1;
             $pos = $pos + \strlen($m[0]);
             continue;
         }
         // dd-mm-yyyy
-        if (\preg_match('/^(\d{1,2})-(\d{1,2})-(\d{4})/', $rest, $m) === 1) {
+        if (\preg_match('/^(3[01]|[0-2]?\d)-(1[0-2]|0?\d)-(\d{4})/', $rest, $m) === 1) {
             $d = (int)$m[1]; $mo = (int)$m[2]; $y = (int)$m[3];
             $haveDate = 1; $matched = 1;
             $pos = $pos + \strlen($m[0]);
@@ -439,7 +455,7 @@ function __mc_strtotime_core(string $str, int $base, int $zid, int $publish): in
         }
         // "14 July 2017" / "14 jul" / "14th July 2017". No "of" form: php
         // rejects "14th of July", so accepting it would be a divergence.
-        if (\preg_match('/^(\d{1,2})(?:st|nd|rd|th)?[\s-]*(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?(?:[\s,-]+(\d{4}))?/', $rest, $m) === 1) {
+        if (\preg_match('/^(3[01]|[0-2]?\d)(?:st|nd|rd|th)?[\s-]*(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?(?:[\s,-]+(\d{4}))?/', $rest, $m) === 1) {
             $d = (int)$m[1]; $mo = \__mc_dt_month($m[2]);
             if (isset($m[3]) && $m[3] !== '') { $y = (int)$m[3]; }
             $haveDate = 1; $matched = 1;
@@ -448,7 +464,7 @@ function __mc_strtotime_core(string $str, int $base, int $zid, int $publish): in
         }
         // "July 14, 2017" / "jul 14". The (?!\d) is load-bearing: without it
         // "july 2017" matched with day=20 and left a dangling "17".
-        if (\preg_match('/^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?[\s.-]*(\d{1,2})(?!\d)(?:st|nd|rd|th)?(?:[\s,-]+(\d{4}))?/', $rest, $m) === 1) {
+        if (\preg_match('/^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?[\s.-]*(3[01]|[0-2]?\d)(?!\d)(?:st|nd|rd|th)?(?:[\s,-]+(\d{4}))?/', $rest, $m) === 1) {
             $mo = \__mc_dt_month($m[1]); $d = (int)$m[2];
             if (isset($m[3]) && $m[3] !== '') { $y = (int)$m[3]; }
             $haveDate = 1; $matched = 1;
@@ -466,13 +482,14 @@ function __mc_strtotime_core(string $str, int $base, int $zid, int $publish): in
             continue;
         }
         // time: 16:01[:07][.frac] [am|pm]
-        if (\preg_match('/^(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.(\d+))?\s*(am|pm)?/', $rest, $m) === 1) {
+        if (\preg_match('/^(2[0-4]|[01]?\d):([0-5]\d)(?::([0-5]\d|60))?(?:\.(\d+))?\s*(am|pm)?/', $rest, $m) === 1) {
             $h = (int)$m[1]; $mi = (int)$m[2];
             $sec = (isset($m[3]) && $m[3] !== '') ? (int)$m[3] : 0;
             if (isset($m[4]) && $m[4] !== '') {
                 $us = (int)\substr($m[4] . '000000', 0, 6);
             }
             if (isset($m[5]) && $m[5] !== '') {
+                if ($h < 1 || $h > 12) { return \__mc_dt_fail(); }
                 if ($m[5] === 'pm' && $h < 12) { $h = $h + 12; }
                 if ($m[5] === 'am' && $h === 12) { $h = 0; }
             }
@@ -481,7 +498,7 @@ function __mc_strtotime_core(string $str, int $base, int $zid, int $publish): in
             continue;
         }
         // "4pm" / "4 am"
-        if (\preg_match('/^(\d{1,2})\s*(am|pm)/', $rest, $m) === 1) {
+        if (\preg_match('/^(1[0-2]|0?[1-9])\s*(am|pm)/', $rest, $m) === 1) {
             $h = (int)$m[1]; $mi = 0; $sec = 0;
             if ($m[2] === 'pm' && $h < 12) { $h = $h + 12; }
             if ($m[2] === 'am' && $h === 12) { $h = 0; }
@@ -602,6 +619,13 @@ function __mc_strtotime_core(string $str, int $base, int $zid, int $publish): in
             $pos = $pos + \strlen($m[0]);
             continue;
         }
+        // military zone letter, in a string of one numeric date, at most one clock time and that letter
+        if (\preg_match('/^[a-ik-z](?![a-z])/', $rest, $m) === 1
+            && \preg_match('/^\d+([-\/.])\d+\1\d+(?:\s*[a-z]\s*\d\d?:\d\d(?::\d\d)?|(?:(?:t|\s+)\d\d?:\d\d(?::\d\d)?)?\s*[a-z])\z/', $s) === 1) {
+            $zOff = \__mc_dt_military($m[0]); $haveZone = 1; $matched = 1;
+            $pos = $pos + 1;
+            continue;
+        }
         // zone abbreviation / utc / gmt
         if (\preg_match('/^([a-z]{1,5})\b/', $rest, $m) === 1) {
             $o = \__mc_dt_abbroff($m[1]);
@@ -612,7 +636,7 @@ function __mc_strtotime_core(string $str, int $base, int $zid, int $publish): in
             }
         }
         // yyyymmdd, only as a whole token
-        if (\preg_match('/^(\d{4})(\d{2})(\d{2})\b/', $rest, $m) === 1) {
+        if (\preg_match('/^(\d{4})(1[0-2]|0\d)(3[01]|[0-2]\d)\b/', $rest, $m) === 1) {
             $y = (int)$m[1]; $mo = (int)$m[2]; $d = (int)$m[3];
             $haveDate = 1; $matched = 1;
             $pos = $pos + \strlen($m[0]);
