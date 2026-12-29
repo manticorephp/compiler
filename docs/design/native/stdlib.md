@@ -4845,7 +4845,8 @@ function" (`Lower::$trapBuiltins`: a php builtin this compiler lacks too, `apcu_
   `EarlyExpirationDispatcher::__invoke`; no minimal program found that makes the front end leave such a literal, so no
   case: symfony-app is the witness.
 - `isset(self::$roots)` of an array static (a lazy init guard): set unless the buffer is the null one. Ceiling: native's
-  `[]` is that buffer too (#846's). `isset_uninit_static_array`.
+  `[]` is that buffer too (#846's), so there reflection reports an array static as initialized before its first store.
+  `isset_uninit_static_array`.
 - `$a[$prefix . 'use']['$' . $k] = …`: a nested write's computed keys are evaluated once, outermost first, into synthetic
   locals before the write-back reads them again (`storeElement`). `nested_write_computed_key`.
 
