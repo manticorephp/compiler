@@ -49,7 +49,7 @@ manticore compile [options] <files…|manifest.json> -o <out>
 |---|---|---|
 | `-o` | `<path>` | Output path (default `a.out`) |
 | `--memory` | `<mode>` | Memory mode: `rc`\|`arena`\|`hybrid` (default: `$MANTICORE_MEMORY`) |
-| `--backend` | `<name>` | `native` (default; own arm64 / x86_64 code generator, no LLVM) \| `llvm`. Libraries are always LLVM; `--backend=native --emit-library` exits `64` |
+| `--backend` | `<name>` | `native` (default; own arm64 / x86_64 code generator, no LLVM) \| `llvm`. Library objects are always LLVM; an explicit `--backend=native` writes a library's `<out>.sig` only (and removes a stale `<out>`) |
 | `-O` | `<level>` | `--backend=llvm` optimisation level: `0`\|`1`\|`2`\|`3`\|`s`\|`z` (default `2`); native ignores it |
 | `--prelude` | | `dump-*`: include the prelude in the dump |
 | `--effects` | | `dump-mir`: show inferred effects |

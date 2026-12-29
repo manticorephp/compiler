@@ -119,8 +119,7 @@ final class CompileCommand extends Command
             }
         }
         if (\Manticore\CompileArgs::$backend === 'native' && \Manticore\CompileArgs::$emitLibrary) {
-            \Manticore\dprint("compile: --backend=native cannot emit a library yet (--emit-library needs --backend=llvm)");
-            return 64;
+            return \Manticore\build_compile_module($sources, $output, true, [], '', !\Manticore\CompileArgs::$runtimeLibrary, $paths, true);
         }
         // Collect bundled-stdlib signatures here (native path: the libc file
         // bindings resolve to real syscalls). compile_via_mir consumes them via

@@ -14,8 +14,8 @@ oracle: if `php` runs a program, the native binary must print the same bytes.
 
 Two backends: **native** (`src/Compile/Native`, own code generator, Mach-O / ELF, no
 LLVM; default for `compile` / `build`) and **LLVM** (`--backend=llvm`; also builds
-every library, `lib/manticore_stdlib.o` included, so building the compiler still needs
-clang). Native compiles the stdlib from source. Native is not yet verified on Linux.
+every library object, `lib/manticore_stdlib.o` included; `bin/build --native` needs no clang and writes only
+its `.sig`). Native compiles the stdlib from source. Native is not yet verified on Linux.
 
 There is no Rust, no C, no PHP runtime in the output. `src/` is pure PHP, one class per
 file, path mirrors FQN. `bin/manticore` and `lib/*.o` are build artifacts and
@@ -29,7 +29,7 @@ bin/build                      # self-host rebuild via the manifest — THE norm
 bin/build --verify             # rebuild, then the fixpoint + suite gate
 bin/build --fast               # -O1, LLVM, application only, to bin/manticore.fast — NOT gate evidence
 bin/build --backend=llvm       # pass 1 and smoke test through LLVM (--fast and --pgo imply it)
-bin/build --backend=native     # (or --native) native end to end, no pass 2 (lib/*.o untouched)
+bin/build --backend=native     # (or --native) native end to end, no clang; pass 2 writes only the stdlib .sig (removes lib/manticore_stdlib.o)
 ```
 
 `bin/build` compiles the application with the installed compiler's default backend

@@ -2882,12 +2882,12 @@ final class CompileArgs
 
 /**
  * `compile` / `build` without `--backend` use the native backend; `--backend=llvm` selects LLVM. A library
- * (`--emit-library`) is LLVM's until the native backend compiles modules separately. The `dump-*` commands keep
+ * (`--emit-library`) is LLVM's by default until the native backend compiles modules separately. The `dump-*` commands keep
  * the LLVM front end.
  */
 function apply_default_backend(): void
 {
-    // an explicit --backend stays: `compile --emit-library` refuses native by name
+    // an explicit --backend stays: `compile --backend=native --emit-library` writes the `.sig` only
     if (CompileArgs::$backend === '' && !CompileArgs::$emitLibrary) {
         CompileArgs::$backend = 'native';
     }
@@ -3838,6 +3838,9 @@ function collect_extern_decls_from_dir(string $dir, array $excludes): array
  * read from the INSTALLED lib/ via the argv0-relative finders, so a user
  * manifest gets the stdlib without listing it. Mirrors {@see \Cli\Commands\CompileCommand}.
  *
+ * `$sigOnly` (a library with `--backend=native`): the front end and the `.sig`, no object; the native backend
+ * does not compile a library's code yet.
+ *
  * @param string[] $sources
  * @param string[] $linkObjs
  * @param string[] $paths
@@ -3849,7 +3852,8 @@ function build_compile_module(
     array $linkObjs,
     string $linkFlags = '',
     bool $withStdlib = false,
-    array $paths = []
+    array $paths = [],
+    bool $sigOnly = false
 ): int {
     CompileArgs::$emitLibrary = $emitLibrary;
     if ($emitLibrary) { CompileArgs::$backend = ''; }
@@ -3896,6 +3900,25 @@ function build_compile_module(
         return 65;
     }
     if (CompileArgs::$checkOnly) {
+        return 0;
+    }
+    if ($sigOnly) {
+        /** @var array<string, bool> $libs */
+        $libs = [];
+        /** @var array<string, bool> $weak */
+        $weak = [];
+        foreach ($module->functions as $fn) {
+            if ($fn->ffiSymbol === null) { continue; }
+            if ($fn->ffiLibrary !== '' && $fn->ffiLibrary !== 'c') { $libs[$fn->ffiLibrary] = true; }
+            if ($fn->ffiWeak) { $weak[$fn->ffiSymbol] = true; }
+        }
+        if (!write_file($output . ".sig", Sig::emitModule($module, \array_keys($libs), \array_keys($weak)))) {
+            dprint("build: cannot write " . $output . ".sig");
+            return 73;
+        }
+        // an object of an earlier LLVM build does not belong to this interface (its layouts may differ)
+        if (file_exists($output)) { @\unlink($output); }
+        dprint("build: wrote " . $output . ".sig only: the native backend emits no library object yet");
         return 0;
     }
     /** @var string[] $undefTraps */

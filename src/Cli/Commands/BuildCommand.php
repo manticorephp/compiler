@@ -94,7 +94,7 @@ final class BuildCommand extends Command
         }
         $manifest = \json_decode($src, true);
         $libs =isset($manifest["libraries"]) ? $manifest["libraries"] : [];
-        $rc = $this->buildManifestLibraries($libs, $appsOnly);
+        $rc = $this->buildManifestLibraries($libs, $appsOnly, $args->value('backend', '') === 'native');
         if ($rc !== 0) {
             return $rc;
         }
@@ -494,7 +494,8 @@ final class BuildCommand extends Command
         return false;
     }
 
-    private function buildManifestLibraries(array $libs, bool $appsOnly): int
+    /** @param bool $sigOnly an explicit `--backend=native`: each library's `.sig`, no object */
+    private function buildManifestLibraries(array $libs, bool $appsOnly, bool $sigOnly): int
     {
         foreach ($libs as $lib) {
             // --apps-only skips BUILDING the libraries; the list itself is still
@@ -593,16 +594,16 @@ final class BuildCommand extends Command
             // Every library but the stdlib itself declares the stdlib's functions
             // ({@see build_compile_module}).
             $libStdlib = \Manticore\CompileArgs::$exportTypes;
-            if (!\Manticore\CompileArgs::$checkOnly && \Manticore\build_cache_hit($sources, $paths, $output, true, [], "", $libStdlib)) {
+            if (!$sigOnly && !\Manticore\CompileArgs::$checkOnly && \Manticore\build_cache_hit($sources, $paths, $output, true, [], "", $libStdlib)) {
                 \Manticore\dprint("build: cache hit library " . $name);
                 $rc = 0;
             } else {
                 // Preserve the cache identity before lower_module releases source
                 // contents through its reference parameter.
                 $cacheKey = \Manticore\build_cache_key($sources, $paths, $output, true, [], "", $libStdlib);
-                // a library is always LLVM; an application target after it keeps the requested backend
+                // a library object is always LLVM; an application target after it keeps the requested backend
                 $backend = \Manticore\CompileArgs::$backend;
-                $rc = \Manticore\build_compile_module($sources, $output, true, [], "", $libStdlib, $paths);
+                $rc = \Manticore\build_compile_module($sources, $output, true, [], "", $libStdlib, $paths, $sigOnly);
                 \Manticore\CompileArgs::$backend = $backend;
                 if ($rc === 0 && !\Manticore\CompileArgs::$checkOnly) { \Manticore\build_cache_store($sources, $paths, $output, true, [], "", $libStdlib, $cacheKey); }
             }
