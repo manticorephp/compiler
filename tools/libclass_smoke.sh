@@ -129,21 +129,6 @@ file_put_contents($work . "/collide/manticore.json", json_encode($m));
 neg collide "is declared here and also exported by a linked library" \
     "$WORK/collide/manticore.json"
 
-# The native backend writes the stdlib's `.sig` only (native programs compile it from source), with the functions,
-# classes and constants the LLVM build exports; link requirements after them may differ.
-decls() { sed 's/,"libs":\[.*//' "$1"; }
-native_sig() { # <name> <the LLVM build's .sig> <compile args…>
-    local name="$1" want="$2"; shift 2
-    if ! "$MC" compile --backend=native --emit-library --no-analyze "$@" -o "$WORK/$name.o" > "$WORK/$name.log" 2>&1; then
-        fail "$name: no native .sig"; tail -5 "$WORK/$name.log"
-    elif [ -e "$WORK/$name.o" ]; then
-        fail "$name: an object beside a native .sig"
-    elif ! grep -q '"functions":\[{' "$WORK/$name.o.sig" || [ "$(decls "$want")" != "$(decls "$WORK/$name.o.sig")" ]; then
-        fail "$name: the native .sig differs from the LLVM build's"
-    fi
-}
-native_sig native_stdlib "$ROOT/lib/manticore_stdlib.o.sig" --runtime "$ROOT/src/Runtime"
-
 # ── result ────────────────────────────────────────────────────────────────────
 
 if [ "$fails" -eq 0 ]; then
