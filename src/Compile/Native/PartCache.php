@@ -5,7 +5,7 @@ namespace Compile\Native;
 /**
  * The native compile cache (docs/design/native/cache.md): one entry per function. The key is the function's LIR as
  * the inliner receives it, the state of every callee it may inline (that callee's own key, Merkle-style), the knobs
- * that change optimization or selection, the target and the compiler's identity. The value is the optimized LIR
+ * that change optimization or selection, the target and the identity of the compiler's code generation ({@see BackendId}). The value is the optimized LIR
  * (what later callers inline) and the selected machine code. Correctness never rests on normalization: a key covers
  * every input of the function's output, so a hit is the bytes a miss would produce.
  */
@@ -32,10 +32,14 @@ final class PartCache
             // (--emit-asm keeps instructions; an entry holds encoded machine code)
             return null;
         }
-        try {
-            $id = \Manticore\self_exe_id();
-        } catch (\Throwable $e) {
-            return null;
+        $id = BackendId::$code;
+        if ($id[0] === '@') {
+            // no digest of its own code (LLVM built it, or Zend runs it): the binary's identity, a new one every rebuild
+            try {
+                $id = \Manticore\self_exe_id();
+            } catch (\Throwable $e) {
+                return null;
+            }
         }
         if ($id === '') {
             return null;
@@ -50,6 +54,8 @@ final class PartCache
             }
             self::prune($root, $tag);
         }
+        \Compile\Stats::line('native cache id ' . $id);
+        self::pruneSize($c->dir);
         $off = \array_keys(Optimize::$off);
         \sort($off);
         $c->env = \implode("\x1f", [
@@ -93,6 +99,29 @@ final class PartCache
         }
     }
 
+    /**
+     * Entries outlive a rebuild of the compiler ({@see BackendId}), so one directory is bounded too: past
+     * `NBE_CACHE_MAX_MB` (default 2048) the least recently used go, checked at most once an hour in a detached process,
+     * and only what nothing has used since the check before (a compile links cached objects where they lie).
+     * ponytail: a compile that takes an object during the check itself can lose it: its link fails, a rerun works.
+     */
+    private static function pruneSize(string $dir): void
+    {
+        $m = @\filemtime($dir . '/pruned');
+        if ($m === false) {
+            @\touch($dir . '/pruned');
+            return;
+        }
+        if ($m > \time() - 3600) {
+            return;
+        }
+        $e = \getenv('NBE_CACHE_MAX_MB');
+        $cap = \max(1, \is_string($e) && $e !== '' ? (int)$e : 2048) * 1048576;
+        \Manticore\system('(cd ' . \escapeshellarg($dir) . ' && ls -lt | awk -v cap=' . (string)$cap
+            . " '\$9 == \"pruned\" { old = 1 } \$9 ~ /^(c-)?[0-9a-f]+(\\.o)?\$/ { s += \$5; if (old && s > cap) print \$9 }'"
+            . ' | xargs rm -f; touch pruned) >/dev/null 2>&1 &');
+    }
+
     public function key(string $lir, string $callees): string
     {
         return \sha1($this->env . $lir . "\x1e" . $callees);
@@ -117,6 +146,7 @@ final class PartCache
             return null;
         }
         $this->hits++;
+        @\touch($p);
         $this->bytesIn += \strlen($s);
         $n = (int)$f[2];
         return [(int)$f[1], \substr($f[3], 0, $n), \substr($f[3], $n)];
@@ -136,7 +166,7 @@ final class PartCache
     }
 
     /** A chunk object's bundle format (docs/design/native/object-chunks.md) */
-    private const CHUNK_FORMAT = 'ncb1';
+    private const CHUNK_FORMAT = 'ncb2';
 
     /** Where the object of chunk key `$key` lives (beside its bundle) */
     public function chunkObject(string $key): string
@@ -147,10 +177,13 @@ final class PartCache
     /** A chunk's bundle (`Program::chunkHits`), null when it or its object is missing */
     public function getChunk(string $key): ?string
     {
-        $s = @\file_get_contents($this->dir . '/c-' . $key);
-        if (!\is_string($s) || !\str_starts_with($s, self::CHUNK_FORMAT . "\x1d") || !\is_file($this->chunkObject($key))) {
+        $p = $this->dir . '/c-' . $key;
+        $s = @\file_get_contents($p);
+        if (!\is_string($s) || !\str_starts_with($s, self::CHUNK_FORMAT . "\x1d") || !\is_file($p . '.o')) {
             return null;
         }
+        @\touch($p);
+        @\touch($p . '.o');
         $this->bytesIn += \strlen($s);
         return \substr($s, \strlen(self::CHUNK_FORMAT) + 1);
     }

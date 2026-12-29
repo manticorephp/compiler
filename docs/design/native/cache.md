@@ -69,7 +69,7 @@ its optimized body), `~` when it is in the program but in the function's own SCC
 whether it is done does not matter: the state is the same in any order), `?` when absent, whether it has
 exactly one reference (`single` tier), is recursive, leaves an exception (`EhVerify::retStates`). A function the
 inliner does not consider (runtime helpers, cold functions: `Inline::takes`) gets only its callees' leaf bits.
-The compiler identity selects the directory (§5), so it is in every key too.
+The identity of the compiler's code generation selects the directory (§5), so it is in every key too.
 
 **No program-wide budget** (since the parallel inline loop, [parallel.md](parallel.md) §2): until then a 40 %-of-the-
 program budget spent in call-graph order was the one input that depended on everything before the function, and
@@ -99,7 +99,7 @@ program's classes, `__main`.
 
 **Object parts** (2026-11-25, [object-chunks.md](object-chunks.md)): a big program is now written as one object per
 lowering chunk plus a program object, and a chunk whose functions' keys all match reuses its cached object (`c-<key>.o`
-beside its bundle `c-<key>`, format `ncb1`, in this directory); the per-function entries stay the unit below it. The
+beside its bundle `c-<key>`, format `ncb2`, in this directory); the per-function entries stay the unit below it. The
 paragraph that follows is the reasoning of the one-object design it replaced.
 
 **No object parts, no weak symbols** (until 2026-11-25). The alternative — compile parts to separate `.o` files and let the linker
@@ -150,9 +150,13 @@ is there for the large ones (M15: the compiler itself), where the backend grows 
 
 - Directory: `dirname(obj_cache_dir())/native-parts/<id>/`, beside the stdlib index (`native-stdlib/`) and the LLVM
   object cache (`obj/`); `MANTICORE_OBJ_CACHE_DIR` / `MANTICORE_HOME` move all of them. `<id>` = sha1 of the format
-  tag, `COMPILER_VERSION` and the compiler binary's size + mtime (`self_exe_id`, the identity every side cache uses).
-- **Never trusted across compilers**: a rebuilt compiler opens a new `<id>` directory; directories of other
-  identities that nothing wrote for a day are removed (detached `rm -rf`) when a new one is made. Under Zend (no
+  tag, `COMPILER_VERSION` and the backend id (§10); in a compiler that has none (LLVM built it), of the binary's size +
+  mtime (`self_exe_id`, the identity the front end's side caches keep using: stdlib index, prelude demand, analyzer).
+- **Never trusted across different code generators**: a compiler whose machine code from `Program::link` on differs
+  opens a new `<id>` directory; directories of other identities that nothing wrote for a day are removed (detached
+  `rm -rf`) when a new one is made. One directory now lives through many rebuilds, so it is bounded: past
+  `NBE_CACHE_MAX_MB` (default 2048) the least recently used entries go (a hit touches its files), checked at most once
+  an hour. `manticore cache clear` removes all of it. Under Zend (no
   binary identity) and for tools that call `Program` directly (`native_dev.php`, the unit tests) the cache is off.
 - Entries are written through a temp name + rename; a short or foreign-format file is a miss. Concurrent compiles
   may write the same key: same bytes.
@@ -200,7 +204,7 @@ program again (one front-end round, every function a hit). Cache = the entries t
 - A warm hit still decodes every function's LIR (needed when a later function inlines it, and by `live()`):
   ≈ 0.3 ms per function; lazy decoding of big non-inlinable bodies would cut it.
 - Entries are verbose text (≈ 13 KB per function on average, ~1–4 MB per program); no compression (zlib in the
-  compiler is pure PHP, slower than the work it would save). Pruning is by compiler identity only.
+  compiler is pure PHP, slower than the work it would save).
 - RangeScan is superlinear on huge functions (`frame_large`: ~7 s).
 - `-j` covers selection only (≈ 40 % of a cold backend).
 - `-j` workers' cache writes are not counted in the parent's `native cache:` line.
@@ -237,3 +241,30 @@ why `loop_carried_cell_local` warm is ~60 ms slower; the index grew 1.68 → 1.9
 thaw cost sits inside the `native stdlib index` step (not measured apart).
 Left open: a program whose front-end rewrite introduces a helper nothing names falls back to the extra round
 (`NBE_ROUNDS=1` names it); the hint still covers that for repeat compiles.
+
+## 10. The backend id: a cache that survives a rebuild (#1140)
+
+Status 2026-12-29, `perf/native-cache-key`. Until then `<id>` was the binary's size + mtime, so every `bin/build` started
+cold. `Native\BackendId`:
+
+- **What it is**: a sha1 over the *machine code* of every function reachable from `Program::link` and
+  `Program::emitObjects` (inliner, optimizer, range scan, selection, encoders, object writers, `PartCache`, the runtime
+  helpers' generators, and the stdlib and runtime helpers all of these call), and over the data they reference (tables,
+  static property defaults, descriptors, with the functions those name). `__main` counts by its own code and data (static
+  initialisers). Debug marks do not count. A symbol that is no part of the program (libc) counts by name. The by-name call
+  and reflection tables are not followed: they name every function of the compiler, and nothing after lowering calls by a
+  run-time name.
+- **What it leaves out**: parser, analyzer, MIR passes, `Lower*`. They reach a cached entry only through its key (LIR,
+  callee state, chunk membership).
+- **How it gets there**: `BackendId::$code` holds a placeholder literal; when the program being linked is the compiler,
+  `Program::link` overwrites it with the digest of the code it just linked (from `CodePiece`s, or from the chunk bundle on
+  a hit, so cold, warm and `--no-cache` builds stamp the same value). No generated source file, no new builtin: the pinned
+  release compiles it as a plain string, and the compiler it makes, like one LLVM built, falls back to size + mtime.
+- **A miscompiled compiler**: a hash of the backend's *sources* would not tell a compiler whose backend was compiled wrong
+  (by the generation before it) from a good one built from the same sources, and the good one would link the bad one's
+  code. The digest is over the code that runs, so the two have different ids and never share a directory. The same holds
+  for a front-end fix that changes the backend's own machine code: it opens a new directory. What a wrong *front end*
+  lowers wrongly is a different LIR, hence a different key.
+- **What still starts cold**: an edit that changes backend code, and an edit elsewhere that changes the code the backend
+  shares: a class added (ids shift), a reference-counted property added (the class's drop function), a stdlib function
+  the backend calls.
