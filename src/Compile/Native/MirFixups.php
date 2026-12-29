@@ -247,11 +247,9 @@ final class MirFixups
                     // internal code naming its class in a local (`$cls = 'Filter\\FilterFailedException'; new $cls(…)`: the
                     // stdlib cannot spell a prelude class): that class is rooted in the registry ({@see ReflData::roots})
                     foreach (self::stringStores($fd->body, $n->classExpr->name) ?: (self::capturedStrings($m, $fd, $n->classExpr->name) ?: self::paramStrings($m, $fd, $n->classExpr->name)) as $lit) {
-                        foreach ($m->classes as $cn => $_) {
-                            if (\strcasecmp((string)$cn, \ltrim($lit, '\\')) === 0) {
-                                $m->reflectNames[(string)$cn] = true;
-                                ReflData::$lits[\strtolower((string)$cn)] = true;
-                            }
+                        self::rootClass($m, $lit);
+                        if (PrebuiltStdlib::$building) {
+                            PrebuiltStdlib::$builds[$lit] = true;
                         }
                     }
                 }
@@ -450,6 +448,17 @@ final class MirFixups
         }
     }
 
+    /** The class `$name` names, if the program has it, into the registry `new $c` reads. */
+    private static function rootClass(Module $m, string $name): void
+    {
+        foreach ($m->classes as $cn => $_) {
+            if (\strcasecmp((string)$cn, \ltrim($name, '\\')) === 0) {
+                $m->reflectNames[(string)$cn] = true;
+                ReflData::$lits[\strtolower((string)$cn)] = true;
+            }
+        }
+    }
+
     /**
      * The user code that puts every class into the reflection registry (`$m->reflectAll`, and the lits the info classes
      * need): a run-time class name, `new $c`, SplFileInfo's prelude methods. {@see run} applies it before the fixups; the
@@ -458,6 +467,11 @@ final class MirFixups
      */
     public static function reflectScan(Module $m): void
     {
+        if (PrebuiltStdlib::$lib !== null) {
+            foreach (PrebuiltStdlib::$builds as $c => $_) {
+                self::rootClass($m, (string)$c);
+            }
+        }
         foreach ($m->functions as $fd) {
             if (!self::userCode($m, $fd)) {
                 continue;

@@ -19,6 +19,8 @@ final class PrebuiltStdlib
     public static array $entries = [];
     /** @var array<string, string> building: C symbol → the library it is in, `!` before one bound weakly */
     public static array $bindings = [];
+    /** @var array<string, bool> classes the stdlib builds by a name it spells (`$c = 'Filter\\FilterFailedException'; new $c`) */
+    public static array $builds = [];
     /** @var string[] building: `f:strlen` / `c:hashcontext`, a tab, the declaration */
     public static array $units = [];
 
@@ -91,6 +93,7 @@ final class PrebuiltStdlib
             $l->bodies[$l->unitOf((string)$fn)][] = $body;
         }
         NativeLib::expect($path, $nat[1], Sig::strListFromJson($json, 'rt') ?? []);
+        self::$builds = \array_fill_keys(Sig::strListFromJson($json, 'builds') ?? [], true);
         self::$lib = $l;
     }
 
@@ -301,6 +304,7 @@ final class PrebuiltStdlib
         foreach (self::$entries as $n => $e) {
             $entries[] = (string)$n . "\t" . $e;
         }
-        return ['tags' => \array_map(\strval(...), \array_keys($index)), 'demand' => $lines, 'units' => self::$units, 'entries' => $entries];
+        return ['tags' => \array_map(\strval(...), \array_keys($index)), 'demand' => $lines, 'units' => self::$units, 'entries' => $entries,
+            'builds' => \array_map(\strval(...), \array_keys(self::$builds))];
     }
 }
