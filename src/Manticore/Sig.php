@@ -851,15 +851,15 @@ final class Sig
             . ",\"refout\":" . ($p->refOut ? "true" : "false")
             . ",\"cellarg\":" . ($p->cellArg ? "true" : "false")
             . ",\"variadic\":" . ($p->variadic ? "true" : "false");
-        // (an array crosses whole: null in its place read as "no array", a wrong value)
-        $def = $p->default === null ? '' : self::encodeValue($p->default);
-        if ($def === '' && $p->default !== null) {
-            if (\Compile\Native\NativeLib::$building) {
-                throw new \RuntimeException('a native library cannot hold a default of parameter $' . $p->name . ' that is no literal yet');
-            }
-            $def = self::encodeDefault($p->default);
-        }
+        $def = self::encodeDefault($p->default);
         if ($def !== "") { $out = $out . ",\"default\":" . $def; }
+        $val = $p->default === null ? '' : self::encodeValue($p->default);
+        if ($val !== '' && $val !== $def) {
+            // an array, under a key of its own: `default` is null for it, all a compiler before this key can read
+            $out = $out . ",\"defarr\":" . $val;
+        } elseif ($val === '' && $p->default !== null && \Compile\Native\NativeLib::$building) {
+            throw new \RuntimeException('a native library cannot hold a default of parameter $' . $p->name . ' that is no literal yet');
+        }
         if ($p->nullRejectHint !== "") { $out = $out . ",\"nonnull\":" . self::jsonStr($p->nullRejectHint); }
         return $out . "}";
     }
@@ -1356,10 +1356,10 @@ final class Sig
         // param `array` would make isset/index use the NaN-boxed bits as a
         // pointer and fault. `mixed` lets the cell-base unbox paths apply.
         if (!isset($p["default"])) { return null; }
+        if (isset($p["defarr"])) { return self::decodeValue($p["defarr"], $span); }
         $d = $p["default"];
         if (!\is_array($d)) { return null; }
         $k = (string)$d["k"];
-        if ($k === "arr") { return self::decodeValue($d, $span); }
         $v = (string)$d["v"];
         if ($k === "int")   { return new IntLiteral((int)$v, $span); }
         if ($k === "str")   { return new StringLiteral($v, $span); }
