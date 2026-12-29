@@ -80,6 +80,8 @@ trait LowerExceptions
     private array $raisePartsUsed = [];
     /** @var int while a pad is lowered: the vreg holding its exception; a release that throws there chains under it */
     private int $mergeX = -1;
+    /** … and this compile's own code does: a program linking a library may leave it to the library's */
+    private bool $btOwn = false;
     /** The program queries a trace (`Module::$needsBacktrace`): every call site writes the shadow stack. */
     private bool $bt = false;
     /** @var array<string, string> callee symbol → php's frame name (`f`, `C->m`, `C::m`) */
@@ -637,7 +639,7 @@ trait LowerExceptions
             } else {
                 // (a cell helper's own entry, written by its caller, names a frame php does not have: the frames above it; the
                 // method-name lookup's raise is the site's, whose call has no frame yet)
-                $args[] = isset(self::$cellHelpers[$this->fn]) || $this->fn === self::MRES ? $this->aluK('addi', $this->btD, -1) : $this->btD;
+                $args[] = $this->btHelper() || $this->fn === self::MRES ? $this->aluK('addi', $this->btD, -1) : $this->btD;
             }
         }
         $this->emit(new LirOp('call', -1, $args, 0, false, $this->raiseHelperSym($class, $this->btEnt >= 0)));
@@ -772,7 +774,7 @@ trait LowerExceptions
                 $pad = $this->pad($this->stmtLive);
                 $args = \array_merge($p, [$this->kInt($this->f->file === '' ? 0 : $this->curLine), $this->fileLit()]);
                 if ($this->btEnt >= 0) {
-                    $args[] = isset(self::$cellHelpers[$this->fn]) || $this->fn === self::MRES ? $this->aluK('addi', $this->btD, -1) : $this->btD;
+                    $args[] = $this->btHelper() || $this->fn === self::MRES ? $this->aluK('addi', $this->btD, -1) : $this->btD;
                 }
                 $this->emit(new LirOp('call', -1, $args, 0, false, $this->raisePartsSym($class, $shape, $this->btEnt >= 0)));
                 $go = $this->f->newBlock();
@@ -1048,8 +1050,9 @@ trait LowerExceptions
     public function useTrace(\Compile\Mir\Module $m): void
     {
         $this->srcFile = $m->sourceFile;
-        // ponytail: a library's frames are missing from traces (libraries.md); its raise sites and calls keep no entries
-        $this->bt = $m->needsBacktrace && !NativeLib::$building;
+        // (a library's code always keeps it: so does what a program linking one needs of the runtime, its own code when it asks)
+        $this->bt = $m->needsBacktrace || NativeLib::general();
+        $this->btOwn = $m->needsBacktrace || NativeLib::$building;
         // an entry: {name, line, file} (32 bytes), and with frame objects {…, $this, the name it was stored beside} (64)
         ObjectRuntime::$btShift = NativeLib::general() ? 6 : (!$this->bt ? 4 : (\Compile\Debug::$btObjects ? 6 : 5));
         if (!$this->bt) {
@@ -1079,6 +1082,16 @@ trait LowerExceptions
                 $this->btSelf[self::symbol($name)] = true;
             }
         }
+        $this->classBtNames($lsb);
+        foreach (NativeLib::$forwards as $name => $body) {
+            // (a library's body is the frame, the declaration calling it none)
+            $this->btNames[self::symbol($body)] = $this->btNames[self::symbol((string)$name)] ?? '';
+        }
+    }
+
+    /** @param array<string, string[]> $lsb */
+    private function classBtNames(array $lsb): void
+    {
         foreach ($this->ct->classes as $c => $cd) {
             foreach ($cd->methodMeta as $mn => $mm) {
                 $h = $this->ct->resolve($c, $mn);
@@ -1133,6 +1146,9 @@ trait LowerExceptions
         }
         $this->rt->bss[ObjectRuntime::BT] = (1 << ObjectRuntime::$btShift) * ObjectRuntime::BT_CAP;
         $this->rt->bss[ObjectRuntime::BT_DEPTH] = 8;
+        if (!$this->btOwn) {
+            return;
+        }
         // (marked: {@see Dce} drops it from a body that keeps no trace)
         $this->btD = $this->f->newVreg();
         $this->emit(new LirOp('ld', $this->btD, [$this->adrSym(ObjectRuntime::BT_DEPTH)], 0, false, 'bt'));
@@ -1194,11 +1210,17 @@ trait LowerExceptions
         }
     }
 
+    /** Is the function being lowered one php has no frame for, whose caller's entry already names the callee it stands for? */
+    private function btHelper(): bool
+    {
+        return isset(self::$cellHelpers[$this->fn]) || \str_starts_with($this->fn, NativeLib::PREFIX);
+    }
+
     /** A dynamic call's hop: no frame of its own ({@see $btPass}) */
     private function btPassName(string $n): bool
     {
         // a generator's resume steps (`foreach`, Generator methods) and a fiber's entry steps are hops too
-        return isset(self::$thunks[$n]) || \str_starts_with($n, NativeLib::PREFIX) || isset(self::$dynHelpers[$n]) || isset(self::$cellHelpers[$n]) || $n === self::DYN || $n === self::DYN_ARR || $n === self::DYN_ARR_REF || $n === '__nat_call_meth' || $n === self::MRES || $n === self::MMAGIC || $n === Routes::TRAV_ITER || $n === Routes::ITER_OF
+        return isset(self::$thunks[$n]) || \str_starts_with($n, NativeLib::PREFIX) || isset(NativeLib::$forwards[$n]) || isset(self::$dynHelpers[$n]) || isset(self::$cellHelpers[$n]) || $n === self::DYN || $n === self::DYN_ARR || $n === self::DYN_ARR_REF || $n === '__nat_call_meth' || $n === self::MRES || $n === self::MMAGIC || $n === Routes::TRAV_ITER || $n === Routes::ITER_OF
             || \str_starts_with($n, '__nat_gen_') || \str_starts_with($n, 'Generator__')
             || $n === 'Fiber__enter' || $n === 'Fiber__natRun' || $n === 'Fiber__natCall' || $n === '__nat_fib_run';
     }
@@ -1214,10 +1236,12 @@ trait LowerExceptions
             }
             return;
         }
-        if ($this->btEnt < 0 || !isset($this->btNames[$sym])) {
+        $out = NativeLib::$building && \str_starts_with($sym, self::symbol(NativeLib::PREFIX));
+        if ($this->btEnt < 0 || (!$out && !isset($this->btNames[$sym]))) {
             return;
         }
-        if ($op->op === 'calli' || !isset($this->btSelf[$sym])) {
+        // (an adapter, a hop of the program's, names what it calls)
+        if (!$out && ($op->op === 'calli' || !isset($this->btSelf[$sym]))) {
             $this->cur->ops[] = new LirOp('st', -1, [$this->lit($this->btNames[$sym]), $this->btEnt], 0, false, 'btc');
         }
         // (marked: an inlined callee's own name store moves to this entry, and one that calls nothing drops both, {@see Inline::inlineAt})
@@ -1388,7 +1412,7 @@ trait LowerExceptions
                 $this->kInt($cd->propertyOffset('traceLines')), $this->kInt($cd->propertyOffset('traceFiles'))], '');
         } elseif ($this->btEnt >= 0) {
             // (a cell helper's own entry, written by its caller, names a frame php does not have: the frames above it)
-            $this->call(ObjectRuntime::BT_CAPTURE, [$e, isset(self::$cellHelpers[$this->fn]) ? $this->aluK('addi', $this->btD, -1) : $this->btD, $this->kInt($cd->propertyOffset('traceNames')),
+            $this->call(ObjectRuntime::BT_CAPTURE, [$e, $this->btHelper() ? $this->aluK('addi', $this->btD, -1) : $this->btD, $this->kInt($cd->propertyOffset('traceNames')),
                 $this->kInt($cd->propertyOffset('traceLines')), $this->kInt($cd->propertyOffset('traceFiles'))], '');
         }
     }

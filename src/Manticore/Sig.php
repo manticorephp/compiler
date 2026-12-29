@@ -836,7 +836,7 @@ final class Sig
         foreach ($fn->params as $p) {
             if (!$first) { $out = $out . ","; }
             $first = false;
-            $out = $out . self::emitParam($p, $body !== '');
+            $out = $out . self::emitParam($p, $body !== '', $fn->name);
         }
         $out = $out . "],\"ret\":" . self::jsonStr(self::encodeReturn($fn));
         if ($fn->overloadOf !== "") { $out = $out . ",\"overload\":" . self::jsonStr($fn->overloadOf); }
@@ -846,7 +846,7 @@ final class Sig
     /** One parameter of a lowered signature — shared by the function and the
      *  method emitters so a method's calling convention can never drift from a
      *  free function's. */
-    private static function emitParam(\Compile\Mir\Param $p, bool $body = false): string
+    private static function emitParam(\Compile\Mir\Param $p, bool $body = false, string $fn = ''): string
     {
         $out = "{\"name\":" . self::jsonStr($body && $p->name === 'this' ? 'self' : $p->name)
             . ",\"type\":" . self::jsonStr(self::encodeParam($p))
@@ -861,7 +861,7 @@ final class Sig
             // an array, under a key of its own: `default` is null for it, all a compiler before this key can read
             $out = $out . ",\"defarr\":" . $val;
         } elseif ($val === '' && $p->default !== null && !$body && \Compile\Native\NativeLib::$building) {
-            throw new \RuntimeException('a native library cannot hold a default of parameter $' . $p->name . ' that is no literal yet');
+            throw new \RuntimeException('function ' . $fn . ': a native library cannot hold a default of parameter $' . $p->name . ' that is no literal yet');
         }
         if ($p->nullRejectHint !== "") { $out = $out . ",\"nonnull\":" . self::jsonStr($p->nullRejectHint); }
         return $out . "}";
@@ -906,6 +906,16 @@ final class Sig
                 return 'array<mixed,' . $elemHint . '>';
             }
             return $elemHint . '[]';
+        }
+        if ($k === Type::KIND_UNION) {
+            /** @var string[] $arms */
+            $arms = [];
+            foreach ($t->atoms ?? [] as $a) {
+                $h = self::encodeType($a);
+                if ($h === '') { return ''; }
+                $arms[] = $h;
+            }
+            return \implode('|', $arms);
         }
         return '';
     }

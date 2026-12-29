@@ -565,10 +565,11 @@ trait LowerRefs
                 return $sym;
             }
             $code = $t->kind === Type::KIND_BOOL ? 4 : ['i' => 1, 'f' => 2, 's' => 3, 'a' => 5, 'o' => 6][$k];
-            $cls = $code === 6 && $this->ct->has($t->class ?? '') ? \ltrim($this->ct->classes[$t->class]->display(), '\\') : '';
+            $named = $code === 6 && ($this->ct->has($t->class ?? '') || $this->ct->isInterface(\ltrim($t->class ?? '', '\\')));
+            $cls = !$named ? '' : \ltrim($this->ct->has((string)$t->class) ? $this->ct->classes[$t->class]->display() : (string)$t->class, '\\');
             $this->ptrData[$sym] = \pack('P', $code) . \pack('P', $meta->allowsNull() ? 1 : 0)
                 . \str_repeat(\pack('P', MemoryAbi::STRING_HEADER_SIZE), 3);
-            $ids = $code === 6 && $this->ct->has($t->class ?? '') ? $this->ct->idsOf((string)$t->class) : [];
+            $ids = $named ? $this->ct->idsOf(\ltrim((string)$t->class, '\\')) : [];
             $this->ptrData[$sym . '_ids'] = \pack('P', \count($ids)) . \implode('', \array_map(fn(int $id): string => \pack('P', $id), $ids));
             $this->ptrData[$sym] = \substr($this->ptrData[$sym], 0, 16) . \pack('P', 0) . \substr($this->ptrData[$sym], 24);
             $this->relocs[$sym] = [16 => $sym . '_ids', 24 => $this->tabStr(\ltrim($decl, '\\') . '::$' . $p),

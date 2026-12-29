@@ -17,6 +17,10 @@ use Compile\MemoryAbi;
  * the frame pointer is set), the global index of its first scope. `nrt_ct_rows`: 8 bytes, offset | line << 32 (20
  * bits) | scope << 52 (12 bits, 1-based within the function, 0 = its own body). `nrt_ct_scopes`: 16 bytes, name | file
  * << 32, call line | parent scope << 32 (global, 1-based, 0 = the function). `nrt_ct_str`: the strings.
+ *
+ * A library's object holds the tables of its own code and exports {@see library}, which answers where they are; the program
+ * linking it asks each library's in turn for a pc its own table lacks ({@see NativeLib::$crash}). A forwarder or an adapter
+ * has an empty name there: php has no such frame, none is printed.
  */
 final class CrashTrace
 {
@@ -33,6 +37,8 @@ final class CrashTrace
     private const ROWS = 'nrt_ct_rows';
     private const SCOPES = 'nrt_ct_scopes';
     private const STR = 'nrt_ct_str';
+    /** a library's four tables, and before the hash that tells it apart the function that answers their address */
+    private const LIB = 'nrt_ct_lib';
     private const BUF = 'nrt_ct_buf';
     /** the number of the next frame line */
     private const N = 'nrt_ct_n';
@@ -74,6 +80,14 @@ final class CrashTrace
         $bss[self::SA] = 160;
         $bss[self::STACK] = self::STACK_SIZE;
         return $out;
+    }
+
+    /** `()`: the address of this library's tables; `$id` tells the library apart. */
+    public static function library(string $id): LirFunc
+    {
+        $b = new LirBuilder(self::LIB . '_' . $id);
+        $b->ret($b->adr(self::LIB));
+        return $b->f;
     }
 
     /** A NUL-terminated constant string's address. */
@@ -171,6 +185,11 @@ final class CrashTrace
         $cnt = $b->ld($tab, 0);
         $e = $b->addi($tab, 8);
         $i = $b->k(0);
+        $libs = \array_keys(NativeLib::$crash);
+        $rowTab = $libs === [] ? -1 : $b->adr(self::ROWS);
+        $scTab = $libs === [] ? -1 : $b->adr(self::SCOPES);
+        $strTab = $libs === [] ? -1 : $b->adr(self::STR);
+        $lib = $libs === [] ? -1 : $b->k(0);
         $loop = $b->block();
         $test = $b->block();
         $miss = $b->block();
@@ -188,6 +207,23 @@ final class CrashTrace
         $b->br($loop);
         // an unknown faulting pc prints as ??; an unknown return address is outside the program (the C start): the end
         $b->at($miss);
+        foreach ($libs as $n => $l) {
+            $ask = $b->block();
+            $past = $b->block();
+            $b->cbr('eq', $lib, $n, true, $ask, $past);
+            $b->at($ask);
+            $h = $b->call((string)$l, []);
+            $b->mov($tab, $b->ld($h, 0));
+            $b->mov($rowTab, $b->ld($h, 8));
+            $b->mov($scTab, $b->ld($h, 16));
+            $b->mov($strTab, $b->ld($h, 24));
+            $b->mov($cnt, $b->ld($tab, 0));
+            $b->addi($tab, 8, $e);
+            $b->mov($i, $b->k(0));
+            $b->addi($lib, 1, $lib);
+            $b->br($loop);
+            $b->at($past);
+        }
         $top = $b->block();
         $quiet = $b->block();
         $b->cbr('eq', $back, 0, true, $top, $quiet);
@@ -197,10 +233,10 @@ final class CrashTrace
         $b->at($quiet);
         $b->ret($b->k(-1));
         $b->at($found);
-        $str = $b->adr(self::STR);
+        $str = $strTab >= 0 ? $strTab : $b->adr(self::STR);
         $w2 = $b->ld($e, 16);
         $w3 = $b->ld($e, 24);
-        $rows = $b->op('add', $b->adr(self::ROWS), $this->shl($this->hi($w2), 3));
+        $rows = $b->op('add', $rowTab >= 0 ? $rowTab : $b->adr(self::ROWS), $this->shl($this->hi($w2), 3));
         $sbase = $b->ld($e, 32);
         $rc = $this->lo($w3);
         $line = $b->k(0);
@@ -242,9 +278,10 @@ final class CrashTrace
         $b->at($sloop);
         $b->cbr('eq', $scope, 0, true, $own, $sone);
         $b->at($sone);
-        $s = $b->op('add', $b->adr(self::SCOPES), $this->shl($b->addi($scope, -1), 4));
+        $s = $b->op('add', $scTab >= 0 ? $scTab : $b->adr(self::SCOPES), $this->shl($b->addi($scope, -1), 4));
         $s0 = $b->ld($s, 0);
         $s1 = $b->ld($s, 8);
+        $shop = $this->named($str, $this->lo($s0));
         $this->head($b->op('add', $str, $this->lo($s0)));
         // an inlined internal body (stdlib, prelude/native) has no file: printed bare, as when it is not inlined
         $fs = $b->op('add', $str, $this->hi($s0));
@@ -256,10 +293,12 @@ final class CrashTrace
         $b->br($snl);
         $b->at($snl);
         $this->say("\n");
+        $this->past($shop);
         $b->mov($line, $this->lo($s1));
         $b->mov($scope, $this->hi($s1));
         $b->br($sloop);
         $b->at($own);
+        $hop = $this->named($str, $this->hi($w1));
         $this->head($b->op('add', $str, $this->hi($w1)));
         $has = $b->block();
         $end = $b->block();
@@ -268,6 +307,7 @@ final class CrashTrace
         $this->at($b->op('add', $str, $this->lo($w2)), $line);
         $b->at($end);
         $this->say("\n");
+        $this->past($hop);
         $b->ret($b->op('orr', $this->shl($rel, 16), $this->hi($w3)));
         return $b->f;
     }
@@ -304,6 +344,27 @@ final class CrashTrace
         $b->st($b->addi($n, 1), $at, 0);
         $this->say(' ');
         $this->b->call(self::PUTS, [$name], false);
+    }
+
+    /** In a program linking a library: when the name at `$off` of the strings `$str` is empty (a hop's) on to the block answered, {@see past}. */
+    private function named(int $str, int $off): ?LirBlock
+    {
+        if (NativeLib::$crash === []) {
+            return null;
+        }
+        $skip = $this->b->block();
+        $go = $this->b->block();
+        $this->b->cbr('eq', $this->b->ldb($this->b->op('add', $str, $off)), 0, true, $skip, $go);
+        $this->b->at($go);
+        return $skip;
+    }
+
+    private function past(?LirBlock $skip): void
+    {
+        if ($skip !== null) {
+            $this->b->br($skip);
+            $this->b->at($skip);
+        }
     }
 
     /** ` at file:line` */
@@ -510,6 +571,15 @@ final class CrashTrace
     {
         $d = $p->debug;
         $c = new self();
+        $names = $d->names;
+        foreach (NativeLib::$linked ? $names : [] as $sym => $_) {
+            if (\str_starts_with((string)$sym, Lower::symbol(NativeLib::PREFIX))) {
+                $names[$sym] = '';
+            }
+        }
+        foreach (NativeLib::$forwards as $f => $_) {
+            $names[Lower::symbol((string)$f)] = '';
+        }
         $fns = \pack('P', \count($t->off));
         $rowb = '';
         $scb = '';
@@ -525,7 +595,7 @@ final class CrashTrace
                 $map[$k] = ++$nsc;
             }
             foreach ($d->scopes[$sym] ?? [] as $k => [$callee, $parent, $line]) {
-                $scb .= \pack('VVVV', $c->intern($d->names[$callee] ?? $callee), $c->intern(\basename($d->files[$callee] ?? '')), $line, $parent === 0 ? 0 : $map[$parent]);
+                $scb .= \pack('VVVV', $c->intern($names[$callee] ?? $callee), $c->intern(\basename($d->files[$callee] ?? '')), $line, $parent === 0 ? 0 : $map[$parent]);
             }
             $first = $nrow;
             $base = $nsc - \count($map);
@@ -548,12 +618,16 @@ final class CrashTrace
                 }
             }
             $rel[\strlen($fns)] = $sym;
-            $fns .= \pack('PVVVVVVP', 0, $t->size[$sym], $c->intern($d->names[$sym] ?? $sym), $c->intern(\basename($file)), $first, $nrow - $first, $flags, $base);
+            $fns .= \pack('PVVVVVVP', 0, $t->size[$sym], $c->intern($names[$sym] ?? $sym), $c->intern(\basename($file)), $first, $nrow - $first, $flags, $base);
         }
         $p->ptrData[self::FNS] = $fns;
         $p->relocs[self::FNS] = $rel;
         $p->data[self::ROWS] = $rowb !== '' ? $rowb : \str_repeat("\0", 8);
         $p->data[self::SCOPES] = $scb !== '' ? $scb : \str_repeat("\0", 16);
         $p->data[self::STR] = $c->strs;
+        if (NativeLib::$building) {
+            $p->ptrData[self::LIB] = \str_repeat("\0", 32);
+            $p->relocs[self::LIB] = [0 => self::FNS, 8 => self::ROWS, 16 => self::SCOPES, 24 => self::STR];
+        }
     }
 }

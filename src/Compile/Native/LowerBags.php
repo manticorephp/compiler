@@ -697,6 +697,9 @@ trait LowerBags
      */
     private function dynPropRead(\Compile\Mir\DynProp_ $n): int
     {
+        if (NativeLib::$building) {
+            return $this->held($this->importCall($this->quietProp ? 'dq' : 'dg', '', [$n->object, $n->name], [], Type::cell(), $n, $this->scopeClass()), Type::cell());
+        }
         if (self::kind($n->type) !== 'c') {
             $this->rejectNode($n);
         }
@@ -1019,6 +1022,10 @@ trait LowerBags
      */
     private function dynPropUnset(\Compile\Mir\DynProp_ $t): void
     {
+        if (NativeLib::$building) {
+            $this->importCall('du', '', [$t->object, $t->name], [], Type::void(), $t, $this->scopeClass());
+            return;
+        }
         $mark = \count($this->tmpV);
         [$c, $owned, $base] = $this->dynRecv($t->object, 'Attempt to modify property on ');
         [$nm, $nmFresh] = $this->dynName($t->name);
@@ -1108,6 +1115,9 @@ trait LowerBags
 
     private function dynPropIsset(\Compile\Mir\DynProp_ $t): int
     {
+        if (NativeLib::$building) {
+            return $this->importCall('dx', '', [$t->object, $t->name], [], Type::bool_(), $t, $this->scopeClass());
+        }
         if (self::throwsRecv($t->object)) {
             $this->expr($t->object);
             return $this->kInt(0);
@@ -1315,6 +1325,13 @@ trait LowerBags
      */
     private function dynPropStore(\Compile\Mir\StoreDynProp_ $n): int
     {
+        if (NativeLib::$building) {
+            if ($n->value instanceof \Compile\Mir\RefCell_) {
+                $this->libraryRefuse($this->fn, 'a reference stored into a property named at run time');
+            }
+            $t = self::kind($n->type) === '' ? Type::cell() : $n->type;
+            return $this->held($this->importCall('ds', '', [$n->object, $n->name, self::under($n->value)], [], $t, $n, $this->scopeClass()), $t);
+        }
         if (self::throwsRecv($n->object)) {
             $this->expr($n->object);
             return $this->kInt(0);

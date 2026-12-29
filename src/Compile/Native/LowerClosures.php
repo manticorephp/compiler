@@ -2580,9 +2580,6 @@ trait LowerClosures
         if (!isset($this->callees[self::DYN])) {
             $this->reject('dynamic call (' . self::DYN . ' not loaded)', '');
         }
-        if (NativeLib::$building && $n->callee instanceof Call && $n->callee->function === '__nat_dyn_vis') {
-            $this->libraryRefuse($this->fn, 'a call of a method named at run time');
-        }
         $refPos = self::dynRefPos($this->fd, self::closureCallee($n));
         $this->dynBack = [];
         $post = \count($this->postName);
@@ -2698,7 +2695,8 @@ trait LowerClosures
     {
         if (NativeLib::$building) {
             $z = $this->kInt(0);
-            return $this->call(self::symbol(self::DYN), [$hv[0], $this->kInt($argc), $argv, $z, $z, $z], 'i');
+            return $meth ? $this->call(self::symbol('__nat_call_meth'), [$hv[0], $hv[1], $this->lit($scope), $this->kInt($argc), $argv, $z, $z, $z], 'i')
+                : $this->call(self::symbol(self::DYN), [$hv[0], $this->kInt($argc), $argv, $z, $z, $z], 'i');
         }
         $sym = 'nrt_ic_' . $this->f->symbol . '_' . (string)$this->f->nextVreg;
         // the entries, then the next entry to fill

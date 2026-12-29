@@ -114,7 +114,7 @@ trait LowerClasses
                 $p->default !== null,
                 $p->byRef,
                 $p->variadic,
-                $p->promoted,
+                $p->promoted !== '' || !isset(\Compile\Native\NativeLib::$promoted[$declaringClass . '::' . $p->name]) || $m->name !== '__construct' ? $p->promoted : 'public',
                 $this->attrNames($p->attributes),
                 $p->docComment ?? '',
             );

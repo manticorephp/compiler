@@ -2,7 +2,7 @@
 
 namespace Compile\Native;
 
-/** A class, interface or enum a library's source declares ({@see LibSource}). */
+/** A class, interface or enum a library's source declares ({@see LibSource}); a function (kind `function`), its one member. */
 final class LibClass
 {
     /** @var LibMember[] */
@@ -14,6 +14,10 @@ final class LibClass
     /** The token of its closing brace, in file {@see $file} */
     public int $end = 0;
     public int $file = 0;
+    /** Its doc comment as written, the lines its declaration starts and ends at */
+    public string $doc = '';
+    public int $line = 0;
+    public int $endLine = 0;
 
     /**
      * @param string $ctx   the file's `namespace` and `use` lines the declaration is read in

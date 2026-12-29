@@ -1985,7 +1985,7 @@ trait InferScans
         $open = [];
         foreach ($module->functions as $fn) {
             if ($fn->isExtern || $fn->isPrelude) { continue; }
-            $exported = \Compile\Native\NativeLib::$building && self::exportedFn($module, $fn);
+            $exported = \Compile\Native\NativeLib::$building && isset(\Compile\Native\NativeLib::$bodies[$fn->name]);
             $idx = 0;
             foreach ($fn->params as $p) {
                 $i = $idx;
@@ -2024,7 +2024,7 @@ trait InferScans
         }
         if (\count($cand) === 0 && \count($propCand) === 0) { return false; }
         /** @var array<int, array<string, bool>> $factsByFn */
-        $factsByFn = [$open];
+        $factsByFn = [];
         foreach ($module->functions as $fn) {
             if ($fn->isExtern) { continue; }
             $factsByFn[] = $this->extractDocListKeyFacts($fn);
@@ -2043,6 +2043,7 @@ trait InferScans
                 throw new \RuntimeException('MIR.infer: MANTICORE_SCAN_VERIFY: scanDocListKeyPromote replay differs from the walk:' . $bad);
             }
         }
+        $factsByFn[] = $open;
         return $this->reduceDocListKeyPromote($module, $factsByFn, $cand, $propCand);
     }
 
@@ -3987,6 +3988,14 @@ trait InferScans
     private function buildForeignElemMap(Module $module, array $tokFacts): array
     {
         $map = [];
+        foreach (\Compile\Native\NativeLib::$from === [] ? [] : $module->functions as $fn) {
+            // a native library's body is not to be seen here: anything, where it was compiled for an array of cells
+            foreach (isset(\Compile\Native\NativeLib::$from[$fn->name]) ? $fn->params : [] as $i => $p) {
+                if ($p->byRef && !$p->variadic && $p->type->isArray() && ($p->type->element->kind ?? '') === Type::KIND_CELL) {
+                    $map[$fn->name . '#' . (string)$i] = ['k:' . Type::KIND_CELL => true];
+                }
+            }
+        }
         $guard = 0;
         $changed = true;
         while ($changed && $guard < 4) {
@@ -5651,9 +5660,7 @@ trait InferScans
                     // Only while the param IS still that array: a later retype to a whole
                     // cell (a generator's by-ref param) shares the caller's SLOT instead,
                     // which the slot sink below widens.
-                    // (a native library's was compiled as one: what its body stores there is not to be seen here)
-                    if ($p->type->isArray() && (isset($this->byRefElemRetyped[$fname . '#' . (string)($offset + $i)])
-                        || (isset(\Compile\Native\NativeLib::$from[$fname]) && ($p->type->element->kind ?? '') === Type::KIND_CELL))) {
+                    if (isset($this->byRefElemRetyped[$fname . '#' . (string)($offset + $i)]) && $p->type->isArray()) {
                         // The callee's by-ref array became a cell-element one;
                         // the argument's buffer is that same buffer.
                         $this->refArrayArgSink($a, $elems, $props, $statics);

@@ -38,22 +38,24 @@ trait LowerImports
         Node::KIND_METHOD_CALL => true, Node::KIND_STATIC_CALL => true, Node::KIND_BLOCK => true, Node::KIND_MEMORY_OP => true,
         Node::KIND_CAUGHT_VALUE => true, Node::KIND_BOX => true, Node::KIND_CLOSURE => true, Node::KIND_INVOKE => true,
         Node::KIND_CLONE => true, Node::KIND_PROPERTY_ACCESS => true, Node::KIND_STORE_PROPERTY => true, Node::KIND_STATIC_PROP => true,
-        Node::KIND_STORE_STATIC_PROP => true, Node::KIND_CLASS_NAME => true,
+        Node::KIND_STORE_STATIC_PROP => true, Node::KIND_CLASS_NAME => true, Node::KIND_DYN_PROP => true, Node::KIND_STORE_DYN_PROP => true,
+        Node::KIND_NEW_DYN_OBJ => true,
     ];
 
     /** What the refusal calls a node kind the list above lacks. */
     private const LIBRARY_REFUSED = [
-        Node::KIND_YIELD => 'a generator', Node::KIND_NEW_DYN_OBJ => 'new of a class named at run time',
-        Node::KIND_DYN_PROP => 'a property named at run time', Node::KIND_STORE_DYN_PROP => 'a property named at run time',
+        Node::KIND_YIELD => 'a generator',
     ];
 
     /** The per-program functions a library may call: the program linking it generates them ({@see linkLibraries}). */
     private const LIBRARY_NEEDS = [CellRuntime::CNAME => true, CellRuntime::TOSTR => true, CellRuntime::OCMP => true,
-        self::CARR => true, self::OVIEW => true, self::HVIEW => true, JsonRuntime::VIEW => true, self::ENAME => true];
+        self::CARR => true, self::OVIEW => true, self::HVIEW => true, JsonRuntime::VIEW => true, self::ENAME => true,
+        self::TOBAG => true];
 
-    /** The runtime's lookups in tables a program holds only when its own source asks for them. */
-    private const BY_NAME = '/^__nat_(refl_|class_(exists|find|alias)|is_a|mname|mres|mput|mdecl|meth_|method_exists|property_exists|get_class_methods'
-        . '|get_parent_class|new_dyn|object_vars|obj_|fn_|dyn_vis|unser|static_row|clo_this|closure_static)/';
+    /** What only the whole program can answer: its classes, their members, its functions. */
+    private const PROGRAM_FNS = ['is_a' => true, 'is_subclass_of' => true, 'method_exists' => true, 'property_exists' => true, 'class_exists' => true,
+        'enum_exists' => true, 'interface_exists' => true, 'trait_exists' => true, '__mir_fn_exists' => true, 'is_callable' => true,
+        'get_object_vars' => true, 'get_class_methods' => true, 'get_parent_class' => true, 'class_alias' => true];
 
     /** @var array<string, string> symbol → function, of every function the library's bodies may call */
     private array $symFn = [];
@@ -115,6 +117,9 @@ trait LowerImports
      */
     private function importCall(string $kind, string $target, array $args, array $params, Type $ret, Node $n, string $scope = ''): int
     {
+        // (an object of one of several classes: no source spells the bare object)
+        $union = $ret->kind === Type::KIND_UNION;
+        $ret = $union ? Type::cell() : $ret;
         $rec = [$kind, $target, $ret->kind === Type::KIND_UNKNOWN ? '' : NativeLib::hint($ret)];
         /** @var Param[] $ps */
         $ps = [];
@@ -143,12 +148,24 @@ trait LowerImports
         }
         $name = NativeLib::import($rec, $scope);
         $this->callees[$name] = new FunctionDef($name, $ps, $ret->kind === Type::KIND_UNKNOWN ? Type::void() : $ret, new Block([], Type::void()));
-        $c = new Call($name, $args, $n->type);
+        $c = new Call($name, $args, $union ? $ret : $n->type);
         $c->line = $n->line;
         if ($n instanceof NewObj || $n instanceof MethodCall_ || $n instanceof StaticCall_) {
             $c->ownLive = $n->ownLive;
         }
-        return $this->userCall($c);
+        $d = $this->userCall($c);
+        return $union ? $this->aluK('andi', $d, MemoryAbi::CELL_PAYLOAD_MASK) : $d;
+    }
+
+    /** {@see PROGRAM_FNS}, asked from the class scope the call is in. */
+    private function importProgramFn(Call $n): int
+    {
+        if (self::hasSpread($n->args)) {
+            $this->libraryRefuse($this->fn, 'a spread argument of ' . $n->function . '()');
+        }
+        $refs = $n->function === 'is_callable' && \count($n->args) === 3 ? [null, null, new Param('callable_name', $n->args[2]->type, true)] : [];
+        return $this->importCall('f', $n->function === '__mir_fn_exists' ? 'function_exists' : $n->function, $n->args, $refs,
+            self::kind($n->type) === '' ? Type::bool_() : $n->type, $n, $this->scopeClass());
     }
 
     private function importNew(NewObj $n): int
@@ -303,12 +320,13 @@ trait LowerImports
         for ($r = $at; $r instanceof \Compile\Mir\ArrayAccess_; $r = $r->array) {
             \array_unshift($lv, $r);
         }
-        if (!($r instanceof \Compile\Mir\PropertyAccess_)) {
+        $dyn = $r instanceof \Compile\Mir\DynProp_;
+        if (!$dyn && !($r instanceof \Compile\Mir\PropertyAccess_)) {
             return null;
         }
-        if ($this->openProp($r->object, $r->property)) {
-            $target = $r->property;
-            $args = [$r->object];
+        if ($dyn || $this->openProp($r->object, $r->property)) {
+            $target = $dyn ? '{$a1}' : $r->property;
+            $args = $dyn ? [$r->object, $r->name] : [$r->object];
             /** @var Node[] $ks */
             $ks = [];
             foreach ($lv as $l) {
@@ -569,10 +587,11 @@ trait LowerImports
                 || ($cut !== false && $cut > 0 && $this->ct->has(\substr($base, 0, $cut)))) {
                 $this->libraryRefuse($from, 'a call of ' . $base . '()');
             }
-            if (\preg_match(self::BY_NAME, $base) === 1) {
-                $this->libraryRefuse($from, 'what looks a class, a function or a member up by a run-time name (' . $base . ')');
+            if ($base === '__nat_dyn_vis' || $base === '__nat_call_meth') {
+                NativeLib::$names['>'] = true;
             }
-            $rec = ['f', \ltrim($base, '\\')];
+            // (what the front end makes of these calls holds the program's own names: made of the public one there)
+            $rec = ['f', ['__mc_constant' => 'constant', '__mc_defined' => 'defined', '__mc_defined_functions' => 'get_defined_functions'][$base] ?? \ltrim($base, '\\')];
         }
         $rec[] = NativeLib::hint($fd->returnType);
         foreach ($fd->params as $p) {
@@ -627,7 +646,7 @@ trait LowerImports
                 unset($keep[$s]);
                 continue;
             }
-            if (\str_starts_with($s, 'nrt_') && \preg_match('/^nrt_(g|en|cd_clo|cct_clo|clv|dsite|cs|chk|jtxt)_/', $s) !== 1) {
+            if (\str_starts_with($s, 'nrt_') && \preg_match('/^nrt_(g|en|cd_clo|cct_clo|clv|dsite|cs|chk|jtxt)_|^nrt_chr$/', $s) !== 1) {
                 throw new \RuntimeException('a native library cannot hold a table over the program\'s classes yet (' . $s . ')');
             }
             foreach ($this->relocs[$s] ?? [] as $to) {
@@ -777,7 +796,7 @@ trait LowerImports
                 $g = '@' . \str_replace('\\', '_', (string)$c) . '__sp_' . $p;
                 foreach (['i', 'f', 's', 'a', 'o', 'c'] as $k) {
                     if (isset(NativeLib::$uses["static\t" . $g . "\t" . $k])) {
-                        $this->globalUsed[$g] ??= $cd->staticPropTypes[$i]->kind === Type::KIND_UNKNOWN ? Type::cell() : $cd->staticPropTypes[$i];
+                        $this->globalUsed[$g] ??= $k === 'c' || $cd->staticPropTypes[$i]->kind === Type::KIND_UNKNOWN ? Type::cell() : $cd->staticPropTypes[$i];
                     }
                 }
             }
@@ -822,7 +841,7 @@ trait LowerImports
                 $this->cellSym($f[1]);
             } elseif ($f[0] === 'static') {
                 if (!isset($this->globalUsed[$f[1]]) || $this->staticKind($this->globalUsed[$f[1]], $f[1]) !== $f[2]) {
-                    throw new \RuntimeException('a library was compiled with another type of static property ' . $f[1]);
+                    throw new \RuntimeException('a library was compiled with static property ' . $f[1] . ' as ' . $f[2] . ', this program has ' . (isset($this->globalUsed[$f[1]]) ? $this->globalUsed[$f[1]]->toString() : 'none'));
                 }
                 $this->globalSym($f[1], $f[2] === 'c');
             }

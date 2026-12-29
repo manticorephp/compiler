@@ -127,6 +127,13 @@ trait LowerRefl
      */
     private function newDyn(\Compile\Mir\NewDynObj $n): int
     {
+        if (NativeLib::$building) {
+            $spread = \count($n->args) === 1 && $n->args[0] instanceof \Compile\Mir\Spread_;
+            $d = $this->importCall($spread ? 'nds' : 'nd', '', [$n->classExpr, ...($spread ? [$n->args[0]->operand] : $n->args)], [], self::kind($n->type) === 'o' ? $n->type : \Compile\Mir\Type::cell(), $n, $this->scopeClass());
+            // (an exception: its place is this site)
+            $this->call(ObjectRuntime::EXC_SITE, [self::kind($n->type) === 'o' ? $d : $this->aluK('andi', $d, MemoryAbi::CELL_PAYLOAD_MASK), $this->kInt($this->curLine), $this->fileLit()], '');
+            return $d;
+        }
         $fd = $this->callees[self::NEW_DYN] ?? null;
         if ($fd === null) {
             $this->reject('new of a runtime class (' . self::NEW_DYN . ' not loaded)', '');

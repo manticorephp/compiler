@@ -5535,6 +5535,9 @@ final class Lower
             $k = self::kind($n->type);
             return $k === 'f' ? $this->fconst(0.0) : ($k === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : ($k === 's' ? $this->lit('') : $this->kInt(0)));
         }
+        if (NativeLib::$building && isset(self::PROGRAM_FNS[$name])) {
+            return $this->importProgramFn($n);
+        }
         $r = $this->stdBuiltin($n);
         if ($r >= 0) {
             return $r;

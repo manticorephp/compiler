@@ -2542,7 +2542,10 @@ final class LowerFromAst implements Pass
     private function collectKnownFnNames(): array
     {
         $cand = [];
-        foreach ($this->fnDecls as $n => $ignored) { $cand[$this->bareName($n)] = true; }
+        foreach ($this->fnDecls as $n => $ignored) {
+            $cand[$this->bareName($n)] = true;
+            $cand[$n] = true;
+        }
         foreach ($this->fnAliasByBare as $n => $ignored) { $cand[$n] = true; }
         foreach (self::RESOLVED_FNS as $n => $ignored) { $cand[$n] = true; }
         // The codegen builtins come from Analyze\Builtins rather than from
@@ -2575,7 +2578,7 @@ final class LowerFromAst implements Pass
         $internal = [];
         foreach ($this->collectKnownFnNames() as $fname) {
             $lc = \strtolower($fname);
-            if (isset($this->userFnNames[$lc])) { continue; }
+            if (isset($this->userFnNames[$lc]) || \str_contains($lc, '\\')) { continue; }
             $internal[$lc] = true;
         }
         $iq = [];
@@ -3215,6 +3218,7 @@ final class LowerFromAst implements Pass
     /** php's serialize() of `[doc-or-false, line, end-line]` (end 0 = the start). */
     private static function serDoc(?string $doc, int $line, int $end = 0): string
     {
+        $doc = \Compile\Native\LibSource::written($doc);
         return 'a:3:{i:0;' . ($doc === null ? 'b:0;' : self::serStr($doc)) . 'i:1;i:' . (string)$line
             . ';i:2;i:' . (string)($end > 0 ? $end : $line) . ';}';
     }
@@ -7900,7 +7904,7 @@ final class LowerFromAst implements Pass
                 return $this->guardOf($this->declaresMethod($cn, $method));
             }
             $known = isset($this->knownClassNames[$cn]) || isset($this->traitTable[$cn]);
-            return $known ? self::GUARD_UNKNOWN : self::GUARD_FALSE;
+            return $known ? self::GUARD_UNKNOWN : $this->absentGuard();
         }
         // An unqualified builtin call inside a namespace resolves to
         // `Ns\class_exists` in the AST (PHP falls back to the global at
@@ -7923,7 +7927,7 @@ final class LowerFromAst implements Pass
                 $cn = $this->guardClassArgName($a0);
                 if ($cn === null) { return self::GUARD_UNKNOWN; }
                 if (!$this->foldingTopDecls && $this->lazyFnDoneKey($cn) !== '') { return self::GUARD_UNKNOWN; }
-                return $this->guardOf($this->functionIsKnown($cn));
+                return $this->functionIsKnown($cn) ? self::GUARD_TRUE : $this->absentGuard();
             }
             // `defined('NAME')` — whole-program AOT knows every constant, so an
             // unknown name is definitively false (mirrors the expression fold in
@@ -7932,7 +7936,7 @@ final class LowerFromAst implements Pass
             if ($fn === 'defined' && $a0->kind === 'StringLiteral') {
                 $nm = $this->constBareName($this->stringLitValue($a0));
                 if (isset($this->runtimeConstants[$nm])) { return self::GUARD_UNKNOWN; }
-                return $this->guardOf($this->predefinedConstant($nm) !== null || isset($this->userConstants[$nm]));
+                return $this->predefinedConstant($nm) !== null || isset($this->userConstants[$nm]) ? self::GUARD_TRUE : $this->absentGuard();
             }
             // `class_exists(X)` / interface_ / trait_ / enum_exists guarding an
             // optional-dependency branch. An absent name is definitively false.
@@ -7957,7 +7961,7 @@ final class LowerFromAst implements Pass
                     return $this->guardOf($matches);
                 }
                 $known = isset($this->knownClassNames[$cn]);
-                return $known ? self::GUARD_UNKNOWN : self::GUARD_FALSE;
+                return $known ? self::GUARD_UNKNOWN : $this->absentGuard();
             }
             // `extension_loaded('X')`. A whole-program build has a FIXED set of
             // built-in extensions — nothing can be dlopen'd later — so the answer
@@ -7971,6 +7975,12 @@ final class LowerFromAst implements Pass
             }
         }
         return self::GUARD_UNKNOWN;
+    }
+
+    /** What an `…_exists('X')` guard says of a name nothing declares: no — but in a native library's body, where the program linking it may have it. */
+    private function absentGuard(): int
+    {
+        return \Compile\Native\NativeLib::$building && !$this->foldingTopDecls ? self::GUARD_UNKNOWN : self::GUARD_FALSE;
     }
 
     /**

@@ -941,6 +941,8 @@ final class Program
         $names = $lower->debugNames();
         $lower->noteLayouts();
         $lower->noteNames();
+        // (what a library exports is its own, so a hash of it is too)
+        NativeLib::$crash = [CrashTrace::library(\substr(\sha1(\implode(' ', \array_keys(NativeLib::$abi))), 0, 16))->symbol => true];
         $p = self::link($lirs, $rt, $lower->data, false, $lower->ptrData, $lower->relocs, $lower->rwData);
         $p->debug->names = $names;
         $p->debug->unit = $module->sourceFile;
@@ -949,6 +951,7 @@ final class Program
         foreach (NativeLib::$abi as $fn => $_) {
             $p->exported[Lower::symbol((string)$fn)] = true;
         }
+        $p->exported += NativeLib::$crash;
         return $p;
     }
 
@@ -1180,6 +1183,9 @@ final class Program
         if (NativeLib::$building) {
             // the runtime's helpers were here to be inlined
             $lirs = \array_values(\array_filter($lirs, static fn(LirFunc $lf): bool => \preg_match('/^(php|nrt_(drop|rebind)_clo)_/', $lf->symbol) === 1));
+            foreach (NativeLib::$crash as $s => $_) {
+                $lirs[] = CrashTrace::library(\substr((string)$s, (int)\strrpos((string)$s, '_') + 1));
+            }
         }
         /** @var LirFunc[] $todo the functions to select: no cache hit, or a hit that holds no machine code */
         $todo = [];

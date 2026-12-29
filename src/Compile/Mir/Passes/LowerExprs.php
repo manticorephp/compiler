@@ -624,6 +624,10 @@ trait LowerExprs
                 }
                 $known = $this->predefinedConstant($nm) !== null
                     || isset($this->userConstants[$nm]);
+                if (!$known && \Compile\Native\NativeLib::$building) {
+                    $this->sawDynConstant = true;
+                    return new Call('__mc_defined', [$this->lowerExpr($a0)], Type::bool_());
+                }
                 return new BoolConst($known, Type::bool_());
             }
             // `constant("NAME")` → the resolved constant value. A non-literal
@@ -643,6 +647,11 @@ trait LowerExprs
                     if (isset($this->runtimeConstants[$nm])) { return new StaticProp_($this->runtimeConstants[$nm], Type::cell()); }
                     if (isset($this->userConstants[$nm])) {
                         return $this->lowerExpr($this->userConstants[$nm]);
+                    }
+                    if (\Compile\Native\NativeLib::$building) {
+                        // (one a native library lacks may be the program's)
+                        $this->sawDynConstant = true;
+                        return new Call('__mc_constant', [$this->lowerExpr($a0)], Type::cell());
                     }
                 }
                 return new NullConst(Type::null_());
@@ -741,9 +750,9 @@ trait LowerExprs
                             $a0->span,
                         )], $a0->span));
                     }
-                    return new IntConst(
-                        $this->functionIsKnown($this->stringLitValue($a0)) ? 1 : 0,
-                        Type::bool_());
+                    $known = $this->functionIsKnown($this->stringLitValue($a0));
+                    // (one a native library lacks may be the program's)
+                    if ($known || !\Compile\Native\NativeLib::$building) { return new IntConst($known ? 1 : 0, Type::bool_()); }
                 }
                 // A NON-literal argument used to fold to false, described as
                 // conservative. Conservative is the wrong word for an answer

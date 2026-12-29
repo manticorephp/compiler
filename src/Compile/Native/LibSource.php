@@ -16,6 +16,8 @@ final class LibSource
 {
     /** @var LibClass[] */
     public array $classes = [];
+    /** @var LibClass[] the functions, conditional ones apart */
+    public array $functions = [];
     /** @var string[] the sources, `static` taken out of the classes' methods ({@see rebind}) */
     public array $sources = [];
     /** @var array<string, bool> `C::p` of every `static::$p` in class C */
@@ -39,7 +41,7 @@ final class LibSource
      * @param string[] $sources
      * @param string[] $paths
      */
-    public function __construct(array $sources, array $paths)
+    public function __construct(array $sources, private array $paths)
     {
         $this->sources = $sources;
         foreach ($sources as $i => $s) {
@@ -67,12 +69,16 @@ final class LibSource
                 }
             }
             $n = \count($this->classes);
+            $nf = \count($this->functions);
             $this->file();
             for (; $n < \count($this->classes); $n++) {
                 $this->classes[$n]->file = $i;
                 foreach ($this->classes[$n]->members as $m) {
                     $m->file = $i;
                 }
+            }
+            for (; $nf < \count($this->functions); $nf++) {
+                $this->functions[$nf]->file = $i;
             }
         }
         $this->rebind();
@@ -81,6 +87,12 @@ final class LibSource
         $this->starts = [];
         $this->edits = [];
         $this->src = '';
+    }
+
+    public function path(int $file): string
+    {
+        $p = $this->paths[$file] ?? '';
+        return $p === '' ? '' : \Manticore\__mc_abs_source_path($p);
     }
 
     private function open(int $file): void
@@ -222,7 +234,7 @@ final class LibSource
                 $needs = $needs || !$this_;
                 continue;
             }
-            if ($w === 'static' && ($this->word($i - 1) === 'new' || $this->word($i - 1) === 'instanceof')) {
+            if ($w === 'static' && ($this->word($i - 1) === 'new' || $this->word($i - 1) === 'instanceof') && $this->kind($i + 1) !== TokenKind::DoubleColon) {
                 if ($c->final) {
                     $this->replace($m->file, $i, $i, 'self');
                 } elseif ($this->word($i - 1) === 'instanceof') {
@@ -242,7 +254,8 @@ final class LibSource
                 }
                 continue;
             }
-            if ($s === 'static' && $this->kind($i + 2) === TokenKind::Variable && $this->kind($i + 3) !== TokenKind::OpenParen) {
+            if ($s === 'static' && $this->kind($i + 2) === TokenKind::Variable
+                && ($this->kind($i + 3) !== TokenKind::OpenParen || $this->word($i - 1) === 'new')) {
                 $this->lateProps[$c->fqn() . '::' . \substr($this->t[$i + 2]->lexeme, 1)] = true;
                 $this->replace($m->file, $i, $i, 'self');
                 continue;
@@ -269,7 +282,7 @@ final class LibSource
             }
             $needs = $needs || !$this_;
         }
-        if (!$needs) {
+        if (!$needs || $c->final) {
             return;
         }
         $this->edits[$m->file][] = [$this->offset($m->from) + 1, 0, ' $__mcls = ' . ($m->static ? '\\__mc_lsb()' : '$this::class') . ';'];
@@ -362,11 +375,12 @@ final class LibSource
         return $this->lines[$this->t[$i]->line - 1] + $this->t[$i]->column - 1;
     }
 
-    /** Tokens `$from` to `$to` (exclusive) as source, without comments, `__FILE__` and its like as their values. */
+    /** Tokens `$from` to `$to` (exclusive) as source on as many lines, without comments, `__FILE__` and its like as their values. */
     private function text(int $from, int $to): string
     {
         $out = '';
         $end = -1;
+        $line = 0;
         for ($i = $from; $i < $to; $i++) {
             $t = $this->t[$i];
             if ($t->kind === TokenKind::DocComment) {
@@ -375,9 +389,10 @@ final class LibSource
             $at = $this->offset($i);
             $lex = $t->lexeme;
             if ($end >= 0 && $at > $end) {
-                $out .= ' ';
+                $out .= $t->line > $line ? \str_repeat("\n", $t->line - $line) : ' ';
             }
             $end = $at + \strlen($lex);
+            $line = $t->line + \substr_count($lex, "\n");
             if ($t->kind === TokenKind::MagicConstant) {
                 $m = \strtoupper($lex);
                 if ($m === '__FILE__' || $m === '__DIR__') {
@@ -447,6 +462,18 @@ final class LibSource
                 && $this->word($i + 1) !== '' && $this->declares($start, $i)) {
                 $i = $this->type($start, $i, $w, ($ns === '' ? '' : 'namespace ' . $ns . ";\n") . $uses, $ns);
                 $start = $i;
+            } elseif ($w === 'function' && $this->declares($start, $i) && $this->kind($this->kind($i + 1) === TokenKind::Ampersand ? $i + 2 : $i + 1) !== TokenKind::OpenParen) {
+                $f = new LibClass(($ns === '' ? '' : 'namespace ' . $ns . ";\n") . $uses, $ns, '', 'function', '', true, false, false);
+                $at = $i;
+                $i = $this->method($f, $i, $this->text($start, $i), 'public', true, true);
+                $m = $f->members[0];
+                $f->name = $m->name;
+                $m->doc = $this->doc($start, $at);
+                $m->line = $this->t[$this->first($start)]->line;
+                $m->endLine = $this->t[$i - 1]->line;
+                $m->body = $m->bare || !\str_contains($m->mods, '#[') ? '' : $this->text($m->from, $m->to);
+                $this->functions[] = $f;
+                $start = $i;
             } elseif ($this->opens($i)) {
                 $attr = $k === TokenKind::AttributeStart;
                 $brace = $k === TokenKind::OpenBrace;
@@ -464,6 +491,25 @@ final class LibSource
                 }
             }
         }
+    }
+
+    /** The last doc comment among tokens `$from` to `$to`. */
+    private function doc(int $from, int $to): string
+    {
+        $d = '';
+        for ($i = $from; $i < $to; $i++) {
+            $d = $this->kind($i) === TokenKind::DocComment ? $this->t[$i]->lexeme : $d;
+        }
+        return $d;
+    }
+
+    /** The first token from `$i` on that is no doc comment. */
+    private function first(int $i): int
+    {
+        while ($this->kind($i) === TokenKind::DocComment) {
+            $i++;
+        }
+        return $i;
     }
 
     /** Only attributes and class modifiers stand between `$from` and `$to`. */
@@ -495,13 +541,26 @@ final class LibSource
         }
         $c = new LibClass($ctx, $ns, $this->t[$at + 1]->lexeme, $kind, $this->text($from, $open),
             isset($mods['final']) || $kind === 'enum', isset($mods['abstract']) || $kind === 'interface', isset($mods['readonly']));
+        $c->doc = $this->doc($from, $at);
+        $c->line = $this->t[$this->first($from)]->line;
         $this->classes[] = $c;
         $i = $open + 1;
         $n = \count($this->t);
         while ($i < $n && $this->kind($i) !== TokenKind::CloseBrace) {
+            $k = \count($c->members);
+            $from = $i;
             $i = $this->member($c, $i);
+            for (; $k < \count($c->members); $k++) {
+                $m = $c->members[$k];
+                if ($m->promoted === '') {
+                    $m->doc = $this->doc($from, $m->kind === 'method' && !$m->bare ? $m->from : $i);
+                    $m->line = $this->t[$this->first($from)]->line;
+                    $m->endLine = $this->t[$i - 1]->line;
+                }
+            }
         }
         $c->end = $i;
+        $c->endLine = $i < $n ? $this->t[$i]->line : 0;
         return $i + 1;
     }
 
@@ -602,6 +661,9 @@ final class LibSource
         }
         $m = new LibMember('method', $this->t[$i]->lexeme, $mods, $amp ? '&' : '', $vis, $static, $final);
         $open = $i + 1;
+        if ($this->kind($open) !== TokenKind::OpenParen) {
+            throw new \RuntimeException('function ' . ($c->name === '' ? '' : $c->fqn() . '::') . $m->name . '() is generic: a native library cannot hold one');
+        }
         $end = $this->close($open) - 1;
         for ($j = $open + 1; $j < $end; $j++) {
             $j = $this->param($c, $m, $j);
@@ -667,36 +729,87 @@ final class LibSource
                     throw new \RuntimeException('property ' . $c->fqn() . '::' . $name . ' has hooks: a native library cannot hold one yet');
                 }
             }
-            $c->members[] = new LibMember('prop', \substr($name, 1), $attrs . ' ' . $this->text($from, $i), $this->text($i, $t), $vis, false, false, $readonly);
+            $p = new LibMember('prop', \substr($name, 1), $attrs . ' ' . $this->text($from, $i), $this->text($i, $t), $vis, false, false, $readonly);
+            $p->promoted = $vis;
+            $p->doc = $this->doc($attr, $from);
+            $c->members[] = $p;
         }
         return $end;
     }
 
     // ── what is written of them ───────────────────────────────────────
 
-    /** The name the compiled body of `$fqn::$method` is linked by. */
+    /** The name the compiled body of `$fqn::$method`, or of function `$method`, is linked by. */
     public static function bodyFn(string $fqn, string $method): string
     {
-        return '__mclib_' . \str_replace('\\', '_', $fqn) . '__' . $method . '_' . \substr(\sha1($fqn), 0, 8);
+        return '__mclib_' . \str_replace('\\', '_', $fqn . ($fqn === '' ? '' : '__') . $method) . '_' . \substr(\sha1($fqn === '' ? $method : $fqn), 0, 8);
+    }
+
+    /** `$out` continued at line `$line`: a declaration stands where the source has it, for reflection. */
+    private static function at(string $out, int $line): string
+    {
+        $n = $line - 1 - \substr_count($out, "\n");
+        return $out . ($n > 0 ? \str_repeat("\n", $n) : ' ');
+    }
+
+    /** What ends the type {@see declaration} puts before a doc comment */
+    private const TYPED = "\x01";
+
+    /** Doc comment `$doc` with `@var $type` in front ('' = none). */
+    private static function typed(string $doc, string $type): string
+    {
+        return $type === '' ? $doc : '/** @var ' . $type . ' ' . self::TYPED . ($doc === '' ? '*/' : \substr($doc, 2));
+    }
+
+    /** Doc comment `$doc` as the library's source has it. */
+    public static function written(?string $doc): ?string
+    {
+        $at = $doc === null ? false : \strpos($doc, self::TYPED);
+        if ($at === false) {
+            return $doc;
+        }
+        $own = \substr($doc, $at + 1);
+        return $own === '*/' ? null : '/*' . $own;
+    }
+
+    /** `$out`, then doc comment `$doc` ending above line `$line`, then on that line. */
+    private static function placed(string $out, string $doc, int $line): string
+    {
+        return self::at($doc === '' ? $out : self::at($out, $line - \substr_count($doc, "\n") - 1) . $doc, $line);
+    }
+
+    /** Function `$f` as the `.sig` publishes it; `$binding`: a C function's, published as written; `$void`: it returns nothing. */
+    public static function forward(LibClass $f, bool $binding, bool $void): string
+    {
+        $m = $f->members[0];
+        $out = self::placed('<?php ' . \str_replace("\n", ' ', $f->ctx), $m->doc, $m->line) . self::head($m, $m->mods);
+        if ($binding) {
+            return $out . ($m->bare ? ';' : ' ' . ($m->body === '' ? '{}' : $m->body)) . "\n";
+        }
+        $args = \array_map(static fn(string $a): string => \ltrim($a, '&'), $m->args);
+        $out .= ' { ' . (!$void && self::returns('', \strtolower($m->ret)) ? 'return ' : '') . '\\' . self::bodyFn('', $f->fqn()) . '(' . \implode(', ', $args) . ');';
+        return self::at($out, $m->endLine) . "}\n";
     }
 
     /**
      * `$c` as the `.sig` publishes it.
      * @param array<string, string> $types property → the type its slot was compiled with, where the declaration does not say it
+     * @param array<string, bool> $void the methods (`C__m`) that return nothing
      */
-    public static function declaration(LibClass $c, array $types): string
+    public static function declaration(LibClass $c, array $types, array $void): string
     {
-        $out = "<?php\n" . $c->ctx . $c->head . " {\n";
+        $out = self::placed('<?php ' . \str_replace("\n", ' ', $c->ctx), $c->doc, $c->line) . $c->head . ' {';
         foreach ($c->members as $m) {
             if ($m->kind === 'const' || $m->kind === 'case') {
-                $out .= $m->mods . ' ' . $m->type . ";\n";
+                $out = self::placed($out, $m->doc, $m->line) . $m->mods . ' ' . $m->type . ';';
             } elseif ($m->kind === 'prop') {
-                $t = $types[$m->name] ?? '';
-                $out .= ($t === '' ? '' : '/** @var ' . $t . ' */ ') . $m->mods . ' ' . $m->type . ' $' . $m->name . ($m->default === '' ? '' : ' = ' . $m->default) . ";\n";
+                $d = self::typed($m->doc, $types[$m->name] ?? '');
+                $out = ($m->promoted === '' ? self::placed($out, $d, $m->line) : $out . ' ' . $d . ' ')
+                    . $m->mods . ' ' . $m->type . ' $' . $m->name . ($m->default === '' ? '' : ' = ' . $m->default) . ';';
             } else {
-                $out .= self::head($m, $m->mods);
+                $out = self::placed($out, $m->doc, $m->line) . self::head($m, $m->mods);
                 if ($m->bare) {
-                    $out .= ";\n";
+                    $out .= ';';
                     continue;
                 }
                 $args = $m->static ? [] : ['$this'];
@@ -704,10 +817,11 @@ final class LibSource
                     $args[] = \str_starts_with($a, '...') ? $a : \ltrim($a, '&');
                 }
                 $r = \strtolower($m->ret);
-                $out .= ' { ' . ($m->static && $m->lateBound ? '\\__mc_lsb(static::class); ' : '') . (self::returns($m->name, $r) ? 'return ' : '') . '\\' . self::bodyFn($c->fqn(), $m->name) . '(' . \implode(', ', $args) . "); }\n";
+                $out .= ' { ' . ($m->static && $m->lateBound ? '\\__mc_lsb(static::class); ' : '') . (!isset($void[$c->fqn() . '__' . $m->name]) && self::returns($m->name, $r) ? 'return ' : '') . '\\' . self::bodyFn($c->fqn(), $m->name) . '(' . \implode(', ', $args) . ');';
+                $out = self::at($out, $m->endLine) . '}';
             }
         }
-        return $out . $c->added . "}\n";
+        return self::at($out . ' ' . \str_replace("\n", ' ', $c->added), $c->endLine) . "}\n";
     }
 
     /** The called class of a static method that asks for it: set by its declaration, taken by its body before anything else runs. */

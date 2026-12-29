@@ -4090,6 +4090,11 @@ trait LowerObjects
     private function arrayView(\Compile\Mir\Cast $n): int
     {
         $op = $n->operand;
+        $plain = $n !== $this->hookedCast && !\in_array($this->fd->name, self::HOOKED_VIEWS, true);
+        if (NativeLib::$building && $plain) {
+            // (a class may answer it its own way: a date)
+            return $this->importCall('a', '', [$op], [], $n->type, $n);
+        }
         if (self::kind($op->type) === 'c') {
             $c = $this->cellOf($op);
             $this->late[self::CARR] = true;

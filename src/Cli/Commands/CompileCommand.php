@@ -436,6 +436,7 @@ final class CompileCommand extends Command
             \Compile\Native\Debug::$machoDwarf = true;
             $prog = \Compile\Native\Program::build($module);
             $text = $prog->text ?? \Compile\Native\Text::encode($prog->functions);
+            \Compile\Native\CrashTrace::finish($prog, $text, !$asm || !\Compile\Native\Target::$x64);
             $sig = \substr($sig, 0, (int)\strrpos($sig, '}')) . \Compile\Native\NativeLib::sigKeys() . "}\n";
             if ($asm) {
                 return \Manticore\write_file($output, \Compile\Native\Target::asm($prog->functions, $prog->data, $prog->bss, $prog->ptrData, $prog->rwData, $prog->relocs)) ? 0 : 73;
@@ -485,10 +486,12 @@ final class CompileCommand extends Command
     {
         \Compile\Native\PartCache::$on = !$noCache && \getenv('NBE_CACHE') !== '0';
         $adapters = \Compile\Native\NativeLib::adapters();
-        foreach (\array_reverse($adapters === '' ? \Compile\Native\NativeLib::declarations() : [...\Compile\Native\NativeLib::declarations(), $adapters]) as $unit) {
-            \array_unshift($sources, $unit);
+        if ($adapters !== '') {
+            \array_unshift($sources, $adapters);
             \array_unshift($paths, '');
         }
+        $sources = [...\Compile\Native\NativeLib::declarations(), ...$sources];
+        $paths = [...\Compile\Native\NativeLib::files(), ...$paths];
         $module = \Compile\Native\StdlibSource::frontEnd($sources, $paths);
         if ($module === null) {
             \Manticore\dprint("compile: front-end (parse/typeck/IR) returned null (rc=65)");
