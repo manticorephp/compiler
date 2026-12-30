@@ -173,6 +173,17 @@ trait LowerClasses
     }
 
     /**
+     * A typed scalar static with no default starts UNINITIALIZED, which a raw int / float slot cannot say
+     * (`isset(self::$stdinIsInteractive)` read the zero as set, natively refused): it takes a cell slot, whose null
+     * is that state (ponytail: a read before the first store answers null where php raises).
+     */
+    private function startsUninitScalar(\Parser\Ast\PropertyDecl $prop, Type $slot): bool
+    {
+        return $prop->default === null && $prop->typeHint !== null && $prop->typeHint !== '' && \in_array($slot->kind,
+            [Type::KIND_INT, Type::KIND_FLOAT, Type::KIND_BOOL, Type::KIND_STRING], true);
+    }
+
+    /**
      * The declared shape of every property — instance and static — for
      * `ReflectionProperty`. Order mirrors what the property table emits and php
      * reports: inherited first (they own the lower slots), then this class's own
@@ -639,13 +650,7 @@ trait LowerClasses
                 if ($pt->kind === Type::KIND_UNKNOWN && $this->isBareArrayHint($veff)) {
                     $pt = Type::vec(Type::unknown());
                 }
-                // A typed scalar static with no default starts UNINITIALIZED, which a raw int / float slot cannot say
-                // (`isset(self::$stdinIsInteractive)` read the zero as set, natively refused): a cell slot, whose null
-                // is that state (ponytail: a read before the first store answers null where php raises).
-                if ($prop->default === null && $prop->typeHint !== null && $prop->typeHint !== '' && \in_array($pt->kind,
-                    [Type::KIND_INT, Type::KIND_FLOAT, Type::KIND_BOOL, Type::KIND_STRING], true)) {
-                    $pt = Type::cell();
-                }
+                if ($this->startsUninitScalar($prop, $pt)) { $pt = Type::cell(); }
                 // A REIFIED specialization declares NO static of its own: PHP has
                 // ONE static slot per class, shared by every binding of it, and a
                 // spec that registered its own would silently give each binding a
@@ -729,6 +734,7 @@ trait LowerClasses
                 $tvdoc = $this->docTagType($tprop->docComment, '@var', '');
                 $tveff = $this->effectiveHint($tprop->typeHint, $tvdoc);
                 $tpt = $this->lowerTypeHint($tveff)->eraseTypeVars();
+                if ($this->startsUninitScalar($tprop, $tpt)) { $tpt = Type::cell(); }
                 $spNames[] = $tprop->name;
                 $spTypes[] = $tpt;
                 $this->staticProps[$decl->name . '::' . $tprop->name] = true;

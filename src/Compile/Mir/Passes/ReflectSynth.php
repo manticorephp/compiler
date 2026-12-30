@@ -149,6 +149,14 @@ final class ReflectSynth
         $uninit = $guarded
             ? "  if (!\\__mir_prop_inited(\$t, '" . $pm->name . "')) { throw new \\Error('Typed property " . \addslashes(\ltrim($class, '\\')) . '::$' . $pm->name . " must not be accessed before initialization'); }\n"
             : '';
+        // So does a typed static no store has reached. Its slot starts as null, which only a type
+        // that refuses null can tell from a written value. Native stores `[]` as null too, so an
+        // `array` stays readable there.
+        $hint = \strtolower($pm->typeHint);
+        if ($pm->isStatic && !$pm->hasDefault && !$pm->allowsNull() && $hint !== 'mixed'
+            && !($hint === 'array' && \Manticore\CompileArgs::$backend === 'native')) {
+            $uninit = '  if (!isset(' . $read . ")) { throw new \\Error('Typed static property " . \addslashes(\ltrim($class, '\\')) . '::$' . $pm->name . " must not be accessed before initialization'); }\n";
+        }
         $out = 'function ' . $get . '(' . $recv . "): mixed {\n" . $uninit . '  return ' . $read . ";\n}\n";
         // Reflection writes a readonly slot from the declaring scope: once, as php does.
         if ($guarded) {
