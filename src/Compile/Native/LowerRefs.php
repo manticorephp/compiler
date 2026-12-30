@@ -1630,6 +1630,7 @@ trait LowerRefs
             $s = $this->call(self::BAGSLOT, [$this->expr($n->object)], 'i');
             $box = $this->call(RefRuntime::BOX . '_s', [$s, $nm], 'i');
             $this->stamp($this->ldw($s, 0), MemoryAbi::ARRAY_ELEM_HINT_CELL);
+            $this->holdBox($box);
             $this->emit(new LirOp('mov', $d, [$box]));
             $this->br($join);
         } else {
@@ -1779,6 +1780,7 @@ trait LowerRefs
         $s = $this->call(self::BAGSLOT, [$o], 'i');
         $box = $this->call(RefRuntime::BOX . '_s', [$s, $this->lit($p->property)], 'i');
         $this->stamp($this->ldw($s, 0), MemoryAbi::ARRAY_ELEM_HINT_CELL);
+        $this->holdBox($box);
         return $box;
     }
 
@@ -1794,6 +1796,8 @@ trait LowerRefs
         $this->refTest($w, $ref, $go);
         $this->start($ref);
         $this->emit(new LirOp('mov', $a, [$this->refBoxOf($w)]));
+        $this->holdBox($a);
+        $this->br($go);
         $this->start($go);
     }
 
@@ -1838,9 +1842,11 @@ trait LowerRefs
     private function slotBox(string $c, string $prop, int $o): int
     {
         $a = $this->slotRef($c, $prop, $o);
-        return isset(Program::$tref[$c . '::' . $prop])
+        $box = isset(Program::$tref[$c . '::' . $prop])
             ? $this->call(RefRuntime::T_SLOT, [$a, $this->adrSym($this->trefSym($c, $prop))], 'i')
             : $this->call(RefRuntime::SLOT_BOX, [$a], 'i');
+        $this->holdBox($box);
+        return $box;
     }
 
     /**
@@ -2412,14 +2418,47 @@ trait LowerRefs
         return $box;
     }
 
-    /** The box of a property or an element handed by reference: the call holds it when code of a later argument may rebind the slot. */
+    /** Frame slot taking the count of the box the address being lowered lies in ({@see heldAddr}); -1: none */
+    private int $boxHold = -1;
+
+    /** The box of a property or an element handed by reference, held by the call: a later argument or the callee may unset the slot. */
     private function heldBox(int $box): int
     {
-        if (self::plainArgs($this->refRest)) {
-            return $box;
-        }
         $this->call(RefRuntime::RETAIN, [$box], '');
         return $this->callBox($box, (string)RefRuntime::relFor('cell'));
+    }
+
+    /**
+     * Property address `$addr` for a by-reference argument: when it lies in a box (a slot holding a reference, a bag
+     * element) the call holds that box, as {@see heldBox}. The count's frame slot is 0 on a path through no box.
+     */
+    private function heldAddr(\Closure $addr): int
+    {
+        if (!Program::$refCells) {
+            return $addr();
+        }
+        $tmp = '__bk' . (string)$this->biTmp++;
+        $this->localKind[$tmp] = 'i';
+        $this->locals[$tmp] = $this->f->newVreg();
+        $this->bkRel[$tmp] = (string)RefRuntime::relFor('cell');
+        $slot = $this->slotTop++;
+        $this->f->frameSlots = \max($this->f->frameSlots, $this->slotTop);
+        $this->emit(new LirOp('st', -1, [$this->kInt(0), $this->fslot($slot)], 0));
+        $this->postPush($tmp, $slot, false);
+        $outer = $this->boxHold;
+        $this->boxHold = $slot;
+        $a = $addr();
+        $this->boxHold = $outer;
+        return $a;
+    }
+
+    /** {@see heldAddr}: take the call's count of `$box`. */
+    private function holdBox(int $box): void
+    {
+        if ($this->boxHold >= 0) {
+            $this->call(RefRuntime::RETAIN, [$box], '');
+            $this->emit(new LirOp('st', -1, [$box, $this->fslot($this->boxHold)], 0));
+        }
     }
 
     private function refArgAddr(Param $p, Node $a, ?FunctionDef $ctx, int $pi, int $line): int
@@ -2457,23 +2496,12 @@ trait LowerRefs
             }
             return $addr;
         }
-        if ($root instanceof \Compile\Mir\PropertyAccess_ && !($root->object instanceof LoadLocal) && self::kind($root->object->type) === 'o') {
-            // a property of a property (`$l->a->x`): the receiver object rides a temp that holds a count on it until
-            // the call returns (a callee replacing `$l->a` must not free the slot it writes through)
-            $obj = $root->object;
-            $fresh = $this->freshObj($obj);
-            $o = $this->expr($obj);
-            if (!$fresh) {
-                $this->call(ObjectRuntime::RETAIN, [$o], '');
-            }
-            $tmp = '__bd' . (string)$this->biTmp++;
-            $this->localKind[$tmp] = 'o';
-            $this->emit(new LirOp('mov', $this->local($tmp), [$o]));
-            $slot = $this->slotTop++;
-            $this->f->frameSlots = \max($this->f->frameSlots, $this->slotTop);
-            $this->emit(new LirOp('st', -1, [$o, $this->fslot($slot)], 0));
-            $this->postPush($tmp, $slot, false);
-            $root = new \Compile\Mir\PropertyAccess_(new LoadLocal($tmp, $obj->type), $root->property, $root->type);
+        if ($root instanceof \Compile\Mir\PropertyAccess_ && (($ok = self::kind($root->object->type)) === 'o' || $ok === 'c' && $root->object instanceof LoadLocal)
+            && !($root->object instanceof LoadLocal && $root->object->name === 'this')) {
+            // the receiver rides a temp holding a count until the call returns: the callee may replace `$l->a`, or the
+            // local itself (passed by reference too, a global), and must not free the slot it writes through
+            $obj = $this->captureArg($root->object);
+            $root = new \Compile\Mir\PropertyAccess_($obj, $root->property, $root->type);
             $a = $root;
             foreach ($levels as $i => $l) {
                 $a = new ArrayAccess_($a, $l->index, $l->type);
@@ -2516,7 +2544,7 @@ trait LowerRefs
         if ($root instanceof \Compile\Mir\DynProp_ && $levels === []
             && (($dk = self::kind($root->object->type)) === 'o' || $dk === 'c')) {
             $dc = $dk === 'o' ? $this->objClass($root->object) : '';
-            $addr = $this->dynPropRefAddr($root, $this->ct->has($dc) ? $dc : '', $ctx !== null && RefPlan::keeps($ctx, $p));
+            $addr = $this->heldAddr(fn(): int => $this->dynPropRefAddr($root, $this->ct->has($dc) ? $dc : '', $ctx !== null && RefPlan::keeps($ctx, $p)));
             return $pk === 'c' || $pk === '' ? $addr : $this->refConvert($addr, $p, $ctx, $pi, $line);
         }
         if ($root instanceof \Compile\Mir\PropertyAccess_ && $levels === []) {
@@ -2543,7 +2571,7 @@ trait LowerRefs
             }
             if ($cs === 1) {
                 // an erased receiver: the cell slot of whichever class it holds, converted as a typed receiver's is
-                return $this->refConvert($this->propSlotAddr($root, $a, 'c'), $p, $ctx, $pi, $line);
+                return $this->refConvert($this->heldAddr(fn(): int => $this->propSlotAddr($root, $a, 'c')), $p, $ctx, $pi, $line);
             }
             $rc = $root->object->type->class ?? '';
             $pt = $this->ct->has($rc) && isset($this->ct->classes[$rc]->propertyTypes[$root->property]) ? ($this->trefDeclType($rc, $root->property) ?? $root->type) : $root->type;
@@ -2566,7 +2594,7 @@ trait LowerRefs
             if ($pk !== 'c' && $pk !== '' && self::kind($root->object->type) === 'o'
                 && ($bc = $this->objClass($root->object)) !== '' && $this->ct->has($bc) && $this->ct->classes[$bc]->propertyOffset($root->property) < 0 && $this->ct->classes[$bc]->hasBag) {
                 // a dynamic property (`array_unshift($std->list, …)`): its bag element is a cell, converted through a scratch as above
-                return $this->refConvert($this->propSlotAddr($root, $a, 'c'), $p, $ctx, $pi, $line);
+                return $this->refConvert($this->heldAddr(fn(): int => $this->propSlotAddr($root, $a, 'c')), $p, $ctx, $pi, $line);
             }
             if (Program::$refCells && !self::plainArgs($this->refRest) && $pk !== '' && self::kind($root->object->type) === 'o'
                 && $this->magicFn($root->object->type, $root->property, '__get') === '' && $this->ct->has($bc = $this->objClass($root->object))
@@ -2579,9 +2607,9 @@ trait LowerRefs
                 && self::kind($this->slotType($this->objClass($root->object), $root->property)) === 'c') {
                 // a cell slot (an untyped / `mixed` property) into a typed param (`sort($this->v)`): converted through a
                 // scratch, written back as a cell, as for a cell local ({@see refConvert})
-                return $this->refConvert($this->propSlotAddr($root, $a), $p, $ctx, $pi, $line);
+                return $this->refConvert($this->heldAddr(fn(): int => $this->propSlotAddr($root, $a)), $p, $ctx, $pi, $line);
             }
-            $addr = $this->propSlotAddr($root, $a, $pk, $p->type);
+            $addr = $this->heldAddr(fn(): int => $this->propSlotAddr($root, $a, $pk, $p->type));
             if ($pk === 'a' && self::typedElems($pt) && !self::typedElems($p->type)) {
                 // a typed-element property into an erased array param (`array_splice($this->a, …)`): a buffer the
                 // callee leaves CELL-hinted is converted back to the slot's class after the call, as for a local
