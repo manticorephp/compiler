@@ -107,6 +107,8 @@ final class FunctionDef
      * pushes its as-written argument count onto that channel.
      */
     public bool $usesFuncArgs = false;
+    /** A method with late-static-binding copies, or one of them: which closure it returns is the called class's matter. */
+    public bool $lsbFamily = false;
 
     /**
      * `#[Overload('name')]` — this function is a typed overload of `name`: a

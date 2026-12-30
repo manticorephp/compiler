@@ -3882,6 +3882,7 @@ final class LowerFromAst implements Pass
                     $sub, $owner . '__' . $p->method->name . '__lsb' . $sub, $p->lexicalClass,
                 );
                 $this->inLsbCopy = false;
+                $spec->lsbFamily = true;
                 $module->addFunction($spec);
                 $lsep = $p->method->isStatic ? '::' : '->';
                 $module->methodDisplay[$owner . '__' . $p->method->name . '__lsb' . $sub] =
@@ -5237,6 +5238,57 @@ final class LowerFromAst implements Pass
     }
 
     /** Resolve self/static/parent + leading slashes to a concrete class name. */
+    /**
+     * `forward_static_call('C::m', …)` / `([C::class, 'm'], …)` from a method: `C::m(…)` that keeps the called class when it
+     * is a `C`, as `parent::m()` does. Null for a callable only run time knows (and a runtime argument array).
+     * ponytail: those are plain `call_user_func`; forwarding them needs the callee's copy picked at run time.
+     */
+    private function forwardStaticCall(\Parser\Ast\Expr $expr, bool $array): ?Node
+    {
+        $cb = $expr->args[0];
+        $class = '';
+        $method = '';
+        if ($cb->kind === 'StringLiteral') {
+            $parts = \explode('::', $this->stringLitValue($cb));
+            if (\count($parts) === 2) { $class = $parts[0]; $method = $parts[1]; }
+        } elseif ($cb->kind === 'ArrayLit' && \count($els = $this->arrayLitElements($cb)) === 2) {
+            $c = $this->elemValue($els[0]);
+            $m = $this->elemValue($els[1]);
+            if ($m->kind === 'StringLiteral') {
+                $method = $this->stringLitValue($m);
+                if ($c->kind === 'StringLiteral') { $class = $this->stringLitValue($c); }
+                if ($c->kind === 'StaticAccess' && \strtolower($c->name) === 'class') { $class = $c->class; }
+            }
+        }
+        $args = \array_slice($expr->args, 1);
+        if ($array) {
+            if (\count($args) !== 1 || $args[0]->kind !== 'ArrayLit') { return null; }
+            $list = [];
+            foreach ($this->arrayLitElements($args[0]) as $el) {
+                if ($el->key !== null || $el->byRef) { return null; }
+                $list[] = $this->elemValue($el);
+            }
+            $args = $list;
+        }
+        $low = \strtolower($class);
+        if ($class === '' || $method === '' || $this->currentLowerClass === '') { return null; }
+        if ($low !== 'self' && $low !== 'static' && $low !== 'parent') { $class = \ltrim($class, '\\'); }
+        $call = $this->lowerExpr(\Parser\Ast\Expr::staticCall($class, $method, $args, $expr->span));
+        $scope = $this->currentStaticClass !== '' ? $this->currentStaticClass : $this->currentLowerClass;
+        if ($call instanceof StaticCall_ && $this->lowerClassIsA($scope, $call->class)) {
+            $argc = $call->srcArgc;
+            $call = new StaticCall_($call->class, $call->method, $call->args, $call->type, $scope);
+            $call->srcArgc = $argc;
+            $this->sawStaticUse = true;
+            $this->readStaticScope = true;
+            // (an override between them forwards: the callee's copy for `$scope` is needed)
+            for ($c = $scope; $c !== '' && \strcasecmp($c, $call->class) !== 0; $c = (string)($this->classTable[$c]->parent ?? '')) {
+                $this->forwardsToParent[$c . '::' . \strtolower($method)] = true;
+            }
+        }
+        return $call;
+    }
+
     private function resolveStaticClass(string $class): string
     {
         $low = \strtolower($class);

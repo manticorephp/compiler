@@ -1610,6 +1610,7 @@ trait LowerClasses
             // body must see itself as `static`. Queue per-descendant copies.
             if ($this->sawStaticUse) {
                 $this->lsbPending[] = new LsbPending($decl, $m, $cd, $defaultStores);
+                $mfn->lsbFamily = true;
             }
         }
         // A `#[TypeDef]` is constructed through exactly ONE function — its

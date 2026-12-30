@@ -752,9 +752,9 @@ trait InferNodes
         // value when nothing changed, and follows the body when it does.
         $rk = ($this->declaredReturns[$fn->name] ?? $fn->returnType)->kind;
         $u = $this->fnReturnUnion;
-        if (\Compile\Native\NativeLib::$building && $u !== null && $u->class !== null && \str_starts_with($u->class, '__closure_')
+        if ((\Compile\Native\NativeLib::$building || $fn->lsbFamily) && $u !== null && $u->class !== null && \str_starts_with($u->class, '__closure_')
             && !\str_starts_with($fn->name, '__closure_')) {
-            // (which closure a native library's function returns is not its callers' to know)
+            // (which closure a native library's function, or a late-bound method, returns is not its callers' to know)
             $u = Type::closure();
         }
         if (($rk === Type::KIND_UNKNOWN || $rk === Type::KIND_CLOSURE) && $u !== null

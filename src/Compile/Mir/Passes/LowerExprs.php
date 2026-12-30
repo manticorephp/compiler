@@ -181,8 +181,11 @@ trait LowerExprs
             }
             // `call_user_func($cb, ...$rest)` → invoke $cb with the rest args,
             // reusing the Invoke path (literal / FCC / const-callable dispatch).
-            // `forward_static_call` is the same call; php additionally forwards the late-static-binding
-            // class, which a static callable here resolves on its own (no forwarding is modelled).
+            // `forward_static_call` is the same call, and forwards the called class ({@see forwardStaticCall}).
+            if (($fnBare === 'forward_static_call' || $fnBare === 'forward_static_call_array') && \count($expr->args) >= 1) {
+                $fwd = $this->forwardStaticCall($expr, $fnBare === 'forward_static_call_array');
+                if ($fwd !== null) { return $fwd; }
+            }
             if (($fnBare === 'call_user_func' || $fnBare === 'forward_static_call') && \count($expr->args) >= 1) {
                 $rest = [];
                 $ci = 1;
