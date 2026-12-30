@@ -1818,15 +1818,7 @@ trait LowerBuiltins
     {
         $name = $n->function;
         $base = $n->args[0];
-        // array_pop / array_shift evaluate nothing past the (pure-keyed) base, so `separated` walks the reference's
-        // current array (a static's `array_pop($data[$h])`); array_unshift's values could rebind it first
-        if (self::rootIsRef($base, $this->rp) && !($base instanceof \Compile\Mir\LoadLocal) && $name === 'array_unshift') {
-            $this->reject('builtin ' . $name . ' on an element of a reference', '');
-        }
-        $a = $this->separated($base);
         if ($name === 'array_unshift') {
-            $fl = $this->f->newVreg();
-            $cnt = $this->call(ArrayRuntime::COUNT, [$a], 'i');
             $nw = $this->call(ArrayRuntime::ALLOC, [$this->kInt(0), $this->kInt(0)], 'i');
             $slot = self::elemKind($base->type);
             $hint = -1;
@@ -1856,6 +1848,8 @@ trait LowerBuiltins
                 $w = $this->slotWord($v, $slot);
                 $this->emit(new LirOp('call', $nw, [$nw, $w], 0, false, ArrayRuntime::APPEND));
             }
+            // after the values: code they run may replace or share the array
+            $a = $this->separated($base);
             if ($hint === MemoryAbi::ARRAY_ELEM_HINT_CELL) {
                 // a typed buffer the front end widened to cells (`$a` of a vec[int] clone stored as vec[cell]): its
                 // words become cells before they join the cell values (the separated buffer is ours)
@@ -1867,9 +1861,9 @@ trait LowerBuiltins
             }
             $this->arrRelease($a);
             $this->writeBack($base, $nw);
-            unset($cnt, $fl);
             return $this->call(ArrayRuntime::COUNT, [$nw], 'i');
         }
+        $a = $this->separated($base);
         // the result: a cell (php's mixed), the element's own class, or nothing (a statement)
         $rk = self::kind($n->type);
         $ek = self::elemKind($base->type);
@@ -2094,8 +2088,8 @@ trait LowerBuiltins
         }
         if ($name === '__mc_sort_strs_raw' && \count($a) === 3 && self::kind($a[0]->type) === 'a' && $a[2] instanceof \Compile\Mir\IntConst) {
             // sort() / rsort() of a raw-string list under SORT_STRING [| SORT_FLAG_CASE] (ArrayRuntime::SORT_STR / RSORT_STR)
-            $arr = $this->separated($a[0]);
-            return $this->call($a[2]->value === 0 ? ArrayRuntime::SORT_STR : ArrayRuntime::RSORT_STR, [$arr, $this->intVal($a[1])], 'i');
+            $fold = $this->intVal($a[1]);
+            return $this->call($a[2]->value === 0 ? ArrayRuntime::SORT_STR : ArrayRuntime::RSORT_STR, [$this->separated($a[0]), $fold], 'i');
         }
         if (!\str_starts_with($name, 'peek_') && !\str_starts_with($name, 'poke_')) {
             return -1;

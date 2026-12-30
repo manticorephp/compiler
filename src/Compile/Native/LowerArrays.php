@@ -2395,8 +2395,6 @@ trait LowerArrays
         if ($base instanceof ArrayAccess_) {
             $this->pureKey($base->index);
         }
-        $late = self::rootIsRef($base, $this->rp);
-        $a = $late ? -1 : $this->separated($base);
         $append = $n->index->kind === Node::KIND_NULL_CONST;
         $kk = $append ? '' : $this->keyKind($n->index);
         $key = $append ? -1 : $this->expr($n->index);
@@ -2416,9 +2414,8 @@ trait LowerArrays
             $this->arrRelease($w);
             $w = $t;
         }
-        if ($late) {
-            $a = $this->separated($base);
-        }
+        // after the key and the value: code they run may replace or share the array
+        $a = $this->separated($base);
         $w0 = $w;
         $hintV = -1;
         $end = null;
@@ -2774,9 +2771,10 @@ trait LowerArrays
             if ($t->array instanceof ArrayAccess_) {
                 $this->pureKey($t->array->index);
             }
-            $a = $this->separated($t->array);
             $kk = $this->keyKind($t->index);
             $key = $this->expr($t->index);
+            // after the key: code it runs may replace or share the array
+            $a = $this->separated($t->array);
             $dropF = $this->slotDropFlavor($t->array->type);
             $drop = $dropF !== '';
             $hintF = $dropF === 'hint' ? $this->bufFlags($a) : -1;
@@ -3326,15 +3324,6 @@ trait LowerArrays
             }
         }
         return false;
-    }
-
-    /** The local an element lvalue chain is rooted at is a reference (A) name. */
-    private static function rootIsRef(Node $n, RefPlan $rp): bool
-    {
-        while ($n instanceof ArrayAccess_) {
-            $n = $n->array;
-        }
-        return $n instanceof LoadLocal && $rp->isA($n->name);
     }
 
     private static function rootIs(Node $n, string $name): bool
