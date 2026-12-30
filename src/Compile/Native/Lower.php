@@ -286,7 +286,9 @@ final class Lower
             if ($fd->ffiSymbol !== null) {
                 $this->ffi[$fd->name] = $fd;
             }
-            if (\in_array($fd->name, self::$dead, true) || isset(self::$refusedExterns[$fd->name]) || isset(NativeLib::$from[$fd->name]) || isset(NativeLib::$foreign[$fd->name])) {
+            if (\in_array($fd->name, self::$dead, true) || isset(self::$refusedExterns[$fd->name]) || isset(NativeLib::$from[$fd->name]) || isset(NativeLib::$foreign[$fd->name])
+                // (a method {@see LibSource::rebind} added: the library calls it through the program, by its parameters)
+                || (NativeLib::$building && \str_contains($fd->name, LibSource::ADDED))) {
                 $this->callees[$fd->name] = $fd;
             }
         }

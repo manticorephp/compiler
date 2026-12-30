@@ -608,13 +608,22 @@ trait LowerImports
                 NativeLib::$names['>'] = true;
             }
             // (what the front end makes of these calls holds the program's own names: made of the public one there)
-            $rec = ['f', ['__mc_constant' => 'constant', '__mc_defined' => 'defined', '__mc_defined_functions' => 'get_defined_functions'][$base] ?? \ltrim($base, '\\')];
+            $rec = ['f', ['__mc_constant' => 'constant', '__mc_defined' => 'defined', '__mc_defined_functions' => 'get_defined_functions',
+                '__mc_closure_from' => 'Closure::fromCallable'][$base] ?? \ltrim($base, '\\')];
         }
         $rec[] = NativeLib::hint($fd->returnType);
         foreach ($fd->params as $p) {
             $rec[] = NativeLib::paramHint($p);
         }
-        return self::symbol(NativeLib::import($rec));
+        $scope = '';
+        if ($rec[1] === 'constant' || $rec[1] === 'Closure::fromCallable') {
+            // (what they name is seen from the class scope of the caller)
+            $in = $this->fn;
+            $this->fn = $from;
+            $scope = $this->scopeClass();
+            $this->fn = $in;
+        }
+        return self::symbol(NativeLib::import($rec, $scope));
     }
 
     /**

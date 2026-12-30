@@ -5,4 +5,4 @@ class C { public int $a = 1; protected $b = 2; private $c = 3; public function m
 <?php
 echo (new L\C)->g()("z");
 ---
-refused: makes a closure of static::s()
+sz
