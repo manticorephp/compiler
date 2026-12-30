@@ -358,7 +358,12 @@ trait LowerCellShare
      */
     private static function cellMethodMode(MethodCall_ $n): int
     {
-        $need = self::$cellMeth[\strtolower($n->method)] ?? 0;
+        $l = \strtolower($n->method);
+        if (($l === 'bindto' || $l === 'call') && !isset(self::$cellMeth[$l])) {
+            // Closure's own ({@see isClosureBind}), lowered at the site
+            return 0;
+        }
+        $need = self::$cellMeth[$l] ?? 0;
         $why = \getenv('NBE_SHARE_WHY') === '1';
         $ref = self::$cellMethRef[\strtolower($n->method)] ?? \PHP_INT_MAX;
         if (\count($n->args) > $ref) {
