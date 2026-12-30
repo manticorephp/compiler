@@ -97,6 +97,13 @@ trait InferScans
         return ($t->key !== null && $t->key->kind === Type::KIND_CELL) ? 'c' : 'v';
     }
 
+    /** The class that declares `$cd`'s property `$prop`. */
+    private function propDeclarer(\Compile\Mir\ClassDef $cd, string $prop): string
+    {
+        $d = $cd->propertyMeta[$prop]->declaringClass ?? '';
+        return $d === '' ? $cd->name : $d;
+    }
+
     private function setPropType(\Compile\Mir\ClassDef $cd, string $prop, Type $t): bool
     {
         // Only a DECLARED property has a slot to type. An undeclared one lives
@@ -105,6 +112,11 @@ trait InferScans
         // SIGSEGV on `return $this->data['visible']`.
         if (!\in_array($prop, $cd->propertyNames, true)) { return false; }
         $cur = $cd->propertyTypes[$prop] ?? null;
+        if ($cur !== null && $cur->isArray() && $t->isArray() && ($cur->element->kind ?? Type::KIND_UNKNOWN) !== Type::KIND_UNKNOWN
+            && \Compile\Native\NativeLib::$linked && isset(\Compile\Native\NativeLib::$classes[$this->propDeclarer($cd, $prop)])) {
+            // a linked library's code reads the slot by the element type its `.sig` states: the program's stores do not change it
+            $t = $t->key !== null ? Type::assoc($t->key, $cur->element) : Type::vec($cur->element);
+        }
         if ($cur !== null && $cur->exactString() === $t->exactString()) { return false; }
         $cd->propertyTypes[$prop] = $t;
         $this->retypedProps[$prop] = true;
