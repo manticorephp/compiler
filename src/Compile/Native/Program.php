@@ -61,6 +61,12 @@ final class Program
      * @var array<string, string>
      */
     public static array $tref = [];
+    /**
+     * Library-declared slots of {@see $tref} with a scalar, array or object type, `"Class::prop"`: raw until that object's
+     * slot is bound by reference. Set at the end of `trefLibrary`; empty without `NBE_RAW_SLOTS=1`.
+     * @var array<string, true>
+     */
+    public static array $bindable = [];
 
     /** A reference box carries the source-list word ({@see RefRuntime::T_SRC_OFFSET}). */
     public static function typedBoxes(): bool

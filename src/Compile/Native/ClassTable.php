@@ -212,7 +212,7 @@ final class ClassTable
                 if ($rootOf[(string)$name] !== $root) {
                     continue;
                 }
-                $cd->placeInitMap($at, self::LIB_MAP_WORDS);
+                $cd->placeInitMap($at, self::LIB_MAP_WORDS, self::LIB_MAP_WORDS);
                 // (each class numbers its own slots, its parent's first: two libraries may both extend a class of a third)
                 $cd->initMapProps = [];
                 foreach ($cd->propertyNames as $pn) {
@@ -257,7 +257,7 @@ final class ClassTable
         }
     }
 
-    /** Words of the init bitmap of a library's class: fixed, for the subclasses its library does not know. */
+    /** Words of the init bitmap (and of the bound bits after it) of a library's class: fixed, for the subclasses its library does not know. */
     private const LIB_MAP_WORDS = 2;
 
     /** @var array<string, bool> property names some `unset()` names */

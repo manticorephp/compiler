@@ -716,6 +716,9 @@ trait LowerObjects
         return $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
     }
 
+    /** @var array<string, string> {@see inSlotMode} */
+    private array $slotModes = [];
+
     /** Offset of a plain word slot `$c::$prop`, rejecting hooked, narrow and unknown ones. */
     private function slotOf(string $c, string $prop): int
     {
@@ -727,13 +730,58 @@ trait LowerObjects
         if ($off < 0 || $cd->propertyWidth($prop) !== 8) {
             $this->reject('property ' . $c . '::$' . $prop, '');
         }
+        $this->slotMode($c, $prop);
         return $off;
     }
 
     /** Storage type of `$c::$prop`: its declared type, a cell for a typed property a reference is taken to ({@see Program::$tref}). */
     private function slotType(string $c, string $prop): Type
     {
+        if ($this->isBindable($c, $prop)) {
+            return $this->slotMode($c, $prop) === 'raw' ? $this->rawType($c, $prop) : Type::cell();
+        }
         return isset(Program::$tref[$c . '::' . $prop]) ? Type::cell() : $this->declSlotType($c, $prop);
+    }
+
+    /** Is `$c::$prop` raw or boxed by its object's bound bit ({@see Program::$bindable})? */
+    private function isBindable(string $c, string $prop): bool
+    {
+        return isset(Program::$bindable[$c . '::' . $prop]);
+    }
+
+    /** The type of bindable slot `$c::$prop` while unbound: its declared one, from the hint when the front end made it a cell. */
+    private function rawType(string $c, string $prop): Type
+    {
+        $t = $this->declSlotType($c, $prop);
+        return self::kind($t) === 'c' ? ($this->trefDeclType($c, $prop) ?? $t) : $t;
+    }
+
+    /**
+     * Run `$emit` with bindable slot `$c::$prop` seen as `$mode`: 'raw' (bit clear, {@see rawType}) or 'box' (bit set, a cell).
+     */
+    private function inSlotMode(string $c, string $prop, string $mode, \Closure $emit): mixed
+    {
+        $k = $c . '::' . $prop;
+        $was = $this->slotModes[$k] ?? '';
+        $this->slotModes[$k] = $mode;
+        try {
+            return $emit();
+        } finally {
+            $this->slotModes[$k] = $was;
+        }
+    }
+
+    /** The mode a bindable slot is accessed in ('' for any other); an access that chose none would misread the slot. */
+    private function slotMode(string $c, string $prop): string
+    {
+        if (!$this->isBindable($c, $prop)) {
+            return '';
+        }
+        $mode = $this->slotModes[$c . '::' . $prop] ?? '';
+        if ($mode === '') {
+            throw new \LogicException('native: ' . $this->fn . ': bindable slot ' . $c . '::$' . $prop . ' accessed outside a slot mode');
+        }
+        return $mode;
     }
 
     /** Declared type of `$c::$prop` and its value class (one of i f s a o). */

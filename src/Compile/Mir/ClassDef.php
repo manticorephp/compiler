@@ -252,7 +252,7 @@ final class ClassDef
             $w = $this->propertyWidth($name);
             $off = $this->alignUp($off, $w) + $w;
         }
-        return $this->alignUp($off, 8) + ($this->mapAt >= 0 ? 8 * $this->initMapWords : 0);
+        return $this->alignUp($off, 8) + ($this->mapAt >= 0 ? 8 * ($this->initMapWords + $this->boundMapWords) : 0);
     }
 
     private function alignUp(int $off, int $align): int
@@ -367,7 +367,7 @@ final class ClassDef
             $map = [];
             $off = $this->headerSize();
             foreach ($this->propertyNames as $i => $name) {
-                if ($i === $this->mapAt) { $off = $off + 8 * $this->initMapWords; }
+                if ($i === $this->mapAt) { $off = $off + 8 * ($this->initMapWords + $this->boundMapWords); }
                 $w = $this->propertyWidth($name);
                 $off = $this->alignUp($off, $w);
                 if (!isset($map[$name])) { $map[$name] = $off; }
@@ -390,7 +390,7 @@ final class ClassDef
             $end = ($bag > $end ? $bag : $end) + 8;
         }
         if ($this->initMapOffset >= 0) {
-            $mapEnd = $this->initMapOffset + 8 * $this->initMapWords;
+            $mapEnd = $this->initMapOffset + 8 * ($this->initMapWords + $this->boundMapWords);
             if ($mapEnd > $end) { $end = $mapEnd; }
         }
         return $end;
@@ -420,6 +420,9 @@ final class ClassDef
     /** 64-bit words in the bitmap. */
     public int $initMapWords = 0;
 
+    /** 64-bit words of bound bits past the init words: a set one says the slot holds a reference box (native). */
+    public int $boundMapWords = 0;
+
     /** Properties whose stores set their bit: every maybe-uninit property of
      *  ANY class in the tree, so an instance read through a base type finds its
      *  bit set whichever class in the tree wrote it. @var array<string, bool> */
@@ -433,6 +436,8 @@ final class ClassDef
         if ($this->initMapOffset < 0 || !isset($this->initMapProps[$prop])) { return -1; }
         $off = $this->propertyOffset($prop);
         if ($off < 0 || $this->propertyWidth($prop) !== 8) { return -1; }
+        // the bound words a placed map carries are no slots: bits number the same with and without them
+        if ($this->mapAt >= 0 && $off > $this->initMapOffset) { $off = $off - 8 * $this->boundMapWords; }
         return \intdiv($off - $this->headerSize(), \Compile\MemoryAbi::INIT_MAP_SLOT_BYTES);
     }
 
@@ -443,12 +448,19 @@ final class ClassDef
      * Put an init bitmap of `$words` words before property number `$at`: where a class compiled into a library keeps it, a
      * place no subclass of the program linking the library moves ({@see \Compile\Native\ClassTable::grantInitMaps}).
      */
-    public function placeInitMap(int $at, int $words): void
+    public function placeInitMap(int $at, int $words, int $bound = 0): void
     {
         $this->mapAt = $at;
         $this->initMapWords = $words;
+        $this->boundMapWords = $bound;
         $this->offsetMapNames = -1;
         $this->initMapOffset = $this->headerSize() + 8 * $at;
+    }
+
+    /** Byte offset of the word holding bound bit `$bit` (the init bit's number). */
+    public function boundMapAt(int $bit): int
+    {
+        return $this->initMapOffset + 8 * ($this->initMapWords + \intdiv($bit, \Compile\MemoryAbi::INIT_MAP_WORD_BITS));
     }
 
     /** Whether a read of `$prop` through this class must test its bit. */

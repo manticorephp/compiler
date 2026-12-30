@@ -745,13 +745,13 @@ trait LowerImports
                 continue;
             }
             /** @var string[] $s */
-            $s = ['size ' . (string)$cd->initMapOffset];
+            $s = ['size ' . (string)$cd->initMapOffset . '+' . (string)$cd->boundMapWords];
             foreach ($cd->propertyNames as $p) {
                 if (!$this->statedSlot($c, $p)) {
                     $s[] = $p . ':' . (string)$cd->propertyOffset($p);
                     continue;
                 }
-                $s[] = (isset(Program::$tref[$c . '::' . $p]) ? '&' : '') . $p . ':' . (string)$cd->propertyOffset($p) . ':' . NativeLib::slotRepr($this->slotType($c, $p))
+                $s[] = (isset(Program::$tref[$c . '::' . $p]) ? '&' : '') . $p . ':' . (string)$cd->propertyOffset($p) . ':' . NativeLib::slotRepr($this->isBindable($c, $p) ? $this->rawType($c, $p) : $this->slotType($c, $p))
                     . ($cd->initChecked($p) ? '?' : '');
             }
             $out[$c] = \implode(',', $s);
@@ -796,6 +796,7 @@ trait LowerImports
      */
     private function trefLibrary(): void
     {
+        Program::$bindable = [];
         foreach (NativeLib::$classes as $c => $_) {
             $c = (string)$c;
             $cd = $this->ct->has($c) && self::enumNamed($c) === null ? $this->ct->classes[$c] : null;
@@ -820,6 +821,28 @@ trait LowerImports
                     }
                 }
             }
+        }
+        if (\getenv('NBE_RAW_SLOTS') === '1') {
+            $this->markBindable();
+        }
+    }
+
+    private function markBindable(): void
+    {
+        foreach (Program::$tref as $key => $_) {
+            [$c, $p] = \explode('::', (string)$key, 2);
+            if (!$this->ct->has($c) || !$this->librarySlot($c, $p)) {
+                continue;
+            }
+            // (null or a cell: a union, an enum)
+            $t = $this->trefDeclType($c, $p);
+            if ($t === null || $t->kind === Type::KIND_CELL) {
+                continue;
+            }
+            if ($this->ct->classes[$c]->initMapBit($p) < 0) {
+                throw new \LogicException('bindable slot ' . $key . ' has no init bit');
+            }
+            Program::$bindable[$key] = true;
         }
     }
 
