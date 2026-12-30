@@ -216,13 +216,12 @@ trait LowerImports
     {
         $k = self::kind($n->object->type);
         $c = $k === 'o' || self::enumOf($n->object->type) !== null ? \ltrim((string)$n->object->type->class, '\\') : '';
-        if ($c === '' && $k !== 'c' && $k !== 'o') {
-            $this->libraryRefuse($this->fn, 'a method call on ' . $n->object->type->toString());
-        }
+        // (not an object: the program's adapter raises php's Error)
+        $self = $c === '' && $k !== 'c' && $k !== 'o' ? new Param('o', Type::cell()) : null;
         $fn = $c === '' ? '' : $this->ct->methodFn($c, $n->method);
         $ps = $fn !== '' && isset($this->callees[$fn]) ? \array_slice($this->callees[$fn]->params, self::takesThis($this->callees[$fn]) ? 1 : 0) : [];
         $vis = $c !== '' && $this->ct->has($c) ? ($this->ct->classes[$c]->methodMeta[$n->method]->visibility ?? '') : '';
-        return $this->excSite($n->method, $this->importCall('m', $n->method, [$n->object, ...$n->args], [null, ...self::boundParams($ps)], $n->type, $n,
+        return $this->excSite($n->method, $this->importCall('m', $n->method, [$n->object, ...$n->args], [$self, ...self::boundParams($ps)], $n->type, $n,
             $vis === 'public' ? '' : $this->scopeClass()), $n->type);
     }
 
