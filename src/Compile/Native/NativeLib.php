@@ -55,6 +55,10 @@ final class NativeLib
     public static array $from = [];
     /** The classes of the library being compiled, as its source declares them */
     public static ?LibSource $source = null;
+    /** @var array<string, array<int, bool>> `file\tname` → the lines of the live declarations a library has inside blocks; outlives {@see reset}, for the next run */
+    public static array $nested = [];
+    /** The run stopped to add to {@see $nested}: no error, run again */
+    public static bool $again = false;
     /** @var array<string, string> class, interface or enum of a library → the library ('' the one being compiled) */
     public static array $classes = [];
     /** @var array<string, bool> {@see $classes}, and those of the libraries the one being compiled uses */

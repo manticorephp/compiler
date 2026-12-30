@@ -9,6 +9,8 @@ final class LibClass
     public array $members = [];
     /** The class uses a trait */
     public bool $traits = false;
+    /** Declared inside a block or a body ({@see LibSource::nested}) */
+    public bool $nested = false;
     /** The methods {@see LibSource::rebind} adds, as source */
     public string $added = '';
     /** The token of its closing brace, in file {@see $file} */

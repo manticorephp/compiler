@@ -36,12 +36,15 @@ final class LibSource
     /** @var array<int, array{0: int, 1: int, 2: string}[]> file → replacements: offset, length, text */
     private array $edits = [];
     private int $nAdded = 0;
+    /** @var array{0: int, 1: string, 2: string}[] the current file's namespaces: the token each starts to apply at, its name, its context */
+    private array $spaces = [];
 
     /**
      * @param string[] $sources
      * @param string[] $paths
+     * @param array<string, array<int, bool>> $nested {@see NativeLib::$nested}
      */
-    public function __construct(array $sources, private array $paths)
+    public function __construct(array $sources, private array $paths, array $nested = [])
     {
         $this->sources = $sources;
         foreach ($sources as $i => $s) {
@@ -71,7 +74,9 @@ final class LibSource
             $n = \count($this->classes);
             $nf = \count($this->functions);
             $this->file();
-            for (; $n < \count($this->classes); $n++) {
+            if ($nested !== []) {
+                $this->nested($nested);
+            }            for (; $n < \count($this->classes); $n++) {
                 $this->classes[$n]->file = $i;
                 foreach ($this->classes[$n]->members as $m) {
                     $m->file = $i;
@@ -451,6 +456,7 @@ final class LibSource
         $uses = '';
         $n = \count($this->t);
         $start = 0;
+        $this->spaces = [[0, '', '']];
         for ($i = 0; $i < $n;) {
             $w = $this->word($i);
             $k = $this->kind($i);
@@ -463,6 +469,7 @@ final class LibSource
                 $uses = '';
                 $i = $j + 1;
                 $start = $i;
+                $this->spaces[] = [$i, $ns, 'namespace ' . $ns . ";\n"];
             } elseif ($w === 'use') {
                 $j = $i;
                 while ($j < $n && $this->kind($j) !== TokenKind::Semicolon) {
@@ -471,21 +478,13 @@ final class LibSource
                 $uses .= $this->text($i, $j + 1) . "\n";
                 $i = $j + 1;
                 $start = $i;
+                $this->spaces[] = [$i, $ns, ($ns === '' ? '' : 'namespace ' . $ns . ";\n") . $uses];
             } elseif (($w === 'class' || $w === 'interface' || $w === 'enum' || $w === 'trait') && $this->kind($i + 1) !== TokenKind::DoubleColon
                 && $this->word($i + 1) !== '' && $this->declares($start, $i)) {
                 $i = $this->type($start, $i, $w, ($ns === '' ? '' : 'namespace ' . $ns . ";\n") . $uses, $ns);
                 $start = $i;
             } elseif ($w === 'function' && $this->declares($start, $i) && $this->kind($this->kind($i + 1) === TokenKind::Ampersand ? $i + 2 : $i + 1) !== TokenKind::OpenParen) {
-                $f = new LibClass(($ns === '' ? '' : 'namespace ' . $ns . ";\n") . $uses, $ns, '', 'function', '', true, false, false);
-                $at = $i;
-                $i = $this->method($f, $i, $this->text($start, $i), 'public', true, true);
-                $m = $f->members[0];
-                $f->name = $m->name;
-                $m->doc = $this->doc($start, $at);
-                $m->line = $this->t[$this->first($start)]->line;
-                $m->endLine = $this->t[$i - 1]->line;
-                $m->body = $m->bare || !\str_contains($m->mods, '#[') ? '' : $this->text($m->from, $m->to);
-                $this->functions[] = $f;
+                $i = $this->func($start, $i, ($ns === '' ? '' : 'namespace ' . $ns . ";\n") . $uses, $ns);
                 $start = $i;
             } elseif ($this->opens($i)) {
                 $attr = $k === TokenKind::AttributeStart;
@@ -501,6 +500,63 @@ final class LibSource
                 $i++;
                 if ($k === TokenKind::Semicolon || $k === TokenKind::CloseBrace || $k === TokenKind::OpenTag || $k === TokenKind::CloseTag || $k === TokenKind::InlineHtml) {
                     $start = $i;
+                }
+            }
+        }
+    }
+
+    private function func(int $start, int $at, string $ctx, string $ns): int
+    {
+        $f = new LibClass($ctx, $ns, '', 'function', '', true, false, false);
+        $i = $this->method($f, $at, $this->text($start, $at), 'public', true, true);
+        $m = $f->members[0];
+        $f->name = $m->name;
+        $m->doc = $this->doc($start, $at);
+        $m->line = $this->t[$this->first($start)]->line;
+        $m->endLine = $this->t[$i - 1]->line;
+        $m->body = $m->bare || !\str_contains($m->mods, '#[') ? '' : $this->text($m->from, $m->to);
+        $this->functions[] = $f;
+        return $i;
+    }
+
+    /**
+     * The declarations inside blocks and bodies {@see file} passed over, those the front end says are live: published as the
+     * top-level ones are, which is where the program has them.
+     *
+     * @param array<string, array<int, bool>> $live
+     */
+    private function nested(array $live): void
+    {
+        $path = \Manticore\__mc_abs_source_path($this->path);
+        $n = \count($this->t);
+        $space = 0;
+        for ($i = 0; $i < $n; $i++) {
+            while (isset($this->spaces[$space + 1]) && $this->spaces[$space + 1][0] <= $i) {
+                $space++;
+            }
+            $w = $this->word($i);
+            $fn = $w === 'function';
+            if (!$fn && $w !== 'class' && $w !== 'interface' && $w !== 'enum') {
+                continue;
+            }
+            $at = $fn && $this->kind($i + 1) === TokenKind::Ampersand ? $i + 2 : $i + 1;
+            if ($this->word($at) === '') {
+                continue;
+            }
+            [, $ns, $ctx] = $this->spaces[$space];
+            $lines = $live[$path . "\t" . \strtolower(($ns === '' ? '' : $ns . '\\') . $this->t[$at]->lexeme)] ?? [];
+            $start = $i;
+            while ($start > 0 && !\in_array($this->kind($start - 1), [TokenKind::Semicolon, TokenKind::OpenBrace, TokenKind::CloseBrace, TokenKind::OpenTag], true)) {
+                $start--;
+            }
+            for ($line = $this->t[$this->first($start)]->line; $line <= $this->t[$at]->line; $line++) {
+                if (isset($lines[$line]) && ($fn || $this->declares($start, $i))) {
+                    if ($fn) {
+                        $this->func($start, $i, $ctx, $ns);
+                    } else {
+                        $this->type($start, $i, $w, $ctx, $ns);
+                        $this->classes[\count($this->classes) - 1]->nested = true;
+                    }                    break;
                 }
             }
         }
@@ -932,9 +988,10 @@ final class LibSource
                 $src .= 'function ' . $n . 'use' . (string)$i . '(\\' . $c->fqn() . ' $o): void { \\' . $n . 'any($o); ' . self::publicOnly($c, $calls) . " }\n}\n";
                 continue;
             }
-            $src .= 'abstract ' . ($c->readonly ? 'readonly ' : '') . 'class ' . $n . 'b' . (string)$i . ($c->kind === 'interface' ? ' implements \\' : ' extends \\') . $c->fqn() . " {\n" . $body
+            // (a class from inside a block is declared late, and so must be what extends it)
+            $src .= ($c->nested ? 'if (\\' . $n . "any()) {\n" : '') . 'abstract ' . ($c->readonly ? 'readonly ' : '') . 'class ' . $n . 'b' . (string)$i . ($c->kind === 'interface' ? ' implements \\' : ' extends \\') . $c->fqn() . " {\n" . $body
                 . 'function ' . $n . 'use(): void { \\' . $n . 'any($this); ' . $calls . "}\n}\n"
-                . ($c->readonly ? 'readonly ' : '') . 'class ' . $n . 'c' . (string)$i . ' extends ' . $n . 'b' . (string)$i . " {}\n"
+                . ($c->readonly ? 'readonly ' : '') . 'class ' . $n . 'c' . (string)$i . ' extends ' . $n . 'b' . (string)$i . " {}\n" . ($c->nested ? "}\n" : '')
                 . 'function ' . $n . 'use' . (string)$i . '(\\' . $c->fqn() . ' $o): void { \\' . $n . 'any($o); if ($o instanceof ' . $n . 'c' . (string)$i . ') { $o->' . $n . "use(); } }\n}\n";
         }
         return "<?php\nnamespace {\n" . $out . self::LSB . "\n}\n" . $src;

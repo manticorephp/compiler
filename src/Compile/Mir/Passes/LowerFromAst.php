@@ -1010,13 +1010,7 @@ final class LowerFromAst implements Pass
                 // so a library's internal trait keeps working and only an
                 // attempt to `use` one across the boundary fails, with the
                 // ordinary unknown-trait error. {@see Module::$typeDecls}
-                if (($this->emitLibrary
-                            || ($this->exportRuntimeTypes && $this->isPublicRuntimeType($this->classDeclName($cdecl))))
-                        && $sIdx >= $preludeCount
-                        && ($cdecl->kind ?? 'class') !== 'trait'
-                        && !isset($this->externClassNames[$this->classDeclName($cdecl)])) {
-                    $module->typeDecls[$this->classDeclName($cdecl)] = $cdecl;
-                }
+                if ($sIdx >= $preludeCount) { $this->noteTypeDecl($module, $cdecl); }
                 if (($cdecl->kind ?? 'class') === 'class') {
                     // `$stmt->decl` is statically unknown here, so reading
                     // `$cdecl->name` directly resolves to the wrong field
@@ -1339,9 +1333,16 @@ final class LowerFromAst implements Pass
         if ($preludeCount < \count($stmts)) {
             $head = \array_slice($stmts, 0, $preludeCount);
             $this->foldingTopDecls = true;
-            $tail = $this->flattenConstantIfs(\array_slice($stmts, $preludeCount));
+            $written = \array_slice($stmts, $preludeCount);
+            $tail = $this->flattenConstantIfs($written);
             $this->foldingTopDecls = false;
-            $tail = \array_merge($tail, $this->hoistNestedDecls($tail));
+            $hoisted = $this->hoistNestedDecls($tail);
+            // a conditional class is a library's export as any other
+            foreach ($hoisted as $h) {
+                if ($h->kind === 'Class') { $this->noteTypeDecl($module, $this->classStmtDecl($h)); }
+            }
+            $tail = \array_merge($tail, $hoisted);
+            if (\Compile\Native\NativeLib::$building) { $this->requireNested($written, $tail); }
             $stmts = \array_merge($head, $tail);
             // Every hoisted class's DECL is registered by now; give them their
             // ClassDefs before anything lowers a method body against one.
@@ -7574,6 +7575,42 @@ final class LowerFromAst implements Pass
     }
 
     private function asCallExpr(\Parser\Ast\CallExpr $e): \Parser\Ast\CallExpr { return $e; }
+
+    /**
+     * A native library publishes its declarations off its source ({@see \Compile\Native\LibSource}), which cannot tell a
+     * live nested one from a dead one: name those this pass took from inside a block, and be run again if they are news.
+     *
+     * @param \Parser\Ast\Stmt[] $written the statements as the source has them
+     * @param \Parser\Ast\Stmt[] $now
+     */
+    private function requireNested(array $written, array $now): void
+    {
+        /** @var array<string, bool> $top */
+        $top = [];
+        foreach ($written as $s) { $top[$s->span->file . ':' . (string)$s->span->line . ':' . $this->nestedDeclKey($s)] = true; }
+        $news = false;
+        foreach ($now as $s) {
+            $key = $this->nestedDeclKey($s);
+            if ($key === '' || isset($top[$s->span->file . ':' . (string)$s->span->line . ':' . $key])) { continue; }
+            $at = $s->span->file . "\t" . \strtolower(\ltrim(\substr($key, 2), '\\'));
+            $news = $news || !isset(\Compile\Native\NativeLib::$nested[$at][$s->span->line]);
+            \Compile\Native\NativeLib::$nested[$at][$s->span->line] = true;
+        }
+        if ($news) {
+            \Compile\Native\NativeLib::$again = true;
+            throw new \RuntimeException('it declares something inside a function or a condition');
+        }
+    }
+
+    private function noteTypeDecl(Module $module, \Parser\Ast\ClassDecl $cdecl): void
+    {
+        $name = $this->classDeclName($cdecl);
+        if (($this->emitLibrary || ($this->exportRuntimeTypes && $this->isPublicRuntimeType($name)))
+                && ($cdecl->kind ?? 'class') !== 'trait'
+                && !isset($this->externClassNames[$name])) {
+            $module->typeDecls[$name] = $cdecl;
+        }
+    }
 
     /**
      * Register a declaration hoisted out of a folded `if`, so later code

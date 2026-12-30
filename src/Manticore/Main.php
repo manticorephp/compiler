@@ -6600,6 +6600,9 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
             $collect->lines[] = $e->getMessage();
             return null;
         }
+        if (\Compile\Native\NativeLib::$again) {
+            return null;
+        }
         if (\count($diag->items) > 0) {
             dprint($diag->render());
         }

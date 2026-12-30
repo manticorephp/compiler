@@ -361,6 +361,24 @@ final class CompileCommand extends Command
      */
     public static function runNativeLibrary(array $sources, array $paths, string $output, bool $noCache, array $uses = []): int
     {
+        \Compile\Native\NativeLib::$nested = [];
+        $externs = \Manticore\CompileArgs::$externDecls;
+        do {
+            \Compile\Native\NativeLib::$again = false;
+            \Manticore\CompileArgs::$externDecls = $externs;
+            $rc = self::tryNativeLibrary($sources, $paths, $output, $noCache, $uses);
+            // (the front end found declarations inside blocks: once more, publishing them)
+        } while (\Compile\Native\NativeLib::$again);
+        return $rc;
+    }
+
+    /**
+     * @param string[] $sources
+     * @param string[] $paths
+     * @param string[] $uses
+     */
+    private static function tryNativeLibrary(array $sources, array $paths, string $output, bool $noCache, array $uses): int
+    {
         self::$refusal = '';
         \Compile\Native\PartCache::$on = !$noCache && \getenv('NBE_CACHE') !== '0';
         $rc = self::nativeTarget();
@@ -395,7 +413,7 @@ final class CompileCommand extends Command
             }
         }
         try {
-            $read = new \Compile\Native\LibSource($sources, $paths);
+            $read = new \Compile\Native\LibSource($sources, $paths, \Compile\Native\NativeLib::$nested);
             $world = \Compile\Native\NativeLib::classes($read);
             $sources = $read->sources;
         } catch (\RuntimeException $e) {
@@ -425,7 +443,9 @@ final class CompileCommand extends Command
         try {
             $module = \Compile\Native\StdlibSource::frontEnd($sources, $paths);
             if ($module === null) {
-                \Manticore\dprint('compile: front-end (parse/typeck/IR) returned null (rc=65)');
+                if (!\Compile\Native\NativeLib::$again) {
+                    \Manticore\dprint('compile: front-end (parse/typeck/IR) returned null (rc=65)');
+                }
                 return 65;
             }
             /** @var array<string, bool> $libs */
