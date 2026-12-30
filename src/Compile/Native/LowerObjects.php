@@ -757,7 +757,7 @@ trait LowerObjects
             return $t;
         }
         $decl = $this->ct->classes[$c]->propertyMeta[$prop]->declaringClass ?? '';
-        $was = $this->module->refRetypedProps[($decl !== '' ? $decl : $c) . '::' . $prop] ?? null;
+        $was = $this->module->refRetypedProps[($decl !== '' ? $decl : $c) . '::' . $this->ct->classes[$c]->propDisplayName($prop)] ?? null;
         return $was === null || $was->kind === Type::KIND_UNION ? $t : $this->declSlotType($c, $prop, $was);
     }
 

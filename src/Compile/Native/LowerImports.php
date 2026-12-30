@@ -810,13 +810,11 @@ trait LowerImports
                     continue;
                 }
                 $is = \str_contains(',' . (NativeLib::$layouts[$c] ?? '') . ',', ',&' . $p . ':');
-                foreach ($this->ct->classes as $x => $xd) {
-                    if (\in_array($p, $xd->propertyNames, true) && $this->ct->isA((string)$x, $c)) {
-                        if ($is) {
-                            Program::$tref[$x . '::' . $p] ??= '';
-                        } else {
-                            unset(Program::$tref[$x . '::' . $p]);
-                        }
+                foreach ($this->slotSharers($c, $p) as $x => $q) {
+                    if ($is) {
+                        Program::$tref[$x . '::' . $q] ??= '';
+                    } else {
+                        unset(Program::$tref[$x . '::' . $q]);
                     }
                 }
             }

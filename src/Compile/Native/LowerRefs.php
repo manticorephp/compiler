@@ -256,13 +256,50 @@ trait LowerRefs
         if ($this->trefDeclType($c, $p) === null || ($this->ct->classes[$c]->propertyReadonly[$p] ?? false)) {
             return;
         }
-        $decl = $this->ct->classes[$c]->propertyMeta[$p]->declaringClass;
-        $decl = $decl !== '' && $this->ct->has($decl) ? $decl : $c;
-        foreach ($this->ct->classes as $x => $cd) {
-            if (\in_array($p, $cd->propertyNames, true) && $this->ct->isA((string)$x, $decl)) {
-                Program::$tref[$x . '::' . $p] ??= '';
+        for ($a = $c; $a !== '' && $this->ct->has($a); $a = $this->ct->classes[$a]->parent) {
+            $q = $this->sameSlot($a, $c, $p);
+            if ($q === '') {
+                break;
+            }
+            [$c, $p] = [$a, $q];
+        }
+        foreach ($this->slotSharers($c, $p) as $x => $q) {
+            Program::$tref[$x . '::' . $q] ??= '';
+        }
+    }
+
+    /**
+     * Class `$x`'s name of slot `$c::$p`, one of the two classes extending the other: `$p`, or what a private property is
+     * called where a subclass declares its name again ({@see \Compile\Mir\ClassDef::shadowSlot}); '' when `$x` lacks the slot.
+     */
+    private function sameSlot(string $x, string $c, string $p): string
+    {
+        $xd = $this->ct->classes[$x];
+        $off = $this->ct->classes[$c]->propertyOffset($p);
+        if ($off < 0 || $xd->propertyOffset($p) === $off) {
+            return $off < 0 ? '' : $p;
+        }
+        $name = $this->ct->classes[$c]->propDisplayName($p);
+        foreach ($xd->propertyNames as $q) {
+            if ($xd->propDisplayName($q) === $name && $xd->propertyOffset($q) === $off) {
+                return $q;
             }
         }
+        return '';
+    }
+
+    /** @return array<string, string> `$c` and the classes extending it that have slot `$c::$p` → their name of it */
+    private function slotSharers(string $c, string $p): array
+    {
+        /** @var array<string, string> $out */
+        $out = [];
+        foreach ($this->ct->classes as $x => $_) {
+            $q = $this->ct->isA((string)$x, $c) ? $this->sameSlot((string)$x, $c, $p) : '';
+            if ($q !== '') {
+                $out[(string)$x] = $q;
+            }
+        }
+        return $out;
     }
 
     /**
@@ -281,6 +318,32 @@ trait LowerRefs
                 Program::$tref[$x . '::' . $p] ??= '';
             }
         }
+        foreach ($this->shadowSlots()[$p] ?? [] as [$x, $q]) {
+            if (!($this->ct->classes[$x]->propertyReadonly[$q] ?? false) && $this->trefDeclType($x, $q) !== null) {
+                Program::$tref[$x . '::' . $q] ??= '';
+            }
+        }
+    }
+
+    /** @var array<string, array<int, array{0: string, 1: string}>>|null {@see shadowSlots} */
+    private ?array $shadowSlots = null;
+
+    /** @return array<string, array<int, array{0: string, 1: string}>> property name → `[class, slot]` of each private one the class declares again */
+    private function shadowSlots(): array
+    {
+        if ($this->shadowSlots === null) {
+            /** @var array<string, array<int, array{0: string, 1: string}>> $out */
+            $out = [];
+            foreach ($this->ct->classes as $x => $cd) {
+                foreach ($cd->propertyNames as $q) {
+                    if ($cd->isShadowSlot($q)) {
+                        $out[$cd->propDisplayName($q)][] = [(string)$x, $q];
+                    }
+                }
+            }
+            $this->shadowSlots = $out;
+        }
+        return $this->shadowSlots;
     }
 
     /**
@@ -517,8 +580,9 @@ trait LowerRefs
     {
         // one record per declaring class: a subclass object promoted through its parent's type drops the same source
         $dc = $this->ct->classes[$c]->propertyMeta[$p]->declaringClass ?? '';
-        if ($this->ct->has($dc) && isset(Program::$tref[$dc . '::' . $p])) {
-            $c = $dc;
+        $dp = $this->ct->classes[$c]->propDisplayName($p);
+        if ($this->ct->has($dc) && isset(Program::$tref[$dc . '::' . $dp])) {
+            [$c, $p] = [$dc, $dp];
         }
         $key = $c . '::' . $p;
         if (NativeLib::$building) {

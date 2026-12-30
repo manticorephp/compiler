@@ -198,6 +198,14 @@ final class ClassTable
                 $props[$rootOf[(string)$name]][$p] = true;
             }
         }
+        // (the slot of a private property a subclass declares again: tracked under its name there too)
+        foreach ($classes as $name => $cd) {
+            foreach ($cd->propertyNames as $pn) {
+                if ($cd->isShadowSlot($pn) && isset($props[$rootOf[(string)$name]][$cd->propDisplayName($pn)])) {
+                    $props[$rootOf[(string)$name]][$pn] = true;
+                }
+            }
+        }
         foreach (NativeLib::$published as $root => $_) {
             $root = (string)$root;
             if (($rootOf[$root] ?? '') !== $root) {
