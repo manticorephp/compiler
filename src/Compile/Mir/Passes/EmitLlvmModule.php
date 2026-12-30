@@ -348,6 +348,7 @@ trait EmitLlvmModule
         $isdM = 0;
         if ($this->rt->needsIsaDyn) {
             /** @var array<string, int> $targets name → own id (-1: an interface) */
+            $closureId = \Compile\MemoryAbi::CLOSURE_CLASS_ID;
             $targets = [];
             foreach ($this->classes as $name => $cd) { $targets[$name] = $cd->classId; }
             foreach ($this->interfaceNames as $name => $unused) {
@@ -360,6 +361,7 @@ trait EmitLlvmModule
             foreach (['UnitEnum', 'BackedEnum'] as $enumIface) {
                 if (!isset($targets[$enumIface])) { $targets[$enumIface] = -1; }
             }
+            if (!isset($targets['Closure'])) { $targets['Closure'] = $closureId; }
             // Sorted by lower-cased name for the binary search in {@see isaDynTable}.
             /** @var string[] $targetNames */
             $targetNames = [];
@@ -367,7 +369,7 @@ trait EmitLlvmModule
             \usort($targetNames, fn (string $x, string $y): int => \strcmp(\strtolower($x), \strtolower($y)));
             foreach ($targetNames as $name) {
                 $own = $targets[$name];
-                $ids = $this->instanceofMatchIds((string)$name);
+                $ids = $own === $closureId ? [$closureId] : $this->instanceofMatchIds((string)$name);
                 if ($ids === []) { continue; }
                 if ($isdN > 0) { $isdNames .= ', '; $isdOwn .= ', '; }
                 $isdNames .= 'ptr ' . $this->litStr((string)$name);
@@ -1599,11 +1601,17 @@ trait EmitLlvmModule
         $out .= "  ret i64 %i\n";
         $out .= "miss:\n  ret i64 -1\n}\n";
         // The declared spelling of a runtime class name, null when no class has it: what `new $name` needs.
+        // `Closure` has a row but nothing to construct.
         $out .= 'define ptr @' . $this->mirHelperSym('__mir_class_canon') . "(ptr %name0) {\n";
         $out .= "entry:\n";
         $out .= '  %i = call i64 ' . $find . "(ptr %name0)\n";
         $out .= "  %none = icmp slt i64 %i, 0\n";
-        $out .= "  br i1 %none, label %miss, label %hit\n";
+        $out .= "  br i1 %none, label %miss, label %row\n";
+        $out .= "row:\n";
+        $out .= '  %op = getelementptr inbounds [' . (string)$ln . " x i64], ptr @__mir_isd_own, i64 0, i64 %i\n";
+        $out .= "  %own = load i64, ptr %op\n";
+        $out .= '  %isclo = icmp eq i64 %own, ' . (string)\Compile\MemoryAbi::CLOSURE_CLASS_ID . "\n";
+        $out .= "  br i1 %isclo, label %miss, label %hit\n";
         $out .= "hit:\n";
         $out .= '  %np = getelementptr inbounds [' . (string)$ln . " x ptr], ptr @__mir_isd_names, i64 0, i64 %i\n";
         $out .= "  %cand = load ptr, ptr %np\n";

@@ -10152,6 +10152,13 @@ trait EmitLlvmBuiltins
         }
         $target = $this->reflClassName($args[1]);
         if ($target !== '' && $args[1]->kind === Node::KIND_STRING_CONST) { $target = $this->declaredTypeCase($target); }
+        // `Closure` has no ClassDef to fold against.
+        if ($args[1]->kind === Node::KIND_STRING_CONST && \strtolower($target) === 'closure'
+            && !$this->subjectIsString($args[0])) {
+            return $strict
+                ? $this->biConstBool($this->reflEvalArgs($args), false)
+                : $this->emitClosureTest($args[0]);
+        }
         // A runtime-valued target class (`$obj instanceof $cls`, lowered to is_a):
         // the name is only known at runtime, so enumerate the module's classes and
         // match the runtime string against each, testing the operand's class_id
@@ -10273,12 +10280,13 @@ trait EmitLlvmBuiltins
     }
 
     /** A target-class arg that is an OBJECT (`$x instanceof $obj`): php tests against the
-     *  object's runtime class. An enum case or a closure carries no class descriptor. */
+     *  object's runtime class. An enum case carries no class descriptor. */
     private function classArgIsObject(Node $arg): bool
     {
+        if ($this->isClosureValueType($arg->type)) { return true; }
         if ($arg->type->kind !== Type::KIND_OBJ) { return false; }
         $c = $arg->type->class ?? '';
-        return !($c !== '' && ($this->isEnumClass($c) || $this->isClosureClass($c)));
+        return !($c !== '' && $this->isEnumClass($c));
     }
 
     /** A target-class arg named by a runtime value (string / cell / unknown),
@@ -10338,7 +10346,7 @@ trait EmitLlvmBuiltins
         }
         if ($ok === Type::KIND_STRING || $ok === Type::KIND_INT
             || $ok === Type::KIND_FLOAT || $ok === Type::KIND_BOOL
-            || $ok === Type::KIND_NULL) {
+            || $ok === Type::KIND_NULL || $args[0]->type->isArray()) {
             $out = $this->reflEvalArgs($args);
             return $this->biConstBool($out, false);
         }
@@ -10396,7 +10404,7 @@ trait EmitLlvmBuiltins
         if ($enumCid !== '') {
             $cid = $enumCid;
         } else {
-            $out .= $this->emitLoadClassId($objp);
+            $out .= $this->emitClassIdOrClosure($obj, $objp, $args[0]->type);
             $cid = $this->classIdReg;
         }
         // The target NAME is a runtime string, so the class relation is looked
@@ -10410,10 +10418,11 @@ trait EmitLlvmBuiltins
         $tk = $args[1]->type->kind;
         $tgtI = $tgtWord;
         $tobjL = '';
-        if ($tk === Type::KIND_OBJ || $tk === Type::KIND_CELL || $tk === Type::KIND_UNKNOWN) {
+        $tgtIsObj = $tk === Type::KIND_OBJ || $tk === Type::KIND_CLOSURE;
+        if ($tgtIsObj || $tk === Type::KIND_CELL || $tk === Type::KIND_UNKNOWN) {
             $tobjL = $this->ssa->allocLabel('isa.tobj');
             $tstrL = $this->ssa->allocLabel('isa.tstr');
-            if ($tk === Type::KIND_OBJ) {
+            if ($tgtIsObj) {
                 $isObjT = $this->ssa->allocReg();
                 $out .= '  ' . $isObjT . ' = icmp ne i64 ' . $tgtI . ", 0\n";
                 $out .= '  br i1 ' . $isObjT . ', label %' . $tobjL . ', label %' . $doneL . "\n";
@@ -10422,7 +10431,7 @@ trait EmitLlvmBuiltins
                 $out .= '  ' . $tp . ' = inttoptr i64 ' . $tgtI . " to ptr\n";
             } elseif ($tk === Type::KIND_UNKNOWN) {
                 // An ERASED target is a raw pointer: an object carries the rc tag
-                // at -8, a string does not.
+                // at -8, a closure its own tag, a string neither.
                 $chkL = $this->ssa->allocLabel('isa.tchk');
                 $nzT = $this->ssa->allocReg();
                 $out .= '  ' . $nzT . ' = icmp ugt i64 ' . $tgtI . ", 65535\n";
@@ -10434,8 +10443,13 @@ trait EmitLlvmBuiltins
                 $out .= '  ' . $mpT . ' = getelementptr inbounds i8, ptr ' . $tp . ", i64 -8\n";
                 $mvT = $this->ssa->allocReg();
                 $out .= '  ' . $mvT . ' = load i64, ptr ' . $mpT . "\n";
+                $hasTag = $this->ssa->allocReg();
+                $out .= '  ' . $hasTag . ' = icmp eq i64 ' . $mvT . ', ' . (string)\Compile\MemoryAbi::RC_TAG_MAGIC . "\n";
+                $out .= $this->closureTestIr($tgtI, $args[1]->type);
+                $isCloT = $this->ssa->allocReg();
+                $out .= '  ' . $isCloT . ' = icmp ne i64 ' . $this->lastValue . ", 0\n";
                 $isObjT = $this->ssa->allocReg();
-                $out .= '  ' . $isObjT . ' = icmp eq i64 ' . $mvT . ', ' . (string)\Compile\MemoryAbi::RC_TAG_MAGIC . "\n";
+                $out .= '  ' . $isObjT . ' = or i1 ' . $hasTag . ', ' . $isCloT . "\n";
                 $out .= '  br i1 ' . $isObjT . ', label %' . $tobjL . ', label %' . $tstrL . "\n";
                 $out .= $tobjL . ":\n";
             } else {
@@ -10449,14 +10463,14 @@ trait EmitLlvmBuiltins
                 $tp = $this->ssa->allocReg();
                 $out .= '  ' . $tp . ' = inttoptr i64 ' . $tpay . " to ptr\n";
             }
-            $out .= $this->emitLoadClassId($tp);
+            $out .= $this->emitClassIdOrClosure($tgtI, $tp, $args[1]->type);
             $tcid = $this->classIdReg;
             $thit = $this->ssa->allocReg();
             $out .= '  ' . $thit . ' = call i64 @' . $this->mirHelperSym('__mir_isa_dyn_id') . '(i64 ' . $cid . ', i64 ' . $tcid
                   . ', i64 ' . ($strict ? '1' : '0') . ")\n";
             $out .= '  store i64 ' . $thit . ', ptr ' . $slot . "\n";
             $out .= '  br label %' . $doneL . "\n";
-            if ($tk !== Type::KIND_OBJ) {
+            if (!$tgtIsObj) {
                 $out .= $tstrL . ":\n";
                 if ($tk === Type::KIND_CELL) {
                     $out .= '  ' . $strP . ' = call ptr @__manticore_cell_to_strptr_s(i64 ' . $tgtWord . ")\n";

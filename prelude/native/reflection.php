@@ -416,6 +416,10 @@ function __nat_is_a_any(mixed $x, mixed $t, bool $allowStr, bool $strict): bool
         throw new Error('Class name must be a valid object or a string');
     }
     if (is_object($x)) {
+        if ($x instanceof \Closure) {
+            // Closure has no registry record
+            return !$strict && strtolower(ltrim($t, '\\')) === 'closure';
+        }
         if (__nat_is_a_str(get_class($x), $t, $strict)) {
             return true;
         }
