@@ -1,0 +1,17 @@
+<?php
+namespace L;
+class E { public int $n = 1; public ?string $s = 'a'; }
+function rd(mixed $o, string $k): mixed { return $o->$k; }
+function wr(mixed $o, string $k, mixed $v): void { $o->$k = $v; }
+function rn(mixed $o): int { $o->n += 1; return $o->n; }
+---
+<?php
+$u = new L\E; $b = new L\E; $r = &$b->n;
+foreach ([$u, $b] as $o) { echo L\rn($o), L\rd($o, 'n'), ' '; L\wr($o, 'n', '7'); echo $o->n, L\rd($o, 's'), (int)isset($o->n), "\n"; try { L\wr($o, 'n', 'x'); } catch (TypeError $e) { echo $e->getMessage(), "\n"; } }
+echo $r, "\n";
+---
+22 7a1
+Cannot assign string to property L\E::$n of type int
+22 7a1
+Cannot assign string to property L\E::$n of type int
+7

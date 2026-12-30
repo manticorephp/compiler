@@ -5451,11 +5451,11 @@ trait LowerObjects
         $key = fn(string $k): string => isset($cands[$k]) ? $this->propKeyOf($k, $p, '__get') : 'none';
         $arm = function (string $k, Node $recv, int $cid) use ($rk, $p, $n, $key, $zero, $quiet): int {
             $g = $key($k);
-            if (\str_starts_with($g, 'slot:') && $this->hookFn(Type::obj($k), $p, 'get') === '' && self::kind($this->slotType($k, $p)) === $rk) {
+            if (\str_starts_with($g, 'slot:') && $this->hookFn(Type::obj($k), $p, 'get') === '' && self::kind($this->plainType($k, $p)) === $rk) {
                 return $this->propertyAccess(new PropertyAccess_($recv, $p, $n->type));
             }
             $cellish = $g === 'bag' || \str_starts_with($g, 'magic:')
-                || (\str_starts_with($g, 'slot:') && self::kind($this->slotType($k, $p)) === 'c' && $this->hookFn(Type::obj($k), $p, 'get') === '');
+                || (\str_starts_with($g, 'slot:') && self::kind($this->plainType($k, $p)) === 'c' && $this->hookFn(Type::obj($k), $p, 'get') === '');
             if ($cellish && ($rk === 'o' || $rk === 'i' || $rk === 'f')) {
                 // this class answers a cell (its dynamic-property bag, `__get`, a `?T` slot) where the others hold the
                 // value raw: the cell as the result's class, php's TypeError when it is not one (null passes as null)

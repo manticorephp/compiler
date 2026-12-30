@@ -2607,7 +2607,7 @@ trait LowerCells
                     if (!\in_array($prop, $this->ct->classes[$k]->propertyNames, true)) {
                         return 0;
                     }
-                    $st = $this->slotType($k, $prop);
+                    $st = $this->plainType($k, $prop);
                     $sk = self::kind($st);
                     if ($sk === 'a' || $sk === 'c' || $sk === 'o') {
                         $this->unsetStmt(new \Compile\Mir\Unset_([new \Compile\Mir\ArrayAccess_(new \Compile\Mir\PropertyAccess_($recv, $prop, $st), $t->index, $t->type)], Type::void()));

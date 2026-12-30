@@ -2251,9 +2251,11 @@ trait LowerRefs
     private function inPlaceArg(\Compile\Mir\PropertyAccess_ $root, string $c, Param $p, FunctionDef $ctx, int $pi, int $line): int
     {
         $prop = $root->property;
+        // (a by-reference call in the receiver sets its own)
+        $rest = $this->refRest;
         $o = $this->expr($root->object);
         $this->nullGuard($root->object, $o, 'Attempt to modify property "' . $prop . '" on null');
-        if (!self::plainArgs($this->refRest)) {
+        if (!self::plainArgs($rest)) {
             // (their code may drop the receiver)
             $this->call(ObjectRuntime::RETAIN, [$o], '');
             $tmp = '__bd' . (string)$this->biTmp++;
