@@ -912,6 +912,8 @@ final class NativeLib
             'it' => '\\is_object($a0) ? ($a0 instanceof \\Traversable ? $a0 : new \\ArrayIterator(\\get_object_vars($a0))) : null',
             default => throw new \LogicException('native library: unknown import kind ' . $kind),
         };
+        // (`$x::$p` of a library: a property named `::p`)
+        $e = \str_replace('$a0->::', '$a0::$', $e);
         $rh = ': void';
         if (\str_ends_with($ret, ']') || \str_ends_with($ret, '>')) {
             $doc .= ' @return ' . $ret;

@@ -64,7 +64,8 @@ closed world, as in a program without libraries. The library's object holds the 
   `final protected` method `__mclsb_<n>` it adds, whose one expression is published with the declaration: only the program
   can name the called class. A static method gets it through `\__mc_lsb(static::class)`.
   `static::m(...)` and `static::$n()` are the callable `[called class, name]`, and `$x::m()` of any class expression is `[$x, 'm']`;
-  `$x::C` is a method the class gets (its private constants), `constant()` outside a class. `static::$p` reads `self::$p`; a
+  `$x::C` is a method the class gets (its private constants), `constant()` outside a class; `$x::$p` is a property named `::p`
+  the program answers, and `forward_static_call` a method added as `static::m()` is. `static::$p` reads `self::$p`; a
   program whose subclass redeclares `$p` is refused.
 - **Names.** What the library's literals spell (`names`) stands in a function of the adapter unit, so a method or function
   the library calls by name gets its dynamic entry as if the program had written the name.
@@ -124,7 +125,7 @@ Exported functions are hidden / private-extern globals, the rest is local, so tw
 ## Refused in a library
 
 Traits and classes using one, generic classes, `#[TypeDef]`, classes declared conditionally; property hooks;
-generators; return by reference; `func_get_args()`; `$x::$p` of a class known at run time only; `$x::{$e}`; globals other than the superglobals; more than 126 tracked properties in a
+generators; return by reference; `func_get_args()`; globals other than the superglobals; more than 126 tracked properties in a
 class. The program is refused when it overrides a method so that it keeps a by-reference argument the library does not, or
 when a class of its own takes by reference what the library passes to a method of a mixed value. `libraryGate` is an
 allow-list over the MIR: a new node kind is refused until it is listed.

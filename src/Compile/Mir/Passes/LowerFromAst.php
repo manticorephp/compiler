@@ -282,6 +282,8 @@ final class LowerFromAst implements Pass
 
     /** Set true while lowering a method body when `static::`/`new static` is seen. */
     private bool $sawStaticUse = false;
+    /** The next `C::m()` lowered is a `forward_static_call`: it keeps the called class ({@see forwardStaticCall}). */
+    private bool $forwardNext = false;
     /** Lowering a per-descendant late-static-binding copy ({@see emitLsbSpecializations}) */
     private bool $inLsbCopy = false;
     /** The body being lowered read the late-static scope (`static`, a forwarding call, `$this->m(...)`): set, never cleared, per closure */
@@ -5240,7 +5242,7 @@ final class LowerFromAst implements Pass
     /** Resolve self/static/parent + leading slashes to a concrete class name. */
     /**
      * `forward_static_call('C::m', …)` / `([C::class, 'm'], …)` from a method: `C::m(…)` that keeps the called class when it
-     * is a `C`, as `parent::m()` does. Null for a callable only run time knows (and a runtime argument array).
+     * is a `C`, as `parent::m()` does. Null for a callable only run time knows.
      * ponytail: those are plain `call_user_func`; forwarding them needs the callee's copy picked at run time.
      */
     private function forwardStaticCall(\Parser\Ast\Expr $expr, bool $array): ?Node
@@ -5262,31 +5264,31 @@ final class LowerFromAst implements Pass
         }
         $args = \array_slice($expr->args, 1);
         if ($array) {
-            if (\count($args) !== 1 || $args[0]->kind !== 'ArrayLit') { return null; }
+            if (\count($args) !== 1) { return null; }
+            // (a literal list is its arguments; a by-reference element is the plain call's to bind)
             $list = [];
-            foreach ($this->arrayLitElements($args[0]) as $el) {
-                if ($el->key !== null || $el->byRef) { return null; }
+            $keyed = $args[0]->kind !== 'ArrayLit';
+            foreach ($keyed ? [] : $this->arrayLitElements($args[0]) as $el) {
+                if ($el->byRef) { return null; }
+                $keyed = $keyed || $el->key !== null;
                 $list[] = $this->elemValue($el);
             }
-            $args = $list;
+            $args = $keyed ? [new \Parser\Ast\Spread($args[0], $expr->span)] : $list;
         }
         $low = \strtolower($class);
         if ($class === '' || $method === '' || $this->currentLowerClass === '') { return null; }
         if ($low !== 'self' && $low !== 'static' && $low !== 'parent') { $class = \ltrim($class, '\\'); }
-        $call = $this->lowerExpr(\Parser\Ast\Expr::staticCall($class, $method, $args, $expr->span));
         $scope = $this->currentStaticClass !== '' ? $this->currentStaticClass : $this->currentLowerClass;
-        if ($call instanceof StaticCall_ && $this->lowerClassIsA($scope, $call->class)) {
-            $argc = $call->srcArgc;
-            $call = new StaticCall_($call->class, $call->method, $call->args, $call->type, $scope);
-            $call->srcArgc = $argc;
+        if ($low !== 'self' && $low !== 'static' && $low !== 'parent' && $this->lowerClassIsA($scope, $class)) {
+            $this->forwardNext = true;
             $this->sawStaticUse = true;
             $this->readStaticScope = true;
             // (an override between them forwards: the callee's copy for `$scope` is needed)
-            for ($c = $scope; $c !== '' && \strcasecmp($c, $call->class) !== 0; $c = (string)($this->classTable[$c]->parent ?? '')) {
+            for ($c = $scope; $c !== '' && \strcasecmp($c, $class) !== 0; $c = (string)($this->classTable[$c]->parent ?? '')) {
                 $this->forwardsToParent[$c . '::' . \strtolower($method)] = true;
             }
         }
-        return $call;
+        return $this->lowerExpr(\Parser\Ast\Expr::staticCall($class, $method, $args, $expr->span));
     }
 
     private function resolveStaticClass(string $class): string
@@ -6797,12 +6799,50 @@ final class LowerFromAst implements Pass
      */
     private function substDynStaticBase(\Parser\Ast\Expr $target, string $class, string $prop): \Parser\Ast\Expr
     {
-        if ($target->kind === 'DynamicStaticProp') {
+        if ($target->kind === 'DynamicStaticProp' || $target->kind === 'DynamicStaticAccess') {
             return \Parser\Ast\Expr::staticAccess($class, '$' . $prop, $target->span);
         }
         $aa = $this->asArrayAccess($target);
         $base = $this->substDynStaticBase($this->arrayAccessBase($aa), $class, $prop);
         return \Parser\Ast\Expr::arrayAccess($base, $this->arrayAccessIndex($aa), $target->span);
+    }
+
+    /**
+     * The `$x::$p` an element write `$x::$p[…]` goes into, else null. (A native library's stays as written: the program
+     * that links it answers it, {@see lowerDynStaticAccess}.)
+     */
+    private function dynStaticElem(\Parser\Ast\Expr $target): ?\Parser\Ast\DynamicStaticAccess
+    {
+        if ($target->kind !== 'ArrayAccess' || \Compile\Native\NativeLib::$building) { return null; }
+        while ($target->kind === 'ArrayAccess') { $target = $this->arrayAccessBase($this->asArrayAccess($target)); }
+        return $target instanceof \Parser\Ast\DynamicStaticAccess && \str_starts_with($target->name, '$') ? $target : null;
+    }
+
+    /** An element write (`$value`) or unset (null) of `$x::$p[…]`: one arm per class declaring `$p`, as {@see storeDynStaticProp}. */
+    private function dynStaticElemChain(\Parser\Ast\DynamicStaticAccess $e, \Parser\Ast\Expr $target, ?Node $value): Node
+    {
+        $span = $e->span;
+        $prop = \substr($e->name, 1);
+        $id = (string)$this->destrCounter;
+        $this->destrCounter = $this->destrCounter + 1;
+        $cls = '__dynec' . $id;
+        $val = '__dynev' . $id;
+        $chain = new Block([], Type::void());
+        foreach ($this->classTable as $cname => $cd) {
+            if ($this->staticPropRef($cname, $e->name) === null) { continue; }
+            $t = $this->substDynStaticBase($target, $cname, $prop);
+            $arm = $value === null
+                ? $this->lowerExpr(\Parser\Ast\Expr::call('unset', [$t], $span))
+                : $this->storeToTarget($t, new LoadLocal($val, $value->type));
+            $chain = new Block([new If_(
+                new Cmp(new LoadLocal($cls, Type::string_()), new StringConst($cname, Type::string_()), '==='),
+                new Block([$arm], Type::void()),
+                $chain,
+            )], Type::void());
+        }
+        $name = new StoreLocal($cls, $this->lowerExpr($this->dynClassName($e->receiver, $span)), Type::string_());
+        if ($value === null) { return new Block([$name, $chain], Type::void()); }
+        return new Block([new StoreLocal($val, $value, $value->type), $name, $chain, new LoadLocal($val, $value->type)], $value->type);
     }
 
     private function asArrayAccess(\Parser\Ast\Expr $e): \Parser\Ast\ArrayAccess
@@ -8908,6 +8948,10 @@ final class LowerFromAst implements Pass
         $recv = $e->receiver;
         $nm = $e->name;
         $span = $e->span;
+        // (a native library's: the program knows the classes, and answers it as a property of the name)
+        if (\Compile\Native\NativeLib::$building && \str_starts_with($nm, '$')) {
+            return new PropertyAccess_($this->lowerExpr($recv), '::' . \substr($nm, 1), Type::cell());
+        }
         $names = [];
         foreach ($this->classTable as $cname => $cd) {
             // Probe without staticPropRef: it records a reachability reference to the class it is asked about.
@@ -8942,6 +8986,9 @@ final class LowerFromAst implements Pass
         $recv = $e->receiver;
         $nm = $e->name;
         $span = $e->span;
+        if (\Compile\Native\NativeLib::$building) {
+            return new StoreProperty($this->lowerExpr($recv), '::' . \ltrim($nm, '$'), $value, $value->type);
+        }
         $names = [];
         foreach ($this->classTable as $cname => $cd) {
             if ($this->staticPropRef($cname, $nm) !== null) { $names[] = $cname; }
@@ -10423,6 +10470,8 @@ final class LowerFromAst implements Pass
         if (\Parser\Ast\Expr::isPartial($expr->args)) { return $this->lowerPartialStatic($expr); }
         $class = $expr->class;
         $low = \strtolower($class);
+        $forward = $this->forwardNext;
+        $this->forwardNext = false;
         // Dispatch target vs. late-static scope. `static::` dispatches to the
         // called class; `self::`/`parent::` dispatch lexically but FORWARD the
         // called class so a downstream `static::` stays bound to it; an
@@ -10441,7 +10490,7 @@ final class LowerFromAst implements Pass
             // `parent::createFromFormat()` while its own `createFromFormat` is a different body, and
             // the parent body still runs with `static` bound to the subclass.
             $this->forwardsToParent[$this->currentLowerClass . '::' . \strtolower($expr->method)] = true;
-        } else {
+        } elseif (!$forward) {
             $scope = \ltrim($class, '\\');
         }
         // `Ptr::null()` — see {@see ptrIntrinsicClass}.

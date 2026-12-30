@@ -293,6 +293,11 @@ trait LowerExprs
                         $cells[] = $this->unsetDimOfDynProp($a);
                         continue;
                     }
+                    $dyn = $this->dynStaticElem($a);
+                    if ($dyn !== null) {
+                        $cells[] = $this->dynStaticElemChain($dyn, $a, null);
+                        continue;
+                    }
                     $ts[] = $this->lowerExpr($a);
                 }
                 if ($cells === []) { return new Unset_($ts, Type::void()); }
@@ -1333,6 +1338,8 @@ trait LowerExprs
             return new StoreLocal($target->name, $value, $value->type);
         }
         if ($target->kind === 'ArrayAccess') {
+            $dyn = $this->dynStaticElem($target);
+            if ($dyn !== null) { return $this->dynStaticElemChain($dyn, $target, $value); }
             $g = $this->storeToGlobals($target, $value);
             if ($g !== null) { return $g; }
             if ($target->array->kind === 'DynProp') { return $this->storeDimOfDynProp($target, $value); }

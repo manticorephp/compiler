@@ -176,7 +176,7 @@ final class LibSource
 
     /**
      * `$x::m()` / `$x::C` at the `::` of token `$k`: the front end would answer them by a chain over the classes it knows,
-     * which here are not all. Written as the callable `[$x, 'm' . '']` (a literal name would be answered by that chain) and as `constant()`, which the program answers.
+     * which here are not all (`$x::$p` the front end hands the program as it is). Written as the callable `[$x, 'm' . '']` (a literal name would be answered by that chain) and as `constant()`, which the program answers.
      */
     private function dynamic(int $file, int $k): void
     {
@@ -186,14 +186,18 @@ final class LibSource
         }
         $named = $this->kind($k + 1) === TokenKind::Variable;
         $call = $this->kind($k + 2) === TokenKind::OpenParen;
-        if (($named || $this->word($k + 1) !== '') && $call) {
+        if ($this->kind($k + 1) === TokenKind::OpenBrace) {
+            $end = $this->close($k + 1) - 1;
+            if ($this->kind($end + 1) === TokenKind::OpenParen) {
+                $this->edits[$file][] = [$this->offset($from), 0, '['];
+                $this->replace($file, $k, $k + 1, ', (');
+                $this->replace($file, $end, $end, ') . \'\']');
+            }
+        } elseif (($named || $this->word($k + 1) !== '') && $call) {
             $this->edits[$file][] = [$this->offset($from), 0, '['];
             $this->replace($file, $k, $k + 1, ', ' . ($named ? $this->t[$k + 1]->lexeme : "'" . $this->t[$k + 1]->lexeme . "' . ''") . ']');
         } elseif (!$named && $this->word($k + 1) !== '') {
             $this->consts[$file][$k] = $from;
-        } else {
-            throw new \RuntimeException('line ' . (string)$this->t[$k]->line . ($this->path === '' ? '' : ' of ' . $this->path)
-                . ' names a static property of a class known at run time only: a native library cannot hold that yet');
         }
     }
 
@@ -234,7 +238,7 @@ final class LibSource
     {
         for ($i = $m->from; $i < $m->to; $i++) {
             $w = \ltrim($this->word($i), '\\');
-            if ($w === 'get_called_class' || ($w === 'static' && ($this->word($i - 1) === 'new' || $this->word($i - 1) === 'instanceof'))) {
+            if ($w === 'get_called_class' || $w === 'forward_static_call' || $w === 'forward_static_call_array' || ($w === 'static' && ($this->word($i - 1) === 'new' || $this->word($i - 1) === 'instanceof'))) {
                 return true;
             }
             $s = $this->scope($i);
@@ -297,6 +301,19 @@ final class LibSource
                 continue;
             }
             $class = $this_ ? '$this::class' : '$__mcls';
+            if (($w === 'forward_static_call' || $w === 'forward_static_call_array') && !$c->final && $this->kind($i + 1) === TokenKind::OpenParen) {
+                // (by a method of this class the program compiles, where the called class is)
+                $end = $this->until($i + 2, true);
+                $literal = $this->kind($i + 2) === TokenKind::OpenBracket || $this->kind($i + 2) === TokenKind::StringLiteral;
+                for ($k = $i + 2; $k < $end; $k++) {
+                    $literal = $literal && $this->kind($k) !== TokenKind::Variable;
+                }
+                $call = $this->add($c, $at, '\\' . $w, 'mixed', $i + 1, $this_, $literal ? $this->text($i + 2, $end) : '');
+                $last = !$literal ? $i + 1 : ($this->kind($end) === TokenKind::Comma ? $end : $end - 1);
+                $this->replace($m->file, $prev === TokenKind::Backslash ? $i - 1 : $i, $last, $call);
+                $needs = $needs || !$this_;
+                continue;
+            }
             if ($w === 'get_called_class' && $this->kind($i + 1) === TokenKind::OpenParen) {
                 $this->replace($m->file, $prev === TokenKind::Backslash ? $i - 1 : $i, $i + 2, $c->final ? 'self::class' : $class);
                 $needs = $needs || !$this_;
@@ -333,6 +350,15 @@ final class LibSource
                 $this->replace($m->file, $i, $i + 2, '[' . ($this_ ? '$this' : $class) . ', ' . $this->t[$i + 2]->lexeme . ']');
                 $needs = $needs || !$this_;
                 continue;
+            }
+            if ($s === 'static' && $this->kind($i + 2) === TokenKind::OpenBrace) {
+                $end = $this->close($i + 2) - 1;
+                if ($this->kind($end + 1) === TokenKind::OpenParen) {
+                    $this->replace($m->file, $i, $i + 2, '[' . ($this_ ? '$this' : $class) . ', (');
+                    $this->replace($m->file, $end, $end, ') . \'\']');
+                    $needs = $needs || !$this_;
+                    continue;
+                }
             }
             if ($name === '') {
                 throw new \RuntimeException($at . ' names a member of static:: at run time: a native library cannot hold that yet');
@@ -384,7 +410,7 @@ final class LibSource
      * A method of `$c` that evaluates `$what` with the arguments of the parenthesis at token `$open` (-1: none written, -2: `$what`
      * is no call); returns the start of a call of it, up to its parenthesis (closed when there was none).
      */
-    private function add(LibClass $c, string $at, string $what, string $ret, int $open, bool $this_): string
+    private function add(LibClass $c, string $at, string $what, string $ret, int $open, bool $this_, string $first = ''): string
     {
         $name = self::ADDED . ($what === 'new static' ? 'new_' : '') . (string)$this->nAdded++;
         /** @var string[] $params */
@@ -392,7 +418,13 @@ final class LibSource
         /** @var string[] $pass */
         $pass = [];
         $end = $open < 0 ? 0 : $this->close($open) - 1;
-        for ($i = $open + 1; $open >= 0 && $i < $end; $i = $this->until($i, true) + 1) {
+        $from = $open + 1;
+        if ($first !== '') {
+            // (an argument the added method spells itself)
+            $pass[] = $first;
+            $from = $this->until($from, true) + 1;
+        }
+        for ($i = $from; $open >= 0 && $i < $end; $i = $this->until($i, true) + 1) {
             $v = '$a' . (string)\count($params);
             if ($this->kind($i) === TokenKind::Ellipsis && $this->until($i, true) === $i + 1) {
                 $pass[] = '...';
@@ -421,7 +453,7 @@ final class LibSource
             return '$this->' . $name . '(' . ($open < 0 ? ')' : '');
         }
         $c->added .= 'final protected static function ' . $name . 'c(' . $list . '): ' . $ret . ' { ' . $body . " }\n"
-            . 'final protected static function ' . $name . '(string $__c' . ($list === '' ? '' : ', ' . $list) . '): ' . $ret . ' { ' . $run . '$__c::' . $name . 'c(' . \implode(', ', \array_diff($pass, ['...'])) . "); }\n";
+            . 'final protected static function ' . $name . '(string $__c' . ($list === '' ? '' : ', ' . $list) . '): ' . $ret . ' { ' . $run . '$__c::' . $name . 'c(' . \implode(', ', \array_diff($pass, ['...', $first])) . "); }\n";
         return 'self::' . $name . '($__mcls' . ($open < 0 ? ')' : ($params === [] ? '' : ', '));
     }
 

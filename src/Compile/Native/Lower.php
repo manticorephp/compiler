@@ -3988,7 +3988,9 @@ final class Lower
             return $this->spreadMethod($n->args[0], \ltrim($this->ct->classes[$n->class]->display(), '\\') . '::' . $n->method, \array_slice($n->args, 1), $n->type, $n->line, $n->ownLive);
         }
         if ($n instanceof StaticCall_ && self::hasSpread($n->args) && $this->ct->has($n->class)) {
-            $cls = new \Compile\Mir\StringConst(\ltrim($this->ct->classes[$n->class]->display(), '\\'), Type::string_());
+            // (the called class, when it inherits this very body: `static::` in it reads that)
+            $to = $this->ct->has($n->staticClass) && $this->ct->resolve($n->staticClass, $n->method) === $this->ct->resolve($n->class, $n->method) ? $n->staticClass : $n->class;
+            $cls = new \Compile\Mir\StringConst(\ltrim($this->ct->classes[$to]->display(), '\\'), Type::string_());
             return $this->spreadMethod($cls, $n->method, $n->args, $n->type, $n->line, $n->ownLive);
         }
         if ($n instanceof StaticCall_) {
