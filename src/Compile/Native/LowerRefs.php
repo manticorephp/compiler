@@ -586,7 +586,7 @@ trait LowerRefs
      */
     private function refInit(string $c, string $prop, int $o): void
     {
-        if (!$this->ct->classes[$c]->initChecked($prop)) {
+        if (!$this->ct->classes[$c]->initChecked($prop) || $this->slotSettled($c, $prop)) {
             return;
         }
         $cd = $this->ct->classes[$c];
@@ -601,9 +601,11 @@ trait LowerRefs
             $this->emit(new LirOp('cbr', -1, [$t], 0, true, '', 'eq', $set->id, $done->id));
             $this->start($set);
             // (a typed slot a reference is taken to is stored as a cell: Program::$tref)
-            $k = isset(Program::$tref[$c . '::' . $prop]) ? 'c' : self::kind($this->slotType($c, $prop));
+            // (a bindable slot not yet bound is raw, and its `?string` null is the null string)
+            $raw = $this->isBindable($c, $prop);
+            $k = !$raw && isset(Program::$tref[$c . '::' . $prop]) ? 'c' : self::kind($this->slotType($c, $prop));
             if ($k !== 'f') {
-                $this->emit(new LirOp('st', -1, [$this->nullOf($k), $o], $this->slotOf($c, $prop)));
+                $this->emit(new LirOp('st', -1, [$raw && $k === 's' ? $this->nullStr() : $this->nullOf($k), $o], $this->slotOf($c, $prop)));
             }
             $this->initMark($c, $prop, $o);
             $this->br($done);

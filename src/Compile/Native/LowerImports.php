@@ -838,7 +838,9 @@ trait LowerImports
             // `__` one, which has no init bit ({@see ClassTable::grantInitMaps})
             $t = $this->trefDeclType($c, $p);
             if ($t === null || $t->kind === Type::KIND_CELL || self::kind($this->rawType($c, $p)) === 'c'
-                || ($this->ct->classes[$c]->propertyMeta[$p]->typeHint ?? '') === '' || \str_starts_with($p, '__')) {
+                || ($this->ct->classes[$c]->propertyMeta[$p]->typeHint ?? '') === '' || \str_starts_with($p, '__')
+                // (an enum array boxes by conversion, not by tagging its pointer)
+                || ($t->kind === Type::KIND_ARRAY && self::enumElems($this->rawType($c, $p)))) {
                 continue;
             }
             if ($this->ct->classes[$c]->initMapBit($p) < 0) {

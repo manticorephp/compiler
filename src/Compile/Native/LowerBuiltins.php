@@ -2712,8 +2712,8 @@ trait LowerBuiltins
         $pc = '';
         if ($pa !== null) {
             $pc = $this->objClass($pa->object);
-            $this->slotOf($pc, $pa->property);
-            if (self::kind($this->slotType($pc, $pa->property)) !== 's') {
+            $this->plainOf($pc, $pa->property);
+            if (self::kind($this->plainType($pc, $pa->property)) !== 's') {
                 $this->reject('string offset write', $base->type->toString());
             }
         }
@@ -2738,7 +2738,19 @@ trait LowerBuiltins
             $this->readonlyGuard($pc, $pa->property, $po);
             $r = $this->call(StdRuntime::STR_SET, [$this->expr($pa), $i, $c], 's');
             $this->offsetRaise($r, 'eq', $i, 'Illegal string offset ');
-            $this->emit(new LirOp('st', -1, [$r, $po], $this->slotOf($pc, $pa->property)));
+            $off = $this->plainOf($pc, $pa->property);
+            $put = function () use ($r, $po, $off): int {
+                $this->emit(new LirOp('st', -1, [$r, $po], $off));
+                return -1;
+            };
+            if (!$this->isBindable($pc, $pa->property)) {
+                $put();
+            } else {
+                $this->slotArms($pc, $pa->property, $po, $put, function () use ($r, $po, $off): int {
+                    $this->emit(new LirOp('st', -1, [$this->boxPayload($r, MemoryAbi::CELL_TAG_PTR), $this->boundAddr($po, $off)], 0));
+                    return -1;
+                }, null, '');
+            }
             $res = $this->f->newVreg();
             $this->emit(new LirOp('mov', $res, [$v]));
             if ($this->freshStr($n->value)) {

@@ -2319,7 +2319,7 @@ trait LowerArrays
         if ($base instanceof \Compile\Mir\PropertyAccess_ && self::kind($base->object->type) === 'o' && self::kind($base->type) !== 'c'
             && $this->ct->has($c = \ltrim($base->object->type->class ?? '', '\\')) && !$this->ct->isInterface($c)
             && $this->ct->classes[$c]->propertyOffset($base->property) >= 0) {
-            $sk = self::kind($st = $this->slotType($c, $base->property));
+            $sk = self::kind($st = $this->plainType($c, $base->property));
             if (($sk === 'i' || $sk === 'f') && self::enumOf($st) === null && $st->class !== 'Ffi\\Ptr') {
                 // an arm of `$this->$p[$k] = v` over an int / float property: php's Error, the value already evaluated
                 $r = $this->expr($n->value);
@@ -2670,7 +2670,7 @@ trait LowerArrays
         }
         $c = \ltrim($base->object->type->class ?? '', '\\');
         if (!$this->ct->has($c) || $this->ct->isInterface($c) || $this->ct->classes[$c]->propertyOffset($base->property) < 0
-            || self::kind($this->slotType($c, $base->property)) !== 'c') {
+            || self::kind($this->plainType($c, $base->property)) !== 'c') {
             return null;
         }
         $pa = clone $base;
