@@ -1804,7 +1804,7 @@ trait LowerObjects
     {
         return function (string $cls) use ($prop): string {
             $cd = $this->ct->classes[$cls];
-            return $cd->propertyOffset($prop) < 0 || $cd->propertyWidth($prop) !== 8 || self::kind($this->plainType($cls, $prop)) !== 'a' ? 'no' : 'slot:' . (string)$cd->propertyOffset($prop);
+            return $cd->propertyOffset($prop) < 0 || $cd->propertyWidth($prop) !== 8 || self::kind($this->plainType($cls, $prop)) !== 'a' ? 'no' : 'slot:' . (string)$cd->propertyOffset($prop) . (isset(Program::$tref[$cls . '::' . $prop]) ? ':' . $cls : '') . $this->armInit($cls, $prop);
         };
     }
 

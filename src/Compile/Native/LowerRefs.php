@@ -1376,6 +1376,13 @@ trait LowerRefs
         return self::kind($p->type) === 'c' || self::elemKind($p->type) === 'c' || self::cellLevel($p);
     }
 
+    /** Part of an arm key: classes that keep a slot's init bit in different places share no arm. */
+    private function armInit(string $cls, string $prop): string
+    {
+        $cd = $this->ct->classes[$cls];
+        return $cd->initChecked($prop) ? ':' . (string)$cd->initMapOffset . ':' . (string)$cd->initMapBit($prop) : '';
+    }
+
     /**
      * The element box of `$recv->p[k]…` of an erased receiver (`[$multi, &$rs]` of a destructuring foreach): a switch on
      * the receiver's class, each arm the typed walk of {@see elemBox} on that class's slot (its own type); a class with
@@ -1392,7 +1399,7 @@ trait LowerRefs
                 || ($cd->propHooks[$prop] ?? null) !== null || ($meta !== null && !$this->visibleFrom($meta->visibility, $meta->declaringClass))) {
                 return 'no';
             }
-            return 'slot:' . (string)$cd->propertyOffset($prop) . ':' . $this->refSlotType($cls, $prop)->toString() . (isset(Program::$tref[$cls . '::' . $prop]) ? ':t' : '');
+            return 'slot:' . (string)$cd->propertyOffset($prop) . ':' . $this->refSlotType($cls, $prop)->toString() . (isset(Program::$tref[$cls . '::' . $prop]) ? ':' . $cls : '') . $this->armInit($cls, $prop);
         };
         return $this->cellObjSwitch($this->cellOf($root->object), 'i', $key, function (string $cls, Node $recv, int $cid) use ($key, $prop, $levels, $at): int {
             if ($key($cls) === 'no') {
@@ -1603,7 +1610,7 @@ trait LowerRefs
                     || ($meta !== null && !$this->visibleFrom($meta->visibility, $meta->declaringClass))) {
                     return 'no';
                 }
-                return 'slot:' . (string)$cd->propertyOffset($prop) . ($bound ? ':' . $this->trefSym($cls, $prop) : '');
+                return 'slot:' . (string)$cd->propertyOffset($prop) . ($bound ? ':' . $this->trefSym($cls, $prop) : '') . $this->armInit($cls, $prop);
             };
             // a typed-element array slot into an erased array param: the buffer the callee leaves CELL-hinted is converted
             // back after the call (PROP_BACK, as for a typed receiver) — by one class, so every class answering the name
@@ -1924,7 +1931,7 @@ trait LowerRefs
                 || ($meta !== null && !$this->visibleFrom($meta->visibility, $meta->declaringClass))) {
                 return 'no';
             }
-            return 'slot:' . (string)$cd->propertyOffset($prop) . (isset(Program::$tref[$cls . '::' . $prop]) ? ':' . $this->trefSym($cls, $prop) : '');
+            return 'slot:' . (string)$cd->propertyOffset($prop) . (isset(Program::$tref[$cls . '::' . $prop]) ? ':' . $this->trefSym($cls, $prop) : '') . $this->armInit($cls, $prop);
         };
         return $this->cellObjSwitch($this->cellOf($p->object), 'i', $key, function (string $cls, Node $recv, int $cid) use ($key, $prop, $p): int {
             if ($key($cls) === 'no') {
