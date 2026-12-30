@@ -8,6 +8,7 @@ class D { public float $f = 1.5; public bool $b = false; public int $n = 1; publ
  public function push(): int { $k = \array_push($this->xs, 4, 'five'); return $k + \array_push($this->ids, 8); } }
 function twice(int &$x): void { $x *= 2; }
 function any(mixed &$x): void { $x = 3; }
+function bindXs(D $d, array &$k): int { $k[0] = &$d->xs; $k[1] = &$d->ids; return 6; }
 ---
 <?php
 use L\D;
@@ -23,6 +24,7 @@ function erased(mixed $o, string $p): void { $r = &$o->n; $r++; foreach ($o->$p 
 $y = new D; erased($y, 'ids'); echo $y->n, text($y->ids), text($y->xs), "\n";
 class E extends D { public function __destruct() { echo "gone "; } } function leak(): WeakReference { $o = new E; $r = &$o->ids; $r = [$o]; return WeakReference::create($o); }
 $l = leak(); gc_collect_cycles(); var_dump($l->get());
+$z = new D; $k = []; array_push($z->xs, L\bindXs($z, $k)); $k[0][] = 'k'; echo text($z->xs), "\n"; $z = new D; $k = []; array_push($z->ids, L\bindXs($z, $k), 7); $k[1][] = 8; echo text($z->ids), "\n";
 ---
 56
 a=[c=2 ] z=[0=3 ] 0=1 1=2 2=7 8 a=[c=2 ] z=[0=3 ] 0=4 1=five 0=1 1=2 2=7 3=8 
@@ -39,3 +41,5 @@ Cannot assign string to property L\D::$n of type int
 0=1 1=2 
 20=0 1=0 a=[b=1 ] 
 gone NULL
+a=[b=1 ] 0=6 1=k 
+0=1 1=2 2=6 3=7 4=8 

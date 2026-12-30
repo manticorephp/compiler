@@ -412,7 +412,8 @@ final class NativeLib
                 for ($a = $cd->parent; $a !== '' && isset($m->classes[$a]) && !isset(self::$classes[$a]); $a = $m->classes[$a]->parent) {
                 }
                 $t = $a !== '' && isset($m->classes[$a]) ? ($m->classes[$a]->propertyTypes[$p] ?? null) : null;
-                if ($t !== null && $t->isArray() && ($t->element->kind ?? Type::KIND_UNKNOWN) !== Type::KIND_UNKNOWN) {
+                // (a private one is a slot of its own)
+                if ($t !== null && ($m->classes[$a]->propertyMeta[$p]->visibility ?? '') !== 'private' && $t->isArray() && ($t->element->kind ?? Type::KIND_UNKNOWN) !== Type::KIND_UNKNOWN) {
                     $cd->propertyTypes[$p] = $t;
                 }
             }

@@ -2237,16 +2237,64 @@ trait LowerRefs
     private const IN_PLACE = ['array_push'];
     /** @var array<int, bool> a {@see postSrc} vreg that is 0 when the entry owes nothing ({@see inPlaceArg}) */
     private array $postOpt = [];
+    /** @var Node[] the arguments after the by-reference one being lowered */
+    private array $refRest = [];
+    /** What {@see inPlaceArg} leaves to run once those are evaluated */
+    private ?\Closure $refLate = null;
 
     /**
      * Array property `$root` of bindable slot `$c::$prop` handed to an {@see IN_PLACE} builtin: the slot's address while it is
      * raw, once bound a scratch converted from and back into its box. Each arm's conversion after the call tests its source.
+     * Taken after the other arguments ({@see $refLate}): their code may bind the slot or write the array.
+     * ponytail: so php's Error for an uninitialized slot comes after they ran, not before.
      */
     private function inPlaceArg(\Compile\Mir\PropertyAccess_ $root, string $c, Param $p, FunctionDef $ctx, int $pi, int $line): int
     {
         $prop = $root->property;
         $o = $this->expr($root->object);
         $this->nullGuard($root->object, $o, 'Attempt to modify property "' . $prop . '" on null');
+        if (!self::plainArgs($this->refRest)) {
+            // (their code may drop the receiver)
+            $this->call(ObjectRuntime::RETAIN, [$o], '');
+            $tmp = '__bd' . (string)$this->biTmp++;
+            $this->localKind[$tmp] = 'o';
+            $this->emit(new LirOp('mov', $this->local($tmp), [$o]));
+            $slot = $this->slotTop++;
+            $this->f->frameSlots = \max($this->f->frameSlots, $this->slotTop);
+            $this->emit(new LirOp('st', -1, [$o, $this->fslot($slot)], 0));
+            $this->postPush($tmp, $slot, false);
+            $o = $this->local($tmp);
+        }
+        $addr = $this->f->newVreg();
+        $this->refLate = function () use ($addr, $o, $c, $prop, $p, $ctx, $pi, $line): void {
+            $this->emit(new LirOp('mov', $addr, [$this->inPlaceAddr($o, $c, $prop, $p, $ctx, $pi, $line)]));
+        };
+        return $addr;
+    }
+
+    /** Are `$args` literals, locals and lists of them: nothing of the program runs when they are evaluated? @param Node[] $args */
+    private static function plainArgs(array $args): bool
+    {
+        foreach ($args as $a) {
+            if ($a instanceof \Compile\Mir\ArrayLit) {
+                foreach (\Compile\Mir\Walk::children($a) as $e) {
+                    if (!self::plainArgs([$e])) {
+                        return false;
+                    }
+                }
+                continue;
+            }
+            if (!($a instanceof LoadLocal || $a instanceof \Compile\Mir\IntConst || $a instanceof \Compile\Mir\StringConst || $a instanceof \Compile\Mir\FloatConst
+                || $a instanceof \Compile\Mir\BoolConst || $a instanceof \Compile\Mir\NullConst)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** The word {@see inPlaceArg} passes, for object `$o`. */
+    private function inPlaceAddr(int $o, string $c, string $prop, Param $p, FunctionDef $ctx, int $pi, int $line): int
+    {
         $off = $this->plainOf($c, $prop);
         $raw = $this->f->newVreg();
         $src = $this->f->newVreg();
@@ -2257,10 +2305,19 @@ trait LowerRefs
         if (self::typedElems($pt) && !self::typedElems($p->type)) {
             $this->postPush(self::PROP_BACK, -1, false, $raw, $pt);
         }
-        return $this->slotArms($c, $prop, $o, function () use ($c, $prop, $o, $off, $raw): int {
-            if (!$this->slotSettled($c, $prop)) {
-                $this->refInit($c, $prop, $o);
-            }
+        $mask = 1 << ($this->ct->classes[$c]->initMapBit($prop) % MemoryAbi::INIT_MAP_WORD_BITS);
+        $unset = $this->f->newBlock();
+        $ok = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$this->aluK('andi', $this->initedWord($c, $prop, $o), $mask)], 0, true, '', 'eq', $unset->id, $ok->id));
+        $this->start($unset);
+        // (before the arms: a lazy ghost's initializer or `__get` may bind it)
+        $this->inSlotMode($c, $prop, 'raw', function () use ($c, $prop, $o): int {
+            $this->refInit($c, $prop, $o);
+            return -1;
+        });
+        $this->br($ok);
+        $this->start($ok);
+        return $this->slotArms($c, $prop, $o, function () use ($o, $off, $raw): int {
             $this->emit(new LirOp('addi', $raw, [$o], $off, true));
             return $raw;
         }, function () use ($o, $off, $src, $p, $ctx, $pi, $line): int {

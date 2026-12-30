@@ -1357,13 +1357,20 @@ trait LowerObjects
         }
         /** @var int[] $vals */
         $vals = [];
+        /** @var \Closure[] $late */
+        $late = [];
         foreach ($args as $i => $a) {
             $p = $fd->params[$i + $skip];
             if ($p->byRef) {
                 if (!$refOk) {
                     $this->reject('by-ref argument to ' . $fd->name . ' (a call that does not copy back)', '');
                 }
+                $this->refRest = \array_slice($args, $i + 1);
                 $vals[] = $this->refArg($p, $a, $fd, $i, $line);
+                if ($this->refLate !== null) {
+                    $late[] = $this->refLate;
+                    $this->refLate = null;
+                }
                 $this->refArgV[$vals[\count($vals) - 1]] = true;
                 continue;
             }
@@ -1461,6 +1468,9 @@ trait LowerObjects
                 $this->holdPropArg($a, $v);
             }
             $vals[] = $v;
+        }
+        foreach ($late as $take) {
+            $take();
         }
         if ($short) {
             // a required parameter not passed: php's ArgumentCountError once the passed arguments are evaluated; the

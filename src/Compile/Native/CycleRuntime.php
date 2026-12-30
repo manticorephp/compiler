@@ -43,9 +43,9 @@ final class CycleRuntime
     private const PASS = '__nrt_cc_pass';
     private const DROP = '__nrt_cc_dropg';
 
-    /** Edge row codes. */
     /** no edge while unbound ({@see BOUND_FLAG}) */
     public const E_NONE = 0;
+    /** Edge row codes. */
     public const E_OBJ = 1;
     public const E_CELL = 2;
     public const E_ARR = 3;
