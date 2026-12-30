@@ -1,0 +1,26 @@
+i false false Error: Typed static property T::$i must not be accessed before initialization
+f false false Error: Typed static property T::$f must not be accessed before initialization
+s false false Error: Typed static property T::$s must not be accessed before initialization
+b false false Error: Typed static property T::$b must not be accessed before initialization
+o false false Error: Typed static property T::$o must not be accessed before initialization
+u false false Error: Typed static property T::$u must not be accessed before initialization
+it false false Error: Typed static property T::$it must not be accessed before initialization
+plain true true null
+d true true 0
+nd true true null
+p false false Error: Typed static property T::$p must not be accessed before initialization
+t false false Error: Typed static property T::$t must not be accessed before initialization
+i true true 0
+f true true 0.5
+s true true ""
+b true true false
+a true true []
+o true true K
+u true true 0
+it true true []
+plain true true null
+d true true 0
+nd true true null
+p true true 0
+t true true 0
+bool(true)

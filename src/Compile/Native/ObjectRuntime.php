@@ -26,6 +26,10 @@ final class ObjectRuntime
     public const FREE = '__nrt_obj_free';
     public const CID_IN = '__nrt_cid_in';
     public const FIND = '__nrt_find';
+    /** `hfind(tab, mask, cid)`: the pointer beside `cid` in an open-addressed `{i64 cid, ptr}` table of mask+1 slots, 0 if absent. */
+    public const HFIND = '__nrt_hfind';
+    private const HMASK = 0x3FFFFFFF;
+    private const HMUL = 2654435761;
     public const DTOR_REG = '__nrt_dtor_reg';
     public const DTOR_UNREG = '__nrt_dtor_unreg';
     public const DTOR_SWEEP = '__nrt_dtor_sweep';
@@ -101,7 +105,7 @@ final class ObjectRuntime
     public static function owns(string $name): bool
     {
         return $name === self::NEW || $name === self::RETAIN || $name === self::HANDLE || $name === self::RELEASE || $name === self::RELEASE_SLOW || $name === self::FREE
-            || $name === self::CID_IN || $name === self::FIND
+            || $name === self::CID_IN || $name === self::FIND || $name === self::HFIND
             || $name === self::DTOR_REG || $name === self::DTOR_UNREG || $name === self::DTOR_SWEEP || $name === self::MERGE || $name === self::BT_CAPTURE || $name === self::EXC_SITE || \str_starts_with($name, self::HOLD) || \str_starts_with($name, self::PX) || $name === self::BT_OBJS
             || $name === self::REFILL || $name === self::QUAR || \str_starts_with($name, self::NEW_POOLED);
     }
@@ -170,6 +174,8 @@ final class ObjectRuntime
             $this->quarantine($b);
         } elseif (\str_starts_with($name, self::NEW_POOLED)) {
             $this->allocPooled($b, (int)\substr($name, \strlen(self::NEW_POOLED)));
+        } elseif ($name === self::HFIND) {
+            $this->hfind($b);
         } else {
             $this->search($b, $name === self::FIND);
         }
@@ -972,6 +978,45 @@ final class ObjectRuntime
      * Binary search of a sorted table: `cid_in(cid, tab, n)` over `n` i64 class ids → 1 / 0;
      * `find(tab, n, cid)` over `n` rows `{i64 cid, ptr fn}` → fn / 0.
      */
+    private function hfind(LirBuilder $b): void
+    {
+        $tab = $b->param();
+        $mask = $b->param();
+        $cid = $b->param();
+        $hi = $b->f->newVreg();
+        $b->emit(new LirOp('lsri', $hi, [$cid], 29));
+        $low = $b->op('and', $b->op('eor', $cid, $hi), $b->k(self::HMASK));
+        $mixed = $b->f->newVreg();
+        $b->emit(new LirOp('lsri', $mixed, [$b->op('mul', $low, $b->k(self::HMUL))], 24));
+        $i = $b->op('and', $mixed, $mask);
+        $test = $b->block();
+        $hit = $b->block();
+        $ne = $b->block();
+        $next = $b->block();
+        $miss = $b->block();
+        $b->at($test);
+        $off = $b->f->newVreg();
+        $b->emit(new LirOp('lsli', $off, [$i], 4));
+        $at = $b->op('add', $tab, $off);
+        $v = $b->ld($at, 0);
+        $b->cbr('eq', $v, $cid, false, $hit, $ne);
+        $b->at($hit);
+        $b->ret($b->ld($at, 8));
+        $b->at($ne);
+        $b->cbr('eq', $v, $b->k(0), false, $miss, $next);
+        $b->at($next);
+        $b->op('and', $b->addi($i, 1), $mask, $i);
+        $b->br($test);
+        $b->at($miss);
+        $b->ret($b->k(0));
+    }
+
+    /** The slot {@see hfind} probes first. Class ids of like-named classes are near each other, so they are multiplied apart; 30 bits x 32 bits cannot overflow. */
+    public static function hslot(int $cid, int $mask): int
+    {
+        return (((($cid ^ ($cid >> 29)) & self::HMASK) * self::HMUL) >> 24) & $mask;
+    }
+
     private function search(LirBuilder $b, bool $rows): void
     {
         if ($rows) {
