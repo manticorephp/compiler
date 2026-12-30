@@ -966,6 +966,7 @@ trait LowerObjects
     {
         $off = $this->plainOf($c, $prop);
         $box = fn(): int => $this->cellMark($this->ldw($this->boundAddr($o, $off), 0));
+        $this->lazyInit($c, $prop, $o, true);
         if (!$this->cellArraySlot($c, $prop)) {
             // (a write into an uninitialized array creates it, php)
             $this->bindSlot($c, $prop, $o, self::kind($this->rawType($c, $prop)) !== 'a');
@@ -1848,6 +1849,7 @@ trait LowerObjects
             $this->rejectNode($base);
         }
         $o = $this->expr($base->object);
+        $this->lazyInit($c, $base->property, $o, true);
         if (!$this->isBindable($c, $base->property)) {
             return $this->separatedSlot($o, $off);
         }
@@ -3203,7 +3205,7 @@ trait LowerObjects
 
     /** A store into a tracked property sets its bit in the init bitmap (`emitInitMark`). */
     /**
-     * A lazy ghost's clear slot of `$c` ({@see ClassTable::$lazyHolders}): its initializer runs first
+     * A lazy ghost's clear slot of `$c` ({@see ClassTable::$lazyHolders}), neither written nor bound: its initializer runs first
      * (prelude/reflection.php `__mc_lazy_init`, a no-op for an ordinary object), as on the LLVM path: a read always, a
      * write / isset / `??` (`$gate`) outside internal code, which writes raw.
      */
@@ -3217,7 +3219,7 @@ trait LowerObjects
             return;
         }
         $bit = $cd->initMapBit($prop);
-        $t = $this->aluK('andi', $this->ldw($o, $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS)), 1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS));
+        $t = $this->aluK('andi', $this->initedWord($c, $prop, $o), 1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS));
         $lz = $this->f->newBlock();
         $ok = $this->f->newBlock();
         $this->emit(new LirOp('cbr', -1, [$t], 0, true, '', 'eq', $lz->id, $ok->id));
@@ -4271,7 +4273,8 @@ trait LowerObjects
             return $this->countObj($a[0]);
         }
         if (($name === '__mir_init_map_ptr' || $name === '__mir_init_map_words') && \count($a) === 1 && ($k === 'o' || $k === 'c')) {
-            // the lazy-object primitives (prelude/reflection.php): the address / word count of the object's init map, 0 without one
+            // the lazy-object primitives (prelude/reflection.php): the address / word count of the object's init map, 0 without
+            // one; the count carries the bound words that follow them ({@see \Compile\Mir\ClassDef::boundMapAt}) from bit 8 up
             $p = $this->objOperand($a[0]);
             $cid = $this->ldw($this->ldw($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
             $d = $this->f->newVreg();
@@ -4285,7 +4288,7 @@ trait LowerObjects
                 $no = $this->f->newBlock();
                 $this->emit(new LirOp('cbr', -1, [$cid, $this->kInt($cd->classId)], 0, false, '', 'eq', $y->id, $no->id));
                 $this->start($y);
-                $this->emit(new LirOp('mov', $d, [$name === '__mir_init_map_ptr' ? $this->aluK('addi', $p, $cd->initMapOffset) : $this->kInt($cd->initMapWords)]));
+                $this->emit(new LirOp('mov', $d, [$name === '__mir_init_map_ptr' ? $this->aluK('addi', $p, $cd->initMapOffset) : $this->kInt($cd->initMapWords | $cd->boundMapWords << 8)]));
                 $this->br($join);
                 $this->start($no);
             }

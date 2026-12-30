@@ -198,7 +198,7 @@ final class __McLazy
 
 function __mc_lazy_make(object $o, mixed $init): object
 {
-    $n = \__mir_init_map_words($o);
+    $n = \__mir_init_map_words($o) & 255;
     if ($n === 0) {
         throw new ReflectionException("Class " . \get_class($o) . " is not lazy in this build: add it to the manifest's \"lazy\"");
     }
@@ -224,11 +224,15 @@ function __mc_lazy_pending(object $o): bool
     return __McLazy::$m !== null && isset(__McLazy::$m[$o]);
 }
 
-/** The defaults count as set again; what was set raw stays. */
+/** The defaults count as set again; what was set raw stays, and a slot a reference is bound to has no init bit. */
 function __mc_lazy_restore(object $o, array $saved): void
 {
     $p = \int_to_ptr(\__mir_init_map_ptr($o));
+    $words = \__mir_init_map_words($o);
+    $n = $words & 255;
+    $bound = $words >> 8;
     foreach ($saved as $i => $w) {
+        if ($i < $bound) { $w = $w & ~\peek_i64($p, ($n + $i) * 8); }
         \poke_i64($p, $i * 8, \peek_i64($p, $i * 8) | $w);
     }
 }
