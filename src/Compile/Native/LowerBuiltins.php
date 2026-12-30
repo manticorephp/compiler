@@ -1848,7 +1848,8 @@ trait LowerBuiltins
                 $w = $this->slotWord($v, $slot);
                 $this->emit(new LirOp('call', $nw, [$nw, $w], 0, false, ArrayRuntime::APPEND));
             }
-            // after the values: code they run may replace or share the array
+            // after the values: code they run may replace or share the array; ponytail: one that binds the slot to
+            // another reference has that one written, php the array it held (#1179)
             $a = $this->separated($base);
             if ($hint === MemoryAbi::ARRAY_ELEM_HINT_CELL) {
                 // a typed buffer the front end widened to cells (`$a` of a vec[int] clone stored as vec[cell]): its

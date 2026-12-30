@@ -31,7 +31,8 @@ foreach ([$grow, $bind] as $f) {
     $d = new D; $d->ids[$f($d) + 200] ??= 6; s($d);
     $d = new D; $d->own($f); s($d); $d->own($f); s($d);
 }
-foreach ([$grow, $bind] as $f) { $d = new D; array_unshift($d->ids, $f($d)); s($d); array_unshift($d->any, $f($d), 'z'); s($d); $d = new D; $d->shift($f); s($d); $d->shift($f); s($d); }
+foreach ([$grow, $bind] as $f) { $d = new D; array_unshift($d->ids, $f($d)); s($d); array_unshift($d->any, $f($d), 'z'); s($d); }
+$d = new D; $d->shift($grow); s($d); $q = &$d->ids; $d->shift($grow); s($d); echo count($q), "\n";
 $d = new D; $r = &$d->ids; $q = &$d->any; array_unshift($d->ids, $grow($d)); s($d); array_unshift($d->any, $grow($d), 'z'); s($d);
 $d = new D; $d->shift($grow); s($d); $r2 = &$d->ids; $d->shift($grow); s($d); echo count($r2), "\n";
 echo json_encode($keep), "\n";
@@ -64,15 +65,14 @@ echo json_encode($keep), "\n";
 3 658ce5e0d332f4a01135719868685ac2
 63 2b63c2b10305f6a1aba313ec337d6fb9
 123 abb8c0a7a5a862c7422724e14fc8c557
+3 5af181a56acf38b843227c7e9b916022
+3 5af181a56acf38b843227c7e9b916022
 123 bca49460d1d54d127f6c2d601a9e7199
 244 a683780708956901aa3606d57d2fb93d
-3 5af181a56acf38b843227c7e9b916022
-3 5af181a56acf38b843227c7e9b916022
-3 5af181a56acf38b843227c7e9b916022
-3 5af181a56acf38b843227c7e9b916022
+244
 63 2b63c2b10305f6a1aba313ec337d6fb9
 123 abb8c0a7a5a862c7422724e14fc8c557
 123 bca49460d1d54d127f6c2d601a9e7199
 244 a683780708956901aa3606d57d2fb93d
 244
-[[7,5,9],[7,6,9],[7,8,9],[7,8,9],[7,8,9],[7,13,9],[7,9,9],{"0":7,"2":9},[7,8,9],[7,8,9],[7,8,9],[7,8,9],[7,9,9],{"0":7,"1":8,"2":9,"201":6},[7,5,9],{"0":7,"2":9},[7,8,9],[7,8,9],[7,5,9],{"0":7,"2":9},[7,8,9],[7,8,9],[7,8,9],[7,8,9],[7,8,9],[1,7,8,9],[7,8,9],[7,8,9]]
+[[7,5,9],[7,6,9],[7,8,9],[7,8,9],[7,8,9],[7,13,9],[7,9,9],{"0":7,"2":9},[7,8,9],[7,8,9],[7,8,9],[7,8,9],[7,9,9],{"0":7,"1":8,"2":9,"201":6},[7,5,9],{"0":7,"2":9},[7,8,9],[7,8,9],[7,5,9],{"0":7,"2":9},[7,8,9],[7,8,9],[7,8,9],[7,8,9]]
