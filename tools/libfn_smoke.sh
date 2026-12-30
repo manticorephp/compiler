@@ -25,7 +25,8 @@ fi
 grep -q "backend=llvm" "$WORK/build.log" && fail "a functions-only library fell back to LLVM: $(grep backend=llvm "$WORK/build.log")"
 defined="$(nm "$WORK/text.o" | grep -v ' [Uu] ')"
 printf '%s\n' "$defined" | grep -q '__nrt_' && fail "the library object defines runtime helpers"
-printf '%s\n' "$defined" | grep -E ' [Tt] ' | grep -vq 'Text\|_nrt_ct_lib_[0-9a-f]*$' && fail "the library object defines functions that are not its own"
+foreign="$(printf '%s\n' "$defined" | grep -E ' [Tt] ' | grep -v 'Text\|[ _]nrt_ct_lib_[0-9a-f]*$')"
+[ -n "$foreign" ] && fail "the library object defines functions that are not its own: $(printf '%s\n' "$foreign" | head -10)"
 nm "$WORK/text.o" | grep -q ' U .*__nrt_' || fail "the library object references no runtime helper"
 "$WORK/app" > "$WORK/got.out" 2>&1; rc=$?
 [ "$rc" = 3 ] || fail "the application exited rc=$rc, not its exit(3)"
