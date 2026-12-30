@@ -233,6 +233,20 @@ function __mc_lazy_restore(object $o, array $saved): void
     }
 }
 
+/** What pending `$o` holds now it was given: a later `unset` or reference of it stands, its default does not come back. */
+function __mc_lazy_keep(object $o): void
+{
+    if (!__mc_lazy_pending($o)) { return; }
+    $m = __mc_lazy_map();
+    /** @var array<string, mixed> $e */
+    $e = $m[$o];
+    $p = \int_to_ptr(\__mir_init_map_ptr($o));
+    $map = [];
+    foreach ($e['map'] as $i => $w) { $map[] = $w & ~\peek_i64($p, $i * 8); }
+    $e['map'] = $map;
+    $m[$o] = $e;
+}
+
 function __mc_lazy_init(object $o): void
 {
     if (!__mc_lazy_pending($o)) { return; }
@@ -2000,6 +2014,7 @@ class ReflectionProperty
     public function setRawValueWithoutLazyInitialization(object $object, mixed $value): void
     {
         $this->setRawValue($object, $value);
+        __mc_lazy_keep($object);
     }
 
     /** A typed property php starts uninitialized reads through the getter only
