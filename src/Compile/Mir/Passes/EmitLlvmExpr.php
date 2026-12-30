@@ -3960,9 +3960,15 @@ bytes:
     {
         $out = $this->emitNode($operand);
         $out .= $this->coerceToI64();
-        $v = $this->lastValue;
-        $k = $operand->type->kind;
-        $cls = $operand->type->class ?? '';
+        return $out . $this->closureTestIr($this->lastValue, $operand->type);
+    }
+
+    /** {@see emitClosureTest} over an already emitted word `$v` of static type `$t`. */
+    private function closureTestIr(string $v, Type $t): string
+    {
+        $out = '';
+        $k = $t->kind;
+        $cls = $t->class ?? '';
         $this->lastValueType = 'i64';
         // A literal closure's own type: an instance unless null. A call-site
         // shim of a callable LITERAL (`cb('strlen')`) is a string/array in php.

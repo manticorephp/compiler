@@ -5,6 +5,8 @@ namespace Compile\Mir\Passes;
 use Compile\Mir\Add;
 use Compile\Mir\ArrayAccess_;
 use Compile\Mir\ArrayLit;
+use Compile\Mir\BitNot_;
+use Compile\Mir\BitOp;
 use Compile\Mir\Block;
 use Compile\Mir\BoolConst;
 use Compile\Mir\Concat;
@@ -116,6 +118,8 @@ final class ConstFold implements Pass
         if ($kind === Node::KIND_MOD)         { return $this->foldMod($n); }
         if ($kind === Node::KIND_NEG)         { return $this->foldNeg($n); }
         if ($kind === Node::KIND_NOT)         { return $this->foldNot($n); }
+        if ($kind === Node::KIND_BITOP)       { return $this->foldBitOp($n); }
+        if ($kind === Node::KIND_BITNOT)      { return $this->foldBitNot($n); }
         if ($kind === Node::KIND_CONCAT)      { return $this->foldConcat($n); }
         if ($kind === Node::KIND_CMP)         { return $this->foldCmp($n); }
         if ($kind === Node::KIND_SPACESHIP)   { return $this->foldSpaceship($n); }
@@ -589,6 +593,33 @@ final class ConstFold implements Pass
         if ($n->operand->kind === Node::KIND_BOOL_CONST) {
             $v = $n->operand->value;
             return new BoolConst(!$v, Type::bool_());
+        }
+        return $n;
+    }
+
+    private function foldBitOp(BitOp $n): Node
+    {
+        $n->left  = $this->foldNode($n->left);
+        $n->right = $this->foldNode($n->right);
+        if ($n->left->kind === Node::KIND_INT_CONST && $n->right->kind === Node::KIND_INT_CONST) {
+            $l = $n->left->value;
+            $r = $n->right->value;
+            if ($n->op === 'and') { return new IntConst($l & $r, Type::int_()); }
+            if ($n->op === 'or')  { return new IntConst($l | $r, Type::int_()); }
+            if ($n->op === 'xor') { return new IntConst($l ^ $r, Type::int_()); }
+            // A negative count throws ArithmeticError at run time.
+            if ($r < 0) { return $n; }
+            if ($n->op === 'shl') { return new IntConst($r > 63 ? 0 : $l << $r, Type::int_()); }
+            if ($n->op === 'shr') { return new IntConst($l >> ($r > 63 ? 63 : $r), Type::int_()); }
+        }
+        return $n;
+    }
+
+    private function foldBitNot(BitNot_ $n): Node
+    {
+        $n->operand = $this->foldNode($n->operand);
+        if ($n->operand->kind === Node::KIND_INT_CONST) {
+            return new IntConst(~$n->operand->value, Type::int_());
         }
         return $n;
     }

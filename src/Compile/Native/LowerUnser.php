@@ -228,7 +228,7 @@ trait LowerUnser
         return false;
     }
 
-    /** The table's data ({@see UNSER_TAB}); rows and class records shared by content. Returns the class count. */
+    /** The table's data ({@see UNSER_TAB}); rows and class records shared by content. Returns the slot mask. */
     private function unserTable(): int
     {
         /** @var array<int, string> $recs class id → record symbol */
@@ -279,15 +279,34 @@ trait LowerUnser
             $recs[$cd->classId] = $cs;
         }
         \ksort($recs);
+        $slots = 2;
+        while ($slots < 2 * \count($recs)) {
+            $slots *= 2;
+        }
+        $mask = $slots - 1;
+        /** @var array<int, int> $ids */
+        $ids = [];
+        /** @var array<int, string> $at */
+        $at = [];
+        foreach ($recs as $id => $cs) {
+            $i = ObjectRuntime::hslot($id, $mask);
+            while (isset($ids[$i])) {
+                $i = ($i + 1) & $mask;
+            }
+            $ids[$i] = $id;
+            $at[$i] = $cs;
+        }
         $tab = '';
         $rel = [];
-        foreach ($recs as $id => $cs) {
-            $rel[\strlen($tab) + 8] = $cs;
-            $tab .= \pack('P', $id) . \pack('P', 0);
+        for ($i = 0; $i < $slots; $i++) {
+            if (isset($at[$i])) {
+                $rel[16 * $i + 8] = $at[$i];
+            }
+            $tab .= \pack('P', $ids[$i] ?? 0) . \pack('P', 0);
         }
-        $this->ptrData[self::UNSER_TAB] = $tab === '' ? \pack('P', 0) : $tab;
+        $this->ptrData[self::UNSER_TAB] = $tab;
         $this->relocs[self::UNSER_TAB] = $rel;
-        return \count($recs);
+        return $mask;
     }
 
     /**
@@ -311,7 +330,8 @@ trait LowerUnser
         $this->start($isObj);
         $o = $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
         $cid = $this->cellCid($c);
-        $rec = $this->call(ObjectRuntime::FIND, [$this->adrSym(self::UNSER_TAB), $this->kInt($this->unserTable()), $cid], 'i');
+        $mask = $this->unserTable();
+        $rec = $this->call(ObjectRuntime::HFIND, [$this->adrSym(self::UNSER_TAB), $this->kInt($mask), $cid], 'i');
         $hasRec = $this->f->newBlock();
         $this->emit(new LirOp('cbr', -1, [$rec], 0, true, '', 'eq', $code->id, $hasRec->id));
         $this->start($hasRec);

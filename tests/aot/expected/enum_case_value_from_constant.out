@@ -1,0 +1,21 @@
+B=4
+C=5
+Neg=-1
+Inherited=50
+Foreign=2
+Global=100
+Defined=7
+Builtin=256
+Read=1
+Write=8
+Both=9
+Masked=224
+High=256
+Host=x-host
+Port=x-port
+Mark=m
+Name=App\Codes
+Plain=plain
+4 C Both
+Host Name NULL
+[8,"x-port"]
