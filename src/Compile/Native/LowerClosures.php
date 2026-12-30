@@ -2199,6 +2199,8 @@ trait LowerClosures
             && \in_array($ek, ['i', 'f', 's', 'a', 'o'], true) && ($a->type->kind !== Type::KIND_BOOL || !$typedStatic) && self::enumOf($a->type) === null) {
             // an element of a raw-channel array (pinned: a local's buffer, LowerRefs::refArg), or a typed static property
             // (its slot's address): a temp box of its value, written back after the call (a bool element: its 0 / 1 word)
+            // (the site reads the value now: nothing is left for after its other arguments)
+            $this->refRest = [];
             $addr = $typedStatic ? $this->staticBox($a, $ek, $a) : $this->refArg(new \Compile\Mir\Param('__dyn' . (string)$i, $a->type, true), $a);
             if ($ek === 'f') {
                 $fv = $this->f->newFvreg();

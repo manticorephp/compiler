@@ -1362,6 +1362,8 @@ trait LowerObjects
         $vals = [];
         /** @var \Closure[] $late */
         $late = [];
+        $outer = $this->refRest;
+        $this->refRest = [];
         foreach ($args as $i => $a) {
             $p = $fd->params[$i + $skip];
             if ($p->byRef) {
@@ -1370,6 +1372,7 @@ trait LowerObjects
                 }
                 $this->refRest = \array_slice($args, $i + 1);
                 $vals[] = $this->refArg($p, $a, $fd, $i, $line);
+                $this->refRest = [];
                 if ($this->refLate !== null) {
                     $late[] = $this->refLate;
                     $this->refLate = null;
@@ -1475,6 +1478,7 @@ trait LowerObjects
         foreach ($late as $take) {
             $take();
         }
+        $this->refRest = $outer;
         if ($short) {
             // a required parameter not passed: php's ArgumentCountError once the passed arguments are evaluated; the
             // call after it never runs (its missing words are zeros)

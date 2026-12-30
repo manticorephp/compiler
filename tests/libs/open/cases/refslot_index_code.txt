@@ -1,0 +1,78 @@
+<?php
+namespace L;
+class D {
+    /** @var int[] */ public array $ids = [1, 2];
+    /** @var string[] */ public array $names = ['a', 'b'];
+    /** @var array<string, int[]> */ public array $m = ['x' => [1, 2]];
+    public array $any = [1, 'b'];
+    /** the library's own element writes, the key running code of the program */
+    public function own(callable $f): void {
+        $this->ids[$f($this)] = 5; unset($this->ids[$f($this)]);
+        $this->any[$f($this)] = 'v'; unset($this->any[$f($this)]);
+    }
+    public function shift(callable $f): void { \array_unshift($this->ids, $f($this)); \array_unshift($this->any, $f($this)); }
+}
+---
+<?php
+use L\D;
+/** @var array<int, int[]> $keep */ $keep = [];
+$grow = function (D $d): int { for ($i = 0; $i < 60; $i++) { $d->ids[] = $i; $d->names[] = "n$i"; $d->any[] = $i; $d->m['x'][] = $i; } return 1; };
+$bind = function (D $d) use (&$keep): int { $n = [7, 8, 9]; $d->ids = &$n; $s = ['p', 'q', 'r']; $d->names = &$s; $a = [1, 'x', 2]; $d->any = &$a; $m = ['x' => [3, 4, 5]]; $d->m = &$m; $keep[] = &$n; return 1; };
+function s(D $d): void { echo count($d->ids), ' ', md5(json_encode($d)), "\n"; }
+foreach ([$grow, $bind] as $f) {
+    $d = new D; $d->ids[$f($d)] = 5; s($d); $d->ids[$f($d)] = 6; s($d);
+    $d = new D; $d->names[$f($d)] = 'v'; s($d);
+    $d = new D; $d->any[$f($d)] = 'v'; s($d);
+    $d = new D; $d->m['x'][$f($d)] = 5; s($d);
+    $d = new D; $d->ids[$f($d)] += 5; $d->ids[$f($d)]++; s($d);
+    $d = new D; unset($d->ids[$f($d)]); s($d); unset($d->names[$f($d)], $d->any[$f($d)]); s($d);
+    $d = new D; unset($d->m['x'][$f($d)]); s($d);
+    $d = new D; [$d->ids[$f($d)], $d->ids[$f($d)]] = [8, 9]; s($d);
+    $d = new D; $d->ids[$f($d) + 200] ??= 6; s($d);
+    $d = new D; $d->own($f); s($d); $d->own($f); s($d);
+}
+foreach ([$grow, $bind] as $f) { $d = new D; array_unshift($d->ids, $f($d)); s($d); array_unshift($d->any, $f($d), 'z'); s($d); $d = new D; $d->shift($f); s($d); $d->shift($f); s($d); }
+$d = new D; $r = &$d->ids; $q = &$d->any; array_unshift($d->ids, $grow($d)); s($d); array_unshift($d->any, $grow($d), 'z'); s($d);
+$d = new D; $d->shift($grow); s($d); $r2 = &$d->ids; $d->shift($grow); s($d); echo count($r2), "\n";
+echo json_encode($keep), "\n";
+---
+62 1b8064f29d304fd039c21be073e89aba
+122 605536a9965cd644f3e6fe7df5a91660
+62 066a87d3d4b698f62946a72caa297636
+62 2ca2f04af2c91ff7ddbc8cf232a0bba1
+62 ef31105ec8cb2ae23e217538cdd2e389
+122 b72b4494952974a14fb38057e79a0eec
+61 df8ff924c94cc360907a97b32485cab7
+181 c02271d8856a66540594c4fdcce9a62d
+62 951d39fd3c4eacf0e88cdc187f6b1450
+122 cd055d00aa3585b879ad6c1583b7c5ea
+63 5ef6a5befe447844305b54291a8adf14
+241 7496b0230b4ca36641599bcdfa7a0e46
+481 6bbd0e0eb1fb79a79d0d2c07d6b02993
+3 cc2ee39f39840628ceba32b4ebf359b1
+3 dc033a50ca6ebaa265d406593796fe3c
+3 6a2461b4e4db71ad44ca3be4716bb9a2
+3 47f7a1923b51cf1bc9a8bdc51f1e3f20
+3 e1b3334840447714df4e4240858f6c08
+3 f548efacd77af35e776614bcab1ca398
+2 1a109728b5f88c5526d691e33b562d4e
+3 658ce5e0d332f4a01135719868685ac2
+3 9ce1741c7a37fdee1c3f343bba1194ad
+3 f548efacd77af35e776614bcab1ca398
+4 b5a0a5ae1c2f3f7b7c295d8e66163f03
+3 658ce5e0d332f4a01135719868685ac2
+3 658ce5e0d332f4a01135719868685ac2
+63 2b63c2b10305f6a1aba313ec337d6fb9
+123 abb8c0a7a5a862c7422724e14fc8c557
+123 bca49460d1d54d127f6c2d601a9e7199
+244 a683780708956901aa3606d57d2fb93d
+3 5af181a56acf38b843227c7e9b916022
+3 5af181a56acf38b843227c7e9b916022
+3 5af181a56acf38b843227c7e9b916022
+3 5af181a56acf38b843227c7e9b916022
+63 2b63c2b10305f6a1aba313ec337d6fb9
+123 abb8c0a7a5a862c7422724e14fc8c557
+123 bca49460d1d54d127f6c2d601a9e7199
+244 a683780708956901aa3606d57d2fb93d
+244
+[[7,5,9],[7,6,9],[7,8,9],[7,8,9],[7,8,9],[7,13,9],[7,9,9],{"0":7,"2":9},[7,8,9],[7,8,9],[7,8,9],[7,8,9],[7,9,9],{"0":7,"1":8,"2":9,"201":6},[7,5,9],{"0":7,"2":9},[7,8,9],[7,8,9],[7,5,9],{"0":7,"2":9},[7,8,9],[7,8,9],[7,8,9],[7,8,9],[7,8,9],[1,7,8,9],[7,8,9],[7,8,9]]
