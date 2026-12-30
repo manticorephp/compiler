@@ -834,9 +834,11 @@ trait LowerImports
             if (!$this->ct->has($c) || !$this->librarySlot($c, $p)) {
                 continue;
             }
-            // (null or a cell: a union, an enum)
+            // cells for good: an untyped slot, a union, an enum, a slot whose own type is a cell (`?int`, `?array`), and a
+            // `__` one, which has no init bit ({@see ClassTable::grantInitMaps})
             $t = $this->trefDeclType($c, $p);
-            if ($t === null || $t->kind === Type::KIND_CELL) {
+            if ($t === null || $t->kind === Type::KIND_CELL || self::kind($this->rawType($c, $p)) === 'c'
+                || ($this->ct->classes[$c]->propertyMeta[$p]->typeHint ?? '') === '' || \str_starts_with($p, '__')) {
                 continue;
             }
             if ($this->ct->classes[$c]->initMapBit($p) < 0) {

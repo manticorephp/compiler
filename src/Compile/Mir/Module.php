@@ -190,6 +190,10 @@ final class Module
      *  @var array<string, bool> */
     public array $refStoredProps = [];
 
+    /** Properties whose declared type is no cell and that the `&` scan made one, `"DeclaringClass::prop"`
+     *  ({@see Passes\InferTypes::scanRefCellProps}). @var array<string, true> */
+    public array $refRetypedProps = [];
+
     /** The error/shutdown prelude is compiled in, so main() registers the
      *  atexit trampoline that drains register_shutdown_function's queue and the
      *  uncaught path offers the Throwable to a set_exception_handler() first.

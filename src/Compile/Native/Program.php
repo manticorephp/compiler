@@ -62,8 +62,9 @@ final class Program
      */
     public static array $tref = [];
     /**
-     * Library-declared slots of {@see $tref} with a scalar, array or object type, `"Class::prop"`: raw until that object's
-     * slot is bound by reference. Set at the end of `trefLibrary`; empty without `NBE_RAW_SLOTS=1`.
+     * Library-declared typed slots of {@see $tref} whose own representation is raw (int, float, string, bool, array, object,
+     * `?string` / `?Foo`), `"Class::prop"`: raw until that object's slot is bound by reference. `?int`, `?array`, unions,
+     * enums and `__` names stay cells. Set at the end of `trefLibrary`; empty without `NBE_RAW_SLOTS=1`.
      * @var array<string, true>
      */
     public static array $bindable = [];

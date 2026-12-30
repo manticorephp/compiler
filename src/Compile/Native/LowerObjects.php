@@ -749,11 +749,16 @@ trait LowerObjects
         return isset(Program::$bindable[$c . '::' . $prop]);
     }
 
-    /** The type of bindable slot `$c::$prop` while unbound: its declared one, from the hint when the front end made it a cell. */
+    /** The type of bindable slot `$c::$prop` while unbound: its own; from the hint only when the `&` scan made it a cell. */
     private function rawType(string $c, string $prop): Type
     {
         $t = $this->declSlotType($c, $prop);
-        return self::kind($t) === 'c' ? ($this->trefDeclType($c, $prop) ?? $t) : $t;
+        if (self::kind($t) !== 'c') {
+            return $t;
+        }
+        $decl = $this->ct->classes[$c]->propertyMeta[$prop]->declaringClass ?? '';
+        // (a `?int` / `?array` is a cell by its own type: the hint without its `?` would lose the null)
+        return isset($this->module->refRetypedProps[($decl !== '' ? $decl : $c) . '::' . $prop]) ? ($this->trefDeclType($c, $prop) ?? $t) : $t;
     }
 
     /**

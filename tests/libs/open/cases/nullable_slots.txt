@@ -1,0 +1,27 @@
+<?php
+namespace L;
+class N { public ?int $i = null; public int|null $j = null; public ?array $a = null; public ?float $f = null; public ?bool $b = null; public int $__n = 1;
+ public function show(): string { return \json_encode([$this->i, $this->j, $this->a, $this->f, $this->b, $this->__n]); }
+ public function set(?int $i, ?array $a): void { $this->i = $i; $this->j = $i; $this->a = $a; } }
+function bump(?int &$n): void { $n = $n === null ? 0 : null; }
+---
+<?php
+use L\N;
+$n = new N(); echo $n->show(), "\n"; var_dump($n->i, $n->j, $n->a);
+$n->set(0, []); echo $n->show(), "\n"; var_dump($n->i, $n->a);
+$n->set(null, null); echo $n->show(), "\n";
+L\bump($n->i); echo $n->show(), "\n"; L\bump($n->i); var_dump($n->i);
+$r = &$n->__n; $r = 5; echo $n->show(), "\n";
+---
+[null,null,null,null,null,1]
+NULL
+NULL
+NULL
+[0,0,[],null,null,1]
+int(0)
+array(0) {
+}
+[null,null,null,null,null,1]
+[0,null,null,null,null,1]
+NULL
+[null,null,null,null,null,5]

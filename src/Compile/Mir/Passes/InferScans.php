@@ -640,6 +640,10 @@ trait InferScans
                     . 'reference needs a full word to hold its cell'
                 );
             }
+            if ($cd->propertyTypes[$prop]->kind !== Type::KIND_CELL) {
+                $decl = $cd->propertyMeta[$prop]->declaringClass ?? '';
+                $module->refRetypedProps[($decl !== '' ? $decl : $cls) . '::' . $prop] = true;
+            }
             $this->setPropType($cd, $prop, Type::cell());
         }
     }
