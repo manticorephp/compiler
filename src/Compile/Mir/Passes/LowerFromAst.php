@@ -3452,7 +3452,11 @@ final class LowerFromAst implements Pass
         $strs = [];
         foreach ($decl->cases as $case) {
             $names[] = $case->name;
-            if ($case->value !== null) {
+            if ($case->value !== null && $case->value->kind !== 'IntLiteral' && $case->value->kind !== 'StringLiteral') {
+                $v = $this->enumCaseConst($decl, $case, $backing);
+                if ($backing === 'int') { $ints[] = $this->intConstValue($v); }
+                else { $strs[] = $this->stringConstValue($v); }
+            } elseif ($case->value !== null) {
                 if ($backing === 'int') { $ints[] = (int)$case->value->value; }
                 elseif ($backing === 'string') { $strs[] = $case->value->value; }
             }
@@ -3460,6 +3464,29 @@ final class LowerFromAst implements Pass
         return new EnumDef($decl->name, $names, $backing, $ints, $strs,
             $this->stableClassId(\ltrim($decl->name, '\\')));
     }
+
+    /**
+     * The constant a case's value expression (`self::N`, `FLAG`, `1 << 2`) reduces to.
+     * The enum tables are data, so a value that does not reduce to a constant of the
+     * backing type stops the build instead of being written as 0 or ''.
+     */
+    private function enumCaseConst(\Parser\Ast\ClassDecl $decl, \Parser\Ast\EnumCase $case, string $backing): Node
+    {
+        $saved = $this->currentLowerClass;
+        $this->currentLowerClass = \ltrim($decl->name, '\\');
+        $v = \Compile\Mir\Passes\ConstFold::foldOne($this->lowerExpr($case->value));
+        $this->currentLowerClass = $saved;
+        $want = $backing === 'int' ? Node::KIND_INT_CONST : Node::KIND_STRING_CONST;
+        if ($v->kind !== $want) {
+            throw new \RuntimeException('Enum case ' . \ltrim($decl->name, '\\') . '::' . $case->name
+                . ' must have a compile-time constant value of type ' . $backing);
+        }
+        return $v;
+    }
+
+    /** The values of a constant node, read through typed params (self-host offsets). */
+    private function intConstValue(IntConst $n): int { return $n->value; }
+    private function stringConstValue(StringConst $n): string { return $n->value; }
 
     /** Namespace portion of an FQN (`Compile\Mir` for `Compile\Mir\Module`); '' if unqualified. */
     private function nsOf(string $fqn): string
