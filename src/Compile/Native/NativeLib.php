@@ -403,7 +403,7 @@ final class NativeLib
      */
     public static function redeclaredArrays(Module $m): void
     {
-        foreach (self::$linked && \getenv('NBE_RAW_SLOTS') === '1' ? $m->classes : [] as $n => $cd) {
+        foreach (self::$linked ? $m->classes : [] as $n => $cd) {
             foreach (isset(self::$classes[(string)$n]) ? [] : $cd->propertyNames as $p) {
                 $meta = $cd->propertyMeta[$p] ?? null;
                 if ($meta === null || $meta->isStatic || $meta->visibility === 'private' || \strtolower($meta->typeHint) !== 'array') {
@@ -507,6 +507,12 @@ final class NativeLib
             return \implode('|', $arms);
         }
         return $k === Type::KIND_CELL || $k === Type::KIND_CLOSURE ? 'mixed' : $k;
+    }
+
+    /** Array type `$t` of a slot that is raw until bound, as a library and its programs agree on it: unknown elements are cells. */
+    public static function rawArray(Type $t): Type
+    {
+        return self::repr($t) === '[mixed]' || ($t->element->kind ?? Type::KIND_UNKNOWN) === Type::KIND_UNKNOWN ? Type::vec(Type::cell()) : $t;
     }
 
     /** The representation of a property's slot. */
@@ -650,16 +656,14 @@ final class NativeLib
                 self::$files[] = self::$source->path($f->file);
             }
         }
-        $raw = \getenv('NBE_RAW_SLOTS') === '1';
         foreach (self::$source === null ? [] : self::$source->classes as $c) {
             /** @var array<string, string> $types */
             $types = [];
             $cd = $m->classes[$c->fqn()] ?? null;
             foreach ($cd === null ? [] : $cd->propertyTypes as $p => $t) {
-                $was = $raw ? ($m->refRetypedProps[$c->fqn() . '::' . $p] ?? null) : null;
+                $was = $m->refRetypedProps[$c->fqn() . '::' . $p] ?? null;
                 if ($was !== null && $was->isArray()) {
-                    // (raw until bound: the elements a program must agree on; unknown ones are cells)
-                    $t = self::repr($was) === '[mixed]' || ($was->element->kind ?? Type::KIND_UNKNOWN) === Type::KIND_UNKNOWN ? Type::vec(Type::cell()) : $was;
+                    $t = self::rawArray($was);
                 }
                 if ($t->isArray() || ($cd->propertyMeta[$p]->typeHint ?? '') === '') {
                     $types[(string)$p] = $t->kind === Type::KIND_UNKNOWN || $t->kind === Type::KIND_NULL ? 'mixed' : \Manticore\Sig::encodeType($t);

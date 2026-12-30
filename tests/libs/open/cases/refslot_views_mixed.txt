@@ -1,0 +1,177 @@
+<?php
+namespace L;
+class W { public float $f = 1.5; public bool $b = true; public ?W $o = null; public ?string $z = null; public int $n = 2; protected int $q = 4; public int $u; }
+function same(W $a, W $b): string { return json_encode([$a == $b, $b == $a, $a <=> $b, $a < $b]); }
+---
+<?php
+class X extends L\W { public int $n = 5; public string $own = 'x'; }
+foreach ([L\W::class, X::class] as $cls) {
+    $a = new $cls; $b = new $cls;
+    $f = &$b->f; $t = &$b->b; $o = &$b->o; $z = &$b->z; $n = &$b->n; echo L\same($a, $b), json_encode($a == $b), "\n";
+    $z = ''; echo json_encode($a == $b), json_encode($a <=> $b); $z = null; $f = 2.5; echo L\same($a, $b), $a <=> $b; $f = 1.5; $t = false; echo L\same($a, $b); $t = true;
+    $o = new $cls; echo json_encode($a == $b); $a->o = new $cls; echo json_encode($a == $b); $r = &$o->n; $r++; echo L\same($a, $b), "\n";
+    $a->u = 1; echo json_encode($a == $b); $b->u = 1; $r--; $w = &$b->u; echo count((array)$b), json_encode($b), "\n";
+    unset($b->n); echo json_encode($b), json_encode(isset($b->n)), $n, "\n";
+    var_dump($a); print_r($b); var_export($b); echo "\n";
+    $c = unserialize(serialize($b)); echo json_encode($c), "\n"; $c->f = 9.5; echo $f, "\n";
+    echo $f, json_encode($b), "\n";
+    $q = clone $b; $q->f = 3.5; echo $f, "\n"; $m = get_mangled_object_vars($b); ksort($m); echo count($m), "\n";
+    unset($f, $t, $o, $z, $n, $r, $u, $w);
+}
+---
+[true,true,0,false]true
+true0[false,false,-1,true]-1[false,false,1,false]falsetrue[false,false,-1,true]
+false7{"f":1.5,"b":true,"o":{"f":1.5,"b":true,"o":null,"z":null,"n":2},"z":null,"n":2,"u":1}
+{"f":1.5,"b":true,"o":{"f":1.5,"b":true,"o":null,"z":null,"n":2},"z":null,"u":1}false2
+object(L\W)#1 (7) {
+  ["f"]=>
+  float(1.5)
+  ["b"]=>
+  bool(true)
+  ["o"]=>
+  object(L\W)#4 (6) {
+    ["f"]=>
+    float(1.5)
+    ["b"]=>
+    bool(true)
+    ["o"]=>
+    NULL
+    ["z"]=>
+    NULL
+    ["n"]=>
+    int(2)
+    ["q":protected]=>
+    int(4)
+    ["u"]=>
+    uninitialized(int)
+  }
+  ["z"]=>
+  NULL
+  ["n"]=>
+  int(2)
+  ["q":protected]=>
+  int(4)
+  ["u"]=>
+  int(1)
+}
+L\W Object
+(
+    [f] => 1.5
+    [b] => 1
+    [o] => L\W Object
+        (
+            [f] => 1.5
+            [b] => 1
+            [o] => 
+            [z] => 
+            [n] => 2
+            [q:protected] => 4
+        )
+
+    [z] => 
+    [q:protected] => 4
+    [u] => 1
+)
+\L\W::__set_state(array(
+   'f' => 1.5,
+   'b' => true,
+   'o' => 
+  \L\W::__set_state(array(
+     'f' => 1.5,
+     'b' => true,
+     'o' => NULL,
+     'z' => NULL,
+     'n' => 2,
+     'q' => 4,
+  )),
+   'z' => NULL,
+   'q' => 4,
+   'u' => 1,
+))
+{"f":1.5,"b":true,"o":{"f":1.5,"b":true,"o":null,"z":null,"n":2},"z":null,"n":2,"u":1}
+1.5
+1.5{"f":1.5,"b":true,"o":{"f":1.5,"b":true,"o":null,"z":null,"n":2},"z":null,"u":1}
+3.5
+6
+[true,true,0,false]true
+true0[false,false,-1,true]-1[false,false,1,false]falsetrue[false,false,-1,true]
+false8{"f":1.5,"b":true,"o":{"f":1.5,"b":true,"o":null,"z":null,"n":5,"own":"x"},"z":null,"n":5,"u":1,"own":"x"}
+{"f":1.5,"b":true,"o":{"f":1.5,"b":true,"o":null,"z":null,"n":5,"own":"x"},"z":null,"u":1,"own":"x"}false5
+object(X)#8 (8) {
+  ["f"]=>
+  float(1.5)
+  ["b"]=>
+  bool(true)
+  ["o"]=>
+  object(X)#4 (7) {
+    ["f"]=>
+    float(1.5)
+    ["b"]=>
+    bool(true)
+    ["o"]=>
+    NULL
+    ["z"]=>
+    NULL
+    ["n"]=>
+    int(5)
+    ["q":protected]=>
+    int(4)
+    ["u"]=>
+    uninitialized(int)
+    ["own"]=>
+    string(1) "x"
+  }
+  ["z"]=>
+  NULL
+  ["n"]=>
+  int(5)
+  ["q":protected]=>
+  int(4)
+  ["u"]=>
+  int(1)
+  ["own"]=>
+  string(1) "x"
+}
+X Object
+(
+    [f] => 1.5
+    [b] => 1
+    [o] => X Object
+        (
+            [f] => 1.5
+            [b] => 1
+            [o] => 
+            [z] => 
+            [n] => 5
+            [q:protected] => 4
+            [own] => x
+        )
+
+    [z] => 
+    [q:protected] => 4
+    [u] => 1
+    [own] => x
+)
+\X::__set_state(array(
+   'f' => 1.5,
+   'b' => true,
+   'o' => 
+  \X::__set_state(array(
+     'f' => 1.5,
+     'b' => true,
+     'o' => NULL,
+     'z' => NULL,
+     'n' => 5,
+     'q' => 4,
+     'own' => 'x',
+  )),
+   'z' => NULL,
+   'q' => 4,
+   'u' => 1,
+   'own' => 'x',
+))
+{"f":1.5,"b":true,"o":{"f":1.5,"b":true,"o":null,"z":null,"n":5,"own":"x"},"z":null,"n":5,"u":1,"own":"x"}
+1.5
+1.5{"f":1.5,"b":true,"o":{"f":1.5,"b":true,"o":null,"z":null,"n":5,"own":"x"},"z":null,"u":1,"own":"x"}
+3.5
+7

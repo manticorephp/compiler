@@ -3040,10 +3040,10 @@ trait LowerArrays
         $e = $this->f->newVreg();
         $this->emit(new LirOp('mul', $e, [$i, $stride]));
         $this->emit(new LirOp('add', $e, [$e, $base]));
-        if (Program::$check && $this->rt !== null) {
+        if (Program::$check) {
             // NBE_CHECK: the cached bound must still hold against the live length
             $sym = 'nrt_chk_oob';
-            $this->rt->data[$sym] = "foreach element index past the array's live length\0";
+            $this->data[$sym] = "foreach element index past the array's live length\0";
             $liveLen = $this->call(ArrayRuntime::LIVE_LEN, [$arr], 'i');
             $bad = $this->f->newBlock();
             $ok = $this->f->newBlock();

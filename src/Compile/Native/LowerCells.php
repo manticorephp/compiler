@@ -341,7 +341,7 @@ trait LowerCells
     private function nullObjGuard(int $v, string $msg): void
     {
         $sym = 'nrt_chk_' . \substr(\md5($msg), 0, 10);
-        $this->rt->data[$sym] = $msg . "\0";
+        $this->data[$sym] = $msg . "\0";
         $bad = $this->f->newBlock();
         $ok = $this->f->newBlock();
         $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'eq', $bad->id, $ok->id));
@@ -3382,7 +3382,8 @@ trait LowerCells
 
     /**
      * Class `$c`'s compare layout for {@see ocmpWalk}: `{n}` then per property in declaration order
-     * `{slot offset, CellRuntime kind, box (0 none / 1 array / 2 object), init-map word offset (0 = none), init bit}`.
+     * `{slot offset, CellRuntime kind, box (0 none / 1 array / 2 object; of a bindable slot | byte offset of its bound word
+     * << 8), init-map word offset (0 = none), init bit}`.
      * Identical layouts share one symbol.
      */
     private function ocmpTable(string $c): string
@@ -3390,7 +3391,7 @@ trait LowerCells
         $cd = $this->ct->classes[$c];
         $t = \pack('P', \count($cd->propertyNames));
         foreach ($cd->propertyNames as $prop) {
-            $pt = $this->slotType($c, $prop);
+            $pt = $this->plainType($c, $prop);
             $pk = self::kind($pt);
             $kind = match ($pk) {
                 'f' => CellRuntime::K_FLOAT,
@@ -3402,7 +3403,10 @@ trait LowerCells
             $bit = $cd->initMapBit($prop);
             $io = $bit >= 0 ? $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS) : 0;
             $mk = $bit >= 0 ? 1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS) : 0;
-            $t .= \pack('P5', $this->slotOf($c, $prop), $kind, $box, $io, $mk);
+            if ($this->isBindable($c, $prop)) {
+                $box |= $cd->boundMapAt($bit) << 8;
+            }
+            $t .= \pack('P5', $this->plainOf($c, $prop), $kind, $box, $io, $mk);
         }
         $sym = 'nrt_ocp_' . \substr(\sha1($t), 0, 16);
         $this->data[$sym] = $t;
@@ -3449,6 +3453,24 @@ trait LowerCells
         $kind = $b->ld($row, 8);
         $box = $b->ld($row, 16);
         $io = $b->ld($row, 24);
+        $bx = $by = -1;
+        if (Program::$bindable !== []) {
+            // a bound slot holds a value whatever its init bit, as a cell
+            $bw = $b->f->newVreg();
+            $b->emit(new LirOp('lsri', $bw, [$box], 8));
+            $bx = $b->k(0);
+            $by = $b->k(0);
+            $bs = $b->block();
+            $nb = $b->block();
+            $b->cbr('eq', $bw, 0, true, $nb, $bs);
+            $b->at($bs);
+            $bm = $b->ld($row, 32);
+            $b->op('and', $b->ld($b->op('add', $x, $bw), 0), $bm, $bx);
+            $b->op('and', $b->ld($b->op('add', $y, $bw), 0), $bm, $by);
+            $b->br($nb);
+            $b->at($nb);
+            $box = $b->op('and', $box, $b->k(255));
+        }
         $chk = $b->block();
         $init = $b->block();
         $b->cbr('eq', $io, 0, true, $chk, $init);
@@ -3456,6 +3478,10 @@ trait LowerCells
         $mk = $b->ld($row, 32);
         $ix = $b->op('and', $b->ld($b->op('add', $x, $io), 0), $mk);
         $iy = $b->op('and', $b->ld($b->op('add', $y, $io), 0), $mk);
+        if ($bx >= 0) {
+            $ix = $b->op('orr', $ix, $bx);
+            $iy = $b->op('orr', $iy, $by);
+        }
         $both = $b->block();
         $one = $b->block();
         $set = $b->block();
@@ -3469,12 +3495,12 @@ trait LowerCells
         $b->at($set);
         $b->br($chk);
         $b->at($chk);
-        $ax = $this->ocmpBox($b, $b->ld($b->op('add', $x, $off), 0), $box);
-        $ay = $this->ocmpBox($b, $b->ld($b->op('add', $y, $off), 0), $box);
+        [$ax, $kx] = $this->ocmpSide($b, $x, $off, $box, $kind, $bx);
+        [$ay, $ky] = $this->ocmpSide($b, $y, $off, $box, $kind, $by);
         $k4 = $b->f->newVreg();
-        $b->emit(new LirOp('lsli', $k4, [$kind], 4));
+        $b->emit(new LirOp('lsli', $k4, [$kx], 4));
         $k8 = $b->f->newVreg();
-        $b->emit(new LirOp('lsli', $k8, [$kind], 8));
+        $b->emit(new LirOp('lsli', $k8, [$ky], 8));
         $m = $b->op('orr', $k4, $k8);
         $isO = $b->block();
         $isE = $b->block();
@@ -3500,6 +3526,53 @@ trait LowerCells
         $b->at($done);
         $b->ret($same);
         $b->at($miss);
+    }
+
+    /**
+     * Object `$o`'s side of an {@see ocmpWalk} row: [operand, kind]. `$bound` (-1: no slot of the program is bindable) nonzero
+     * says the slot holds a cell.
+     * @return int[]
+     */
+    private function ocmpSide(LirBuilder $b, int $o, int $off, int $box, int $kind, int $bound): array
+    {
+        $w = $b->ld($b->op('add', $o, $off), 0);
+        if ($bound < 0) {
+            return [$this->ocmpDeref($b, $this->ocmpBox($b, $w, $box), $kind), $kind];
+        }
+        $d = $b->f->newVreg();
+        $k = $b->f->newVreg();
+        $b->mov($d, $w);
+        $b->mov($k, $b->k(CellRuntime::K_CELL));
+        $raw = $b->block();
+        $done = $b->block();
+        $b->cbr('eq', $bound, 0, true, $raw, $done);
+        $b->at($raw);
+        $b->mov($d, $this->ocmpBox($b, $w, $box));
+        $b->mov($k, $kind);
+        $b->br($done);
+        $b->at($done);
+        return [$this->ocmpDeref($b, $d, $k), $k];
+    }
+
+    /** Operand `$w` of run-time kind `$kind`: a cell slot a reference is taken to counts by the value in its box. */
+    private function ocmpDeref(LirBuilder $b, int $w, int $kind): int
+    {
+        if (!Program::$refCells) {
+            return $w;
+        }
+        $d = $b->f->newVreg();
+        $b->mov($d, $w);
+        $cell = $b->block();
+        $ref = $b->block();
+        $done = $b->block();
+        $b->cbr('eq', $kind, CellRuntime::K_CELL, true, $cell, $done);
+        $b->at($cell);
+        RefRuntime::isRef($b, $w, $ref, $done);
+        $b->at($ref);
+        $b->mov($d, $b->ld(RefRuntime::boxOf($b, $w), 0));
+        $b->br($done);
+        $b->at($done);
+        return $d;
     }
 
     /** Slot word `$w` as a cell operand by run-time `$box` ({@see ocmpTable}); a null object slot is the null cell. */
@@ -3537,7 +3610,16 @@ trait LowerCells
     {
         [$ax, $kind] = $this->propOperand($b, $wx, $pt, $pk);
         [$ay] = $this->propOperand($b, $wy, $pt, $pk);
-        $m = $b->k(($kind << 4) | ($kind << 8));
+        if ($pk === 'c' && Program::$refCells) {
+            $ax = $this->ocmpDeref($b, $ax, $b->k($kind));
+            $ay = $this->ocmpDeref($b, $ay, $b->k($kind));
+        }
+        $this->ocmpPair($b, $ax, $ay, $b->k(($kind << 4) | ($kind << 8)), $mode);
+    }
+
+    /** Operands `$ax` / `$ay` of kinds `$m` compared; a difference returns. */
+    private function ocmpPair(LirBuilder $b, int $ax, int $ay, int $m, int $mode): void
+    {
         $isO = $b->block();
         $isE = $b->block();
         $next = $b->block();
@@ -3584,10 +3666,48 @@ trait LowerCells
     private function ocmpKeyed(LirBuilder $b, int $x, int $y, string $cx, string $cy, int $mode, int $same): void
     {
         foreach ($this->cmpKeys($cx) as $pn) {
+            if ($this->isBindable($cx, $pn) || $this->isBindable($cy, $pn)) {
+                [$ax, $kx] = $this->keyOperand($b, $x, $cx, $pn);
+                [$ay, $ky] = $this->keyOperand($b, $y, $cy, $pn);
+                $k4 = $b->f->newVreg();
+                $b->emit(new LirOp('lsli', $k4, [$kx], 4));
+                $k8 = $b->f->newVreg();
+                $b->emit(new LirOp('lsli', $k8, [$ky], 8));
+                $this->ocmpPair($b, $ax, $ay, $b->op('orr', $k4, $k8), $mode);
+                continue;
+            }
             $pt = $this->slotType($cx, $pn);
             $this->ocmpProp($b, $b->ld($x, $this->slotOf($cx, $pn)), $b->ld($y, $this->slotOf($cy, $pn)), $pt, self::kind($pt), $mode);
         }
         $b->ret($same);
+    }
+
+    /**
+     * Slot `$c::$prop` of object `$o`, bindable or not, as an operand: [word, its kind in a vreg].
+     * @return int[]
+     */
+    private function keyOperand(LirBuilder $b, int $o, string $c, string $prop): array
+    {
+        $w = $b->ld($o, $this->plainOf($c, $prop));
+        $pt = $this->plainType($c, $prop);
+        $d = $b->f->newVreg();
+        $k = $b->f->newVreg();
+        $b->mov($d, $w);
+        $b->mov($k, $b->k(CellRuntime::K_CELL));
+        $raw = $b->block();
+        $done = $b->block();
+        if ($this->isBindable($c, $prop)) {
+            $b->cbr('eq', $this->boundBit($b, $o, $c, $prop), 0, true, $raw, $done);
+        } else {
+            $b->br($raw);
+        }
+        $b->at($raw);
+        [$rw, $rk] = $this->propOperand($b, $w, $pt, self::kind($pt));
+        $b->mov($d, $rw);
+        $b->mov($k, $b->k($rk));
+        $b->br($done);
+        $b->at($done);
+        return [$this->ocmpDeref($b, $d, $k), $k];
     }
 
     /**

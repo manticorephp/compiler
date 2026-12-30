@@ -1,0 +1,16 @@
+<?php
+namespace L;
+class D { public array $tags = []; public array $e = []; public function __construct(int $i) { $this->tags['k'] = ['x' . $i]; } public function put(string $k, mixed $v): void { $this->tags[$k] = $v; $this->e[] = $v; } public function all(): string { return json_encode($this->tags) . \count($this->e); } }
+---
+<?php
+$u = new L\D(1); $b = new L\D(2); $t = &$b->tags;
+foreach ([$u, $b] as $d) { $d->tags['m'] = [7]; $d->put('z', 1.5); $d->tags['k'][] = 'y'; $d->e[] = 'q'; echo $d->all(), json_encode($d->tags), json_encode($d->e), "\n"; foreach ($d->tags as $k => $v) { echo $k, \gettype($v), ' '; } echo "\n"; }
+$t['n'] = null; echo $b->all(), "\n"; $c = clone $u; $c->tags['k'][0] = 'w'; echo $u->all(), $c->all(), "\n"; var_dump($u == $c);
+---
+{"k":["x1","y"],"m":[7],"z":1.5}2{"k":["x1","y"],"m":[7],"z":1.5}[1.5,"q"]
+karray marray zdouble 
+{"k":["x2","y"],"m":[7],"z":1.5}2{"k":["x2","y"],"m":[7],"z":1.5}[1.5,"q"]
+karray marray zdouble 
+{"k":["x2","y"],"m":[7],"z":1.5,"n":null}2
+{"k":["x1","y"],"m":[7],"z":1.5}2{"k":["w","y"],"m":[7],"z":1.5}2
+bool(false)

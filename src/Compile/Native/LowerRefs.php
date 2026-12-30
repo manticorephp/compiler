@@ -1440,11 +1440,10 @@ trait LowerRefs
         return self::kind($p->type) === 'c' || self::elemKind($p->type) === 'c' || self::cellLevel($p);
     }
 
-    /** Part of an arm key: classes that keep a slot's init bit in different places share no arm. */
+    /** Part of an arm key: the init check reads the slot's nullability, its lazy holder and its declaring class off the arm's class. */
     private function armInit(string $cls, string $prop): string
     {
-        $cd = $this->ct->classes[$cls];
-        return $cd->initChecked($prop) ? ':' . (string)$cd->initMapOffset . ':' . (string)$cd->initMapBit($prop) : '';
+        return $this->ct->classes[$cls]->initChecked($prop) ? ':' . $cls : '';
     }
 
     /**

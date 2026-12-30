@@ -56,9 +56,12 @@ closed world, as in a program without libraries. The library's object holds the 
 - **What the front end may believe.** `LibSource::world` adds a subclass of every open class, whose overrides return and
   store anything (`__mcopen_…`), to the library's front end only. Nothing inferred of a published type then rests on the
   library being all there is.
-- **Slots.** Offsets are fixed by the library: `slots` in the `.sig`, checked by `checkLayouts`. Every property that is not
-  private, not readonly and typed holds a cell and may become a reference (the program may take `&$o->p`); a private one is
-  as the library proved. The init bitmap (2 words) precedes the class's own first slot, so subclasses do not move it.
+- **Slots.** Offsets are fixed by the library: `slots` in the `.sig`, checked by `checkLayouts`. The program may take `&$o->p` of
+  every typed property that is neither private nor readonly: such a slot is *bindable* ([objects.md](objects.md), "Bindable
+  slots"), raw in an object until a reference is taken to it there. One whose own type is a cell (`?int`, `?array`, a union, an
+  enum), an array of enums and a `__` name hold a cell always. A private property is as the library proved. The init bitmap and the
+  bound bits (2 words each) precede the class's own first slot, so subclasses do not move them. A program's class that declares a
+  library's property again has the same slot: its type must have the library's representation, or the build is refused.
 - **Statics** belong to the program (`uses`: `static C::p`); the library binds their cells.
 - **Late static binding.** `LibSource::rebind` rewrites `new static`, `static::m()`, `static::C` to a call of a
   `final protected` method `__mclsb_<n>` it adds, whose one expression is published with the declaration: only the program

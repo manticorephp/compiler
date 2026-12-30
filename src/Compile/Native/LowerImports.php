@@ -819,9 +819,7 @@ trait LowerImports
                 }
             }
         }
-        if (\getenv('NBE_RAW_SLOTS') === '1') {
-            $this->markBindable();
-        }
+        $this->markBindable();
     }
 
     private function markBindable(): void
