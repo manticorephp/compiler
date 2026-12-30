@@ -789,6 +789,67 @@ trait LowerObjects
         return $mode;
     }
 
+    /** {@see dropFlavorOf} of the word `$c::$prop` holds unbound. */
+    private function slotFlavor(string $c, string $prop): string
+    {
+        return $this->inSlotMode($c, $prop, 'raw', fn(): string => $this->dropFlavorOf($c, $prop));
+    }
+
+    /** Rejects a class with a slot the drop or the clone cannot handle. */
+    private function checkSlot(string $c, string $prop): void
+    {
+        $this->inSlotMode($c, $prop, 'raw', fn(): int => $this->slotOf($c, $prop));
+        $this->slotFlavor($c, $prop);
+    }
+
+    /** Nonzero when object `$p`'s slot `$c::$prop` is bound. */
+    private function boundBit(LirBuilder $b, int $p, string $c, string $prop): int
+    {
+        $cd = $this->ct->classes[$c];
+        $bit = $cd->initMapBit($prop);
+        return $b->op('and', $b->ld($p, $cd->boundMapAt($bit)), $b->k(1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS)));
+    }
+
+    /** Release word `$v` of slot `$c::$prop`, held in drop flavor `$fl`. */
+    private function dropWord(LirBuilder $b, int $v, string $c, string $prop, string $fl): void
+    {
+        if ($fl === 'str') {
+            $b->call(Runtime::RELEASE, [$v], false);
+        } elseif ($fl === 'obj') {
+            $b->call(ObjectRuntime::RELEASE, [$v], false);
+        } elseif ($fl === 'cell' && isset(Program::$tref[$c . '::' . $prop])) {
+            // a typed slot stored as a cell: a REF it holds loses the slot's type source
+            $b->call(RefRuntime::T_DROP, [$v, $b->adr($this->trefSym($c, $prop))], false);
+        } elseif ($fl === 'cell') {
+            $b->call(CellRuntime::DROP, [$v], false);
+        } else {
+            $b->call(\str_contains($fl, 'buf') ? ArrayRuntime::RELEASE_BUF : ArrayRuntime::RELEASE, [$v], false);
+        }
+    }
+
+    /** The copy `$q` of an object takes its own reference to word `$w` of slot `$c::$prop`, held in drop flavor `$fl`. */
+    private function retainWord(LirBuilder $b, int $w, int $q, int $off, string $c, string $prop, string $fl): void
+    {
+        if ($fl === 'str') {
+            $b->call(Runtime::RETAIN, [$w], false);
+        } elseif ($fl === 'obj') {
+            $b->call(ObjectRuntime::RETAIN, [$w], false);
+        } elseif ($fl === 'cell') {
+            if (Program::$refCells) {
+                // php: a reference nobody else holds is a plain value again in the copy
+                $w = $b->call(ArrayRuntime::ELEM_DUP, [$w, $b->k(MemoryAbi::ARRAY_ELEM_HINT_CELL)]);
+                $b->st($w, $q, $off);
+            } else {
+                $b->call(CellRuntime::RETAIN, [$w], false);
+            }
+            if (isset(Program::$tref[$c . '::' . $prop])) {
+                $b->call(RefRuntime::T_CLONE, [$w, $b->adr($this->trefSym($c, $prop))], false);
+            }
+        } elseif ($fl !== '') {
+            $b->call(ArrayRuntime::RETAIN, [$w], false);
+        }
+    }
+
     /** Declared type of `$c::$prop` and its value class (one of i f s a o). */
     private function declSlotType(string $c, string $prop): Type
     {
@@ -1825,8 +1886,7 @@ trait LowerObjects
             $this->reject('new ' . $c, '');
         }
         foreach ($cd->propertyNames as $prop) {
-            $this->slotOf($c, $prop);
-            $this->dropFlavorOf($c, $prop);
+            $this->checkSlot($c, $prop);
         }
         $this->usedClasses[$c] = true;
         if ($this->enumHandles && isset($this->callees[$c . '____mc_defaults'])) {
@@ -1850,7 +1910,7 @@ trait LowerObjects
             $this->call(ObjectRuntime::DTOR_REG, [$p], '');
         }
         foreach ($cd->propertyNames as $prop) {
-            if (self::kind($this->slotType($c, $prop)) === 'c') {
+            if (!$this->isBindable($c, $prop) && self::kind($this->slotType($c, $prop)) === 'c') {
                 // an untyped / mixed slot starts as the null cell (the pool hands out zeroed words: float 0.0)
                 $this->emit(new LirOp('st', -1, [$this->cellConst(MemoryAbi::CELL_NULL), $p], $cd->propertyOffset($prop)));
             }
@@ -3681,8 +3741,9 @@ trait LowerObjects
                     $b->call(NbufRuntime::FREE, [$b->ld($p, $cd->propertyOffset($prop))], false);
                     continue;
                 }
-                $fl = $this->dropFlavorOf($c, $prop);
-                if ($fl === '') {
+                $bound = $this->isBindable($c, $prop);
+                $fl = $this->slotFlavor($c, $prop);
+                if ($fl === '' && !$bound) {
                     continue;
                 }
                 if ($b === null) {
@@ -3690,18 +3751,24 @@ trait LowerObjects
                     $p = $b->param();
                 }
                 $v = $b->ld($p, $cd->propertyOffset($prop));
-                if ($fl === 'str') {
-                    $b->call(Runtime::RELEASE, [$v], false);
-                } elseif ($fl === 'obj') {
-                    $b->call(ObjectRuntime::RELEASE, [$v], false);
-                } elseif ($fl === 'cell' && isset(Program::$tref[$c . '::' . $prop])) {
-                    // a typed slot stored as a cell: a REF it holds loses the slot's type source
-                    $b->call(RefRuntime::T_DROP, [$v, $b->adr($this->trefSym($c, $prop))], false);
-                } elseif ($fl === 'cell') {
-                    $b->call(CellRuntime::DROP, [$v], false);
-                } else {
-                    $b->call(\str_contains($fl, 'buf') ? ArrayRuntime::RELEASE_BUF : ArrayRuntime::RELEASE, [$v], false);
+                if (!$bound) {
+                    $this->dropWord($b, $v, $c, $prop, $fl);
+                    continue;
                 }
+                // whatever its type, a bound slot holds a cell word
+                $box = $b->block();
+                $raw = $b->block();
+                $next = $b->block();
+                $b->cbr('ne', $this->boundBit($b, $p, $c, $prop), 0, true, $box, $raw);
+                $b->at($box);
+                $this->dropWord($b, $v, $c, $prop, 'cell');
+                $b->br($next);
+                $b->at($raw);
+                if ($fl !== '') {
+                    $this->dropWord($b, $v, $c, $prop, $fl);
+                }
+                $b->br($next);
+                $b->at($next);
             }
             if ($cd->hasBag) {
                 if ($b === null) {
@@ -4674,8 +4741,7 @@ trait LowerObjects
                 $this->reject('clone of ' . $c, '');
             }
             foreach ($cd->propertyNames as $prop) {
-                $this->slotOf($c, $prop);
-                $this->dropFlavorOf($c, $prop);
+                $this->checkSlot($c, $prop);
             }
             $this->usedClasses[$c] = true;
             $this->cloneClasses[$c] = true;
@@ -4741,8 +4807,7 @@ trait LowerObjects
                 continue;
             }
             foreach ($cd->propertyNames as $prop) {
-                $this->slotOf($c, $prop);
-                $this->dropFlavorOf($c, $prop);
+                $this->checkSlot($c, $prop);
             }
             $this->usedClasses[$c] = true;
             $this->cloneClasses[$c] = true;
@@ -4846,34 +4911,33 @@ trait LowerObjects
             $desc = $b->adr($this->ct->descSym($c));
             $q = $b->call($new, $new === ObjectRuntime::NEW ? [$b->k($size), $desc] : [$desc]);
             foreach ($cd->propertyNames as $prop) {
-                $off = $this->slotOf($c, $prop);
+                $off = $this->inSlotMode($c, $prop, 'raw', fn(): int => $this->slotOf($c, $prop));
                 $w = $b->ld($p, $off);
                 if ($prop === '__mcbuf' && $bc >= 0) {
                     $b->st($bc, $q, $off);
                     continue;
                 }
                 $b->st($w, $q, $off);
-                $fl = $this->dropFlavorOf($c, $prop);
-                if ($fl === 'str') {
-                    $b->call(Runtime::RETAIN, [$w], false);
-                } elseif ($fl === 'obj') {
-                    $b->call(ObjectRuntime::RETAIN, [$w], false);
-                } elseif ($fl === 'cell') {
-                    if (Program::$refCells) {
-                        // php: a reference nobody else holds is a plain value again in the copy
-                        $w = $b->call(ArrayRuntime::ELEM_DUP, [$w, $b->k(MemoryAbi::ARRAY_ELEM_HINT_CELL)]);
-                        $b->st($w, $q, $off);
-                    } else {
-                        $b->call(CellRuntime::RETAIN, [$w], false);
-                    }
-                    if (isset(Program::$tref[$c . '::' . $prop])) {
-                        $b->call(RefRuntime::T_CLONE, [$w, $b->adr($this->trefSym($c, $prop))], false);
-                    }
-                } elseif ($fl !== '') {
-                    $b->call(ArrayRuntime::RETAIN, [$w], false);
+                $fl = $this->slotFlavor($c, $prop);
+                if (!$this->isBindable($c, $prop)) {
+                    $this->retainWord($b, $w, $q, $off, $c, $prop, $fl);
+                    continue;
                 }
+                $box = $b->block();
+                $raw = $b->block();
+                $next = $b->block();
+                $b->cbr('ne', $this->boundBit($b, $p, $c, $prop), 0, true, $box, $raw);
+                $b->at($box);
+                // the copy's bit stays set even when its word became a plain cell: a box mode access reads either
+                $this->retainWord($b, $w, $q, $off, $c, $prop, 'cell');
+                $b->br($next);
+                $b->at($raw);
+                $this->retainWord($b, $w, $q, $off, $c, $prop, $fl);
+                $b->br($next);
+                $b->at($next);
             }
-            for ($i = 0; $i < $cd->initMapWords; $i++) {
+            // the init words, then the bound words
+            for ($i = 0; $i < $cd->initMapWords + $cd->boundMapWords; $i++) {
                 $b->st($b->ld($p, $cd->initMapOffset + 8 * $i), $q, $cd->initMapOffset + 8 * $i);
             }
             if ($cd->hasBag) {

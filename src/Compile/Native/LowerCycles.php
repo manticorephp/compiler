@@ -34,10 +34,12 @@ trait LowerCycles
                 }
                 continue;
             }
-            $fl = $this->dropFlavorOf($c, $prop);
+            $bound = $this->isBindable($c, $prop);
+            $fl = $this->slotFlavor($c, $prop);
             $off = $cd->propertyOffset($prop);
+            $n = \count($rows);
             if ($fl === 'obj') {
-                $t = $this->ccTargets($this->slotType($c, $prop));
+                $t = $this->ccTargets($bound ? $this->rawType($c, $prop) : $this->slotType($c, $prop));
                 if ($t !== []) {
                     $rows[] = [$off, CycleRuntime::E_OBJ, $t];
                 }
@@ -46,6 +48,12 @@ trait LowerCycles
             } elseif ((\str_starts_with($fl, 'vec') || \str_starts_with($fl, 'assoc')) && !\str_contains($fl, 'buf')) {
                 // the drop walks the elements by the buffer's run-time hint, not the static element type: any object
                 $rows[] = [$off, CycleRuntime::E_ARR, null];
+            }
+            // a scalar or string slot needs no row: its box cannot reach an object
+            if ($bound && \count($rows) > $n) {
+                $bit = $cd->initMapBit($prop);
+                $at = 8 * $cd->boundMapAt($bit) + $bit % \Compile\MemoryAbi::INIT_MAP_WORD_BITS;
+                $rows[$n][1] = $rows[$n][1] | CycleRuntime::BOUND_FLAG | ($at << 16);
             }
         }
         if ($cd->hasBag) {

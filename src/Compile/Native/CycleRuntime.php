@@ -54,6 +54,11 @@ final class CycleRuntime
     public const E_NBUF = 7;
     /** an {@see HmapRuntime} table the object owns: each live entry's key and value cell is an edge */
     public const E_HMAP = 8;
+    /**
+     * On the row of a bindable slot, with `at << 16`: `at` is the object's bit (8 × byte offset of the bound word + bit in it);
+     * set, the slot holds a cell.
+     */
+    public const BOUND_FLAG = 256;
 
     /** Lists: `[buf, n, cap]` records. */
     private const ROOTS = 'nrt_cc_roots';
@@ -366,11 +371,27 @@ final class CycleRuntime
         $b->cbr('lo', $row, $end, false, $body, $done);
         $b->at($body);
         $v = $b->ld($b->op('add', $p, $b->ld($row, 0)), 0);
-        $code = $b->ld($row, 8);
+        $code = $b->f->newVreg();
+        $b->mov($code, $b->ld($row, 8));
         $o = $b->block();
         $c = $b->block();
         $a = $b->block();
         $x = $b->block();
+        // only a library's slots are bindable, and the program linking it holds the one walker
+        if (NativeLib::general()) {
+            $flagged = $b->block();
+            $unbound = $b->block();
+            $plain = $b->block();
+            $b->cbr('ne', $b->op('and', $code, $b->k(self::BOUND_FLAG)), 0, true, $flagged, $plain);
+            $b->at($flagged);
+            $at = self::shr($b, $code, 16);
+            $word = $b->ld($b->op('add', $p, self::shl($b, self::shr($b, $at, 6), 3)), 0);
+            $b->cbr('ne', $b->op('and', $b->op('shr', $word, $at), $b->k(1)), 0, true, $c, $unbound);
+            $b->at($unbound);
+            $b->op('and', $code, $b->k(self::BOUND_FLAG - 1), $code);
+            $b->br($plain);
+            $b->at($plain);
+        }
         $n1 = $b->block();
         $b->cbr('eq', $code, self::E_OBJ, true, $o, $n1);
         $b->at($n1);
