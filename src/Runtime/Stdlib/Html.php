@@ -652,10 +652,12 @@ function htmlspecialchars_decode(string $string, int $flags = 3): string
  * Encode every character that has an HTML 4.01 named entity. Input is assumed
  * UTF-8 (php's default since 5.4), validated as htmlspecialchars validates it:
  * an invalid sequence is dropped (ENT_IGNORE), becomes U+FFFD (ENT_SUBSTITUTE)
- * or empties the whole result. Under any other encoding the high bytes pass
- * through and only the ASCII specials are escaped, as they are under ENT_XML1.
+ * or empties the whole result. Under a single-byte encoding php knows, a high
+ * byte is named by the character it stands for ({@see __mc_html_sbcs}). Under
+ * any other encoding the high bytes pass through and only the ASCII specials are
+ * escaped, as they are under ENT_XML1.
  */
-function htmlentities(string $string, int $flags = 11, string $encoding = "UTF-8", bool $double_encode = true): string
+function htmlentities(string $string, int $flags = 11, ?string $encoding = null, bool $double_encode = true): string
 {
     $tab = __McHtmlTables::$enc;
     if ($tab === []) {
@@ -670,9 +672,11 @@ function htmlentities(string $string, int $flags = 11, string $encoding = "UTF-8
     $t = \Runtime\Unsafe\addr($special);
     $p = \Runtime\Unsafe\addr($string);
     $n = \strlen($string);
-    $utf8 = $encoding === 'UTF-8' || $encoding === '' || \strcasecmp($encoding, 'UTF-8') === 0
-        || \strcasecmp($encoding, 'UTF8') === 0;
+    $utf8 = $encoding === null || $encoding === 'UTF-8' || $encoding === ''
+        || \strcasecmp($encoding, 'UTF-8') === 0 || \strcasecmp($encoding, 'UTF8') === 0;
     $xml = ($flags & 48) === 16;   // ENT_XML1: XML names only the five specials
+    $cps = $utf8 || $xml ? [] : \__mc_html_sbcs((string)$encoding);
+    $sbcs = $cps !== [];
     $out = "";
     $from = 0;   // first byte not yet appended
     $i = 0;
@@ -686,6 +690,14 @@ function htmlentities(string $string, int $flags = 11, string $encoding = "UTF-8
         $rep = "";
         if ($b >= 128) {
             if (!$utf8) {
+                if ($sbcs) {
+                    $ch = $cps[$b - 128] < 0 ? "" : \__mc_utf8_chr($cps[$b - 128]);
+                    if (isset($tab[$ch])) {
+                        if ($i > $from) { $out .= \substr($string, $from, $i - $from); }
+                        $out .= "&" . $tab[$ch] . ";";
+                        $from = $i + 1;
+                    }
+                }
                 $i = $i + 1;
                 continue;
             }
@@ -718,6 +730,40 @@ function htmlentities(string $string, int $flags = 11, string $encoding = "UTF-8
     if ($from === 0) { return $string; }
     if ($from < $n) { $out .= \substr($string, $from); }
     return $out;
+}
+
+/**
+ * Code point of each byte 0x80..0xFF (-1 = unmapped) in a single-byte charset the
+ * html functions know, by any name in php's `charset_map`; [] for another charset.
+ * @return int[]
+ */
+function __mc_html_sbcs(string $encoding): array
+{
+    $enc = match (\strtolower($encoding)) {
+        'iso-8859-1', 'iso8859-1' => 'ISO-8859-1',
+        'iso-8859-5', 'iso8859-5' => 'ISO-8859-5',
+        'iso-8859-15', 'iso8859-15' => 'ISO-8859-15',
+        'cp866', '866', 'ibm866' => 'CP866',
+        'cp1251', 'windows-1251', 'win-1251' => 'Windows-1251',
+        'cp1252', 'windows-1252', '1252' => 'Windows-1252',
+        'koi8-r', 'koi8-ru', 'koi8r' => 'KOI8-R',
+        'macroman' => 'MacRoman',
+        default => '',
+    };
+    if ($enc === '') { return []; }
+    if ($enc === 'MacRoman') {   // not an mbstring encoding, so not in its tables
+        return [
+            196, 197, 199, 201, 209, 214, 220, 225, 224, 226, 228, 227, 229, 231, 233, 232,
+            234, 235, 237, 236, 238, 239, 241, 243, 242, 244, 246, 245, 250, 249, 251, 252,
+            8224, 176, 162, 163, 167, 8226, 182, 223, 174, 169, 8482, 180, 168, 8800, 198, 216,
+            8734, 177, 8804, 8805, 165, 181, 8706, 8721, 8719, 960, 8747, 170, 186, 937, 230, 248,
+            191, 161, 172, 8730, 402, 8776, 8710, 171, 187, 8230, 160, 192, 195, 213, 338, 339,
+            8211, 8212, 8220, 8221, 8216, 8217, 247, 9674, 255, 376, 8260, 8364, 8249, 8250, 64257, 64258,
+            8225, 183, 8218, 8222, 8240, 194, 202, 193, 203, 200, 205, 206, 207, 204, 211, 212,
+            63743, 210, 218, 219, 217, 305, 710, 732, 175, 728, 729, 730, 184, 733, 731, 711,
+        ];
+    }
+    return \__mc_mb_sb_tables()[$enc];
 }
 
 /** The UTF-8 encoding of one code point. */
