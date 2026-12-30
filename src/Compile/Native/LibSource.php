@@ -959,7 +959,7 @@ final class LibSource
                     }
                     $keep .= '\\' . $n . 'any(' . \ltrim($a, '&.') . '); ';
                     if (\str_starts_with($a, '&')) {
-                        $keep .= \ltrim($a, '&') . ' = \\' . $n . 'any(); ';
+                        $keep .= \ltrim($a, '&.') . ' = \\' . $n . 'any(); ';
                     }
                 }
                 $args = \implode(', ', $pass);

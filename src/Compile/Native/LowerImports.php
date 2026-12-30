@@ -229,12 +229,23 @@ trait LowerImports
     private function importInvoke(\Compile\Mir\Invoke_ $n): int
     {
         $fd = $this->callees[$this->ct->methodFn((string)$n->callee->type->class, '__invoke')] ?? null;
-        foreach ($fd === null ? [] : $fd->params as $p) {
+        $args = $n->args;
+        $fixed = -1;
+        foreach ($fd === null ? [] : \array_slice($fd->params, 1) as $i => $p) {
+            // (an `Invoke_`'s arguments are not packed, as a method call's are)
             if ($p->variadic) {
-                $this->libraryRefuse($this->fn, 'a call of ' . $fd->name . '() with its variadic parameter');
+                $rest = \array_slice($args, $i);
+                $els = [];
+                foreach ($rest as $a) {
+                    $els[] = new \Compile\Mir\ArrayElement_(null, $a);
+                }
+                $args = [...\array_slice($args, 0, $i), new \Compile\Mir\ArrayLit($els, $p->type->kind === Type::KIND_ARRAY ? $p->type : Type::vec($p->type))];
+                $fixed = $i;
+                break;
             }
         }
-        $c = new MethodCall_($n->callee, '__invoke', $n->args, $n->type);
+        $c = new MethodCall_($n->callee, '__invoke', $args, $n->type);
+        $c->packedFixed = $fixed;
         $c->line = $n->line;
         $c->ownLive = $n->ownLive;
         return $this->importMethod($c);
