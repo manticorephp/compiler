@@ -1300,7 +1300,7 @@ final class Runtime
                 $notRef = $b->block();
                 $b->cbr('eq', $t0, $b->k(0xFFF0 | MemoryAbi::CELL_TAG_REF), false, $isRef, $notRef);
                 $b->at($isRef);
-                $b->mov($raw, $b->ld($b->op('and', $raw, $b->k(MemoryAbi::CELL_PAYLOAD_MASK)), MemoryAbi::REF_VALUE_OFFSET));
+                $b->mov($raw, RefRuntime::load($b, $b->op('and', $raw, $b->k(MemoryAbi::CELL_PAYLOAD_MASK))));
                 $b->at($notRef);
                 $tag = $b->f->newVreg();
                 $b->emit(new LirOp('lsri', $tag, [$raw], MemoryAbi::CELL_TAG_SHIFT));

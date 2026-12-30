@@ -1815,8 +1815,8 @@ trait LowerBags
             $b->cbr('eq', $tg, MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_REF) >> MemoryAbi::CELL_TAG_SHIFT, true, $thru, $plain);
             $b->at($thru);
             $box = $b->op('and', $old, $b->k(MemoryAbi::CELL_PAYLOAD_MASK));
-            $ov = $b->ld($box, 0);
-            $b->st($v, $box, 0);
+            $ov = RefRuntime::load($b, $box);
+            RefRuntime::store($b, $v, $box);
             $this->dropB($b, $ov);
             $b->ret();
             $b->at($plain);

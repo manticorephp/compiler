@@ -2203,11 +2203,9 @@ trait LowerClosures
             $this->refRest = [];
             $addr = $typedStatic ? $this->staticBox($a, $ek, $a) : $this->refArg(new \Compile\Mir\Param('__dyn' . (string)$i, $a->type, true), $a);
             if ($ek === 'f') {
-                $fv = $this->f->newFvreg();
-                $this->emit(new LirOp('ldf', $fv, [$addr], 0));
-                $c = $this->boxFloat($fv);
+                $c = $this->boxFloat($this->boxLoad($addr, $ek));
             } else {
-                $w = $this->ldw($addr, 0);
+                $w = $this->boxLoad($addr, $ek);
                 if ($a->type->kind === Type::KIND_BOOL) {
                     $c = $this->boxPayload($w, MemoryAbi::CELL_TAG_BOOL);
                 } elseif ($ek === 'i') {
@@ -2865,7 +2863,7 @@ trait LowerClosures
                 $this->emit(new LirOp('cbr', -1, [$row[3]], $row[4], true, '', 'eq', $do->id, $end->id));
                 $this->start($do);
             }
-            $v = $this->cellElemRead($this->ldw($box, 0));
+            $v = $this->cellElemRead($this->boxLoad($box, 'c'));
             $k = $addr >= 0 ? self::kind($ll->type) : $this->localKind[$ll->name];
             $t = $k === 'c' ? Type::cell() : $ll->type;
             $skip = $silent ? $this->f->newBlock() : null;
@@ -2879,7 +2877,7 @@ trait LowerClosures
             }
             if ($addr === -2) {
                 // a slot A name: through its address, the displaced value released after the store
-                $old = $k === 'i' || $k === 'f' ? -1 : $this->ldw($this->boxAt($ll->name), 0);
+                $old = $k === 'i' || $k === 'f' ? -1 : $this->boxLoad($this->boxAt($ll->name), $k);
                 if ($k === 'c') {
                     $this->cellMark($old);
                 }
@@ -2890,11 +2888,11 @@ trait LowerClosures
             } elseif ($addr >= 0) {
                 if ($k !== 'f') {
                     if ($k !== 'i') {
-                        $this->releaseKind($k, $this->ldw($addr, 0));
+                        $this->releaseKind($k, $this->boxLoad($addr, $k));
                     }
-                    $this->emit(new LirOp('st', -1, [$nv, $addr], 0));
+                    $this->boxStore($addr, $nv, $k);
                 } else {
-                    $this->emit(new LirOp('stf', -1, [$nv, $addr], 0));
+                    $this->boxStore($addr, $nv, $k);
                 }
             } else {
                 if ($k !== 'i' && $k !== 'f') {
@@ -3560,15 +3558,15 @@ trait LowerClosures
         }
         if ($fn === '__nat_tref_val') {
             // the value a box holds (a plain cell), +1
-            $c = $this->cellMark($this->ldw($this->expr($a[0]), 0));
+            $c = $this->cellMark($this->boxLoad($this->expr($a[0]), 'c'));
             $this->cellRetain($c);
             return $c;
         }
         if ($fn === '__nat_tref_put') {
             $bx = $this->expr($a[0]);
             $v = $this->cellElemWord($a[1]);
-            $old = $this->cellMark($this->ldw($bx, 0));
-            $this->emit(new LirOp('st', -1, [$v, $bx], 0));
+            $old = $this->cellMark($this->boxLoad($bx, 'c'));
+            $this->boxStore($bx, $v, 'c');
             $this->cellDrop($old);
             return $this->kInt(0);
         }

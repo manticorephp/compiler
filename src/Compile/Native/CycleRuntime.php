@@ -568,7 +568,7 @@ final class CycleRuntime
         $code = $b->param();
         self::retIf($b, 'eq', $d, 0);
         self::retIf($b, 'ne', $b->ld($d, MemoryAbi::REF_RC_OFFSET), 1);
-        $v = $b->ld($d, MemoryAbi::REF_VALUE_OFFSET);
+        $v = RefRuntime::load($b, $d);
         $o = $b->block();
         $n1 = $b->block();
         $c = $b->block();

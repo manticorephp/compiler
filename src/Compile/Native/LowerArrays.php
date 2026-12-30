@@ -1331,7 +1331,7 @@ trait LowerArrays
                 && \in_array(self::kind($t->type), ['s', 'o'], true) && ($this->localKind[$t->name] ?? '') === self::kind($t->type)) {
                 // a string / object local (a static / global one through its box): set unless it holds null (0, or the
                 // null string `unset` leaves)
-                $v = $this->isRef($t->name) ? $this->ldw($this->boxAt($t->name), 0) : $this->locals[$t->name];
+                $v = $this->isRef($t->name) ? $this->boxLoad($this->boxAt($t->name), self::kind($t->type)) : $this->locals[$t->name];
                 $h = $this->f->newVreg();
                 $this->emit(new LirOp('cset', $h, [$v], 0, true, '', 'ne'));
                 if (self::kind($t->type) === 's') {
@@ -1360,7 +1360,7 @@ trait LowerArrays
                     $h = $this->kInt(1);
                     if ($this->nullStatic($t->name)) {
                         $h = $this->f->newVreg();
-                        $this->emit(new LirOp('cset', $h, [$this->ldw($this->boxAt($t->name), 0)], 0, true, '', 'ne'));
+                        $this->emit(new LirOp('cset', $h, [$this->boxLoad($this->boxAt($t->name), 'i')], 0, true, '', 'ne'));
                     }
                     if (isset($this->unboundFlag[$t->name])) {
                         $b2 = $this->f->newVreg();
@@ -2128,7 +2128,8 @@ trait LowerArrays
             $join = $this->f->newBlock();
             $this->refTest($old, $ref, $plain);
             $this->start($ref);
-            $this->emit(new LirOp('st', -1, [$this->boxPayload($a, MemoryAbi::CELL_TAG_ARRAY), $this->refBoxOf($old)], 0));
+            $av = $this->boxPayload($a, MemoryAbi::CELL_TAG_ARRAY);
+            $this->boxStore($this->refBoxOf($old), $av, 'c');
             $this->br($join);
             $this->start($plain);
             $np = $this->call($this->keyed($kk, ArrayRuntime::SET, ArrayRuntime::SET_S, ArrayRuntime::SET_C), [$parent, $this->expr($base->index),
@@ -3062,7 +3063,7 @@ trait LowerArrays
                 $go = $this->f->newBlock();
                 $this->refTest($w, $ref, $go);
                 $this->start($ref);
-                $this->emit(new LirOp('mov', $this->refAddr[$fe->valueVar], [$this->refBoxOf($w)]));
+                $this->emit(new LirOp('mov', $this->refAddr[$fe->valueVar], [$this->boxValueAt($this->refBoxOf($w), 'c')]));
                 $this->start($go);
             }
         } else {
@@ -3292,7 +3293,7 @@ trait LowerArrays
         $this->cellRetain($v);
         $this->br($own);
         $this->start($own);
-        $old = $this->cellMark($this->ldw($this->boxAt($name), 0));
+        $old = $this->cellMark($this->boxLoad($this->boxAt($name), 'c'));
         $this->refPut($name, $v);
         $this->cellDrop($old);
     }

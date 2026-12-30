@@ -809,7 +809,7 @@ final class StdRuntime
                     $plain = $b->block();
                     RefRuntime::isRef($b, $w, $ref, $plain);
                     $b->at($ref);
-                    $b->ret($b->ld(RefRuntime::boxOf($b, $w), 0));
+                    $b->ret(RefRuntime::load($b, RefRuntime::boxOf($b, $w)));
                     $b->at($plain);
                 }
                 $b->ret($w);

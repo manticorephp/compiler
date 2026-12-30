@@ -580,7 +580,7 @@ trait LowerCells
         $done = $this->f->newBlock();
         $this->refTest($w, $ref, $done);
         $this->start($ref);
-        $this->emit(new LirOp('ld', $d, [$this->refBoxOf($w)], 0));
+        $this->boxLoad($this->refBoxOf($w), 'c', $d);
         $this->start($done);
         return $d;
     }
@@ -627,8 +627,8 @@ trait LowerCells
         $this->start($ref);
         $bx = $this->refBoxOf($old);
         $this->trefCheck($bx, $w);
-        $ov = $this->cellMark($this->ldw($bx, 0));
-        $this->emit(new LirOp('st', -1, [$w, $bx], 0));
+        $ov = $this->cellMark($this->boxLoad($bx, 'c'));
+        $this->boxStore($bx, $w, 'c');
         $this->cellDrop($ov);
         $this->emit(new LirOp('mov', $next, [$a]));
         $this->br($join);
@@ -2952,17 +2952,17 @@ trait LowerCells
     private function cellBaseRead(Node $base): int
     {
         if ($base instanceof LoadLocal && $this->isRef($base->name)) {
-            return $this->ldw($this->boxAt($base->name), 0);
+            return $this->boxLoad($this->boxAt($base->name), 'c');
         }
         if ($base instanceof LoadLocal) {
             return $this->local($base->name);
         }
         if ($base instanceof \Compile\Mir\ArrayAccess_) {
             $this->nestSlot = $this->elemBox($base, $base, true);
-            return $this->cellMark($this->ldw($this->nestSlot, 0));
+            return $this->cellMark($this->boxLoad($this->nestSlot, 'c'));
         }
         if ($base instanceof \Compile\Mir\StaticProp_) {
-            return $this->ldw($this->cellStaticSlot($base), 0);
+            return $this->boxLoad($this->cellStaticSlot($base), 'c');
         }
         if (!($base instanceof \Compile\Mir\PropertyAccess_)) {
             throw new \LogicException('native: cell base ' . $base->kind);
@@ -2971,7 +2971,7 @@ trait LowerCells
         if ($this->isBindable($c, $base->property)) {
             return $this->boundArrayCell($c, $base->property, $this->expr($base->object));
         }
-        return $this->ldw($this->cellPropSlot($base), 0);
+        return $this->boxLoad($this->cellPropSlot($base), 'c');
     }
 
     /** The element slot of a nested cell base {@see cellBaseRead} opened. */
@@ -2988,7 +2988,7 @@ trait LowerCells
             $go = $this->f->newBlock();
             $this->refTest($w, $ref, $go);
             $this->start($ref);
-            $this->emit(new LirOp('mov', $a, [$this->refBoxOf($w)]));
+            $this->emit(new LirOp('mov', $a, [$this->boxValueAt($this->refBoxOf($w), 'c')]));
             $this->start($go);
         }
         return $a;
@@ -3005,7 +3005,7 @@ trait LowerCells
             $go = $this->f->newBlock();
             $this->refTest($w, $ref, $go);
             $this->start($ref);
-            $this->emit(new LirOp('mov', $a, [$this->refBoxOf($w)]));
+            $this->emit(new LirOp('mov', $a, [$this->boxValueAt($this->refBoxOf($w), 'c')]));
             $this->start($go);
         }
         return $a;
@@ -3014,7 +3014,7 @@ trait LowerCells
     private function cellBaseWrite(Node $base, int $cell): void
     {
         if ($base instanceof LoadLocal && $this->isRef($base->name)) {
-            $this->emit(new LirOp('st', -1, [$cell, $this->boxAt($base->name)], 0));
+            $this->boxStore($this->boxAt($base->name), $cell, 'c');
             return;
         }
         if ($base instanceof LoadLocal) {
@@ -3022,7 +3022,7 @@ trait LowerCells
             return;
         }
         if ($base instanceof \Compile\Mir\ArrayAccess_ && $this->chainOpen !== null) {
-            $this->emit(new LirOp('st', -1, [$cell, $this->nestSlot], 0));
+            $this->boxStore($this->nestSlot, $cell, 'c');
             $st = $this->chainOpen;
             $this->chainOpen = null;
             $this->elemChainClose($st);
@@ -3033,7 +3033,7 @@ trait LowerCells
             return;
         }
         if ($base instanceof \Compile\Mir\StaticProp_) {
-            $this->emit(new LirOp('st', -1, [$cell, $this->cellStaticSlot($base)], 0));
+            $this->boxStore($this->cellStaticSlot($base), $cell, 'c');
             return;
         }
         if (!($base instanceof \Compile\Mir\PropertyAccess_)) {
@@ -3044,7 +3044,7 @@ trait LowerCells
             $this->boundArrayPut($c, $base->property, $this->expr($base->object), $cell);
             return;
         }
-        $this->emit(new LirOp('st', -1, [$cell, $this->cellPropSlot($base)], 0));
+        $this->boxStore($this->cellPropSlot($base), $cell, 'c');
     }
 
     /** `isset($cell)`: 1 unless the cell is null. */
@@ -3569,7 +3569,7 @@ trait LowerCells
         $b->at($cell);
         RefRuntime::isRef($b, $w, $ref, $done);
         $b->at($ref);
-        $b->mov($d, $b->ld(RefRuntime::boxOf($b, $w), 0));
+        $b->mov($d, RefRuntime::load($b, RefRuntime::boxOf($b, $w)));
         $b->br($done);
         $b->at($done);
         return $d;

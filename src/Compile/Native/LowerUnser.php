@@ -446,12 +446,12 @@ trait LowerUnser
                 $st = $this->f->newBlock();
                 $this->refTest($w0, $ref, $st);
                 $this->start($ref);
-                $this->emit(new LirOp('mov', $sa, [$this->refBoxOf($w0)]));
+                $this->emit(new LirOp('mov', $sa, [$this->boxValueAt($this->refBoxOf($w0), 'c')]));
                 $this->trefCheck($sa, $w);
                 $this->start($st);
             }
-            $old = $this->cellMark($this->ldw($sa, 0));
-            $this->emit(new LirOp('st', -1, [$w, $sa], 0));
+            $old = $this->cellMark($this->boxLoad($sa, 'c'));
+            $this->boxStore($sa, $w, 'c');
             $this->unserInitMark($o, $row);
             $this->cellDrop($old);
             return;

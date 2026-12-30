@@ -105,7 +105,7 @@ final class RefRuntime
             $base = $b->call('malloc', [$b->k(Program::typedBoxes() ? MemoryAbi::REF_BOX_BYTES + 8 : MemoryAbi::REF_BOX_BYTES)]);
             $b->st($b->k(MemoryAbi::REF_TAG_MAGIC), $base, 0);
             $d = $b->addi($base, -MemoryAbi::REF_MAGIC_OFFSET);
-            $b->st($v, $d, MemoryAbi::REF_VALUE_OFFSET);
+            self::store($b, $v, $d);
             $b->st($b->k(1), $d, MemoryAbi::REF_RC_OFFSET);
             $b->ret($d);
         } elseif ($name === self::RETAIN) {
@@ -154,7 +154,7 @@ final class RefRuntime
         $b->st($n, $d, MemoryAbi::REF_RC_OFFSET);
         if ($k === '_o' || $k === '_c') {
             // a box left alive may sit on a cycle (a closure capturing itself by reference): its object is a possible root
-            $b->call($k === '_o' ? CycleRuntime::ROOT_OBJ : CycleRuntime::ROOT_CELL, [$b->ld($d, MemoryAbi::REF_VALUE_OFFSET)], false);
+            $b->call($k === '_o' ? CycleRuntime::ROOT_OBJ : CycleRuntime::ROOT_CELL, [self::load($b, $d)], false);
         }
         $b->ret();
         $b->at($free);
@@ -167,7 +167,7 @@ final class RefRuntime
         $d = $b->param();
         $sym = ['' => '', '_s' => Runtime::RELEASE, '_o' => ObjectRuntime::RELEASE, '_a' => ArrayRuntime::RELEASE, '_ab' => ArrayRuntime::RELEASE_BUF, '_c' => CellRuntime::DROP][$k];
         if ($sym !== '') {
-            $b->call($sym, [$b->ld($d, MemoryAbi::REF_VALUE_OFFSET)], false);
+            $b->call($sym, [self::load($b, $d)], false);
         }
         if (Program::typedBoxes()) {
             $typed = $b->block();
@@ -314,6 +314,17 @@ final class RefRuntime
         $bx = $b->call(self::NEW, [$w]);
         $b->st($b->op('orr', $bx, $b->k(MemoryAbi::CELL_REF_TAG_BITS)), $p, 0);
         $b->ret($bx);
+    }
+
+    /** The value word of box `$box`: the one read in runtime helpers (cell class; {@see LowerRefs} owns it in lowered code). */
+    public static function load(LirBuilder $b, int $box): int
+    {
+        return $b->ld($box, MemoryAbi::REF_VALUE_OFFSET);
+    }
+
+    public static function store(LirBuilder $b, int $v, int $box): void
+    {
+        $b->st($v, $box, MemoryAbi::REF_VALUE_OFFSET);
     }
 
     /** Branch on "`$w` is a REF cell" (top 16 bits). */

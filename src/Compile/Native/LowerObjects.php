@@ -901,7 +901,7 @@ trait LowerObjects
         $done = $this->f->newBlock();
         $this->refTest($w, $ref, $done);
         $this->start($ref);
-        $this->emit(new LirOp('mov', $sa, [$this->refBoxOf($w)]));
+        $this->emit(new LirOp('mov', $sa, [$this->boxValueAt($this->refBoxOf($w), 'c')]));
         $this->start($done);
         return $sa;
     }
@@ -965,7 +965,7 @@ trait LowerObjects
     private function boundArrayCell(string $c, string $prop, int $o): int
     {
         $off = $this->plainOf($c, $prop);
-        $box = fn(): int => $this->cellMark($this->ldw($this->boundAddr($o, $off), 0));
+        $box = fn(): int => $this->cellMark($this->boxLoad($this->boundAddr($o, $off), 'c'));
         $this->lazyInit($c, $prop, $o, true);
         if (!$this->cellArraySlot($c, $prop)) {
             // (a write into an uninitialized array creates it, php)
@@ -979,7 +979,7 @@ trait LowerObjects
     {
         $off = $this->plainOf($c, $prop);
         $box = function () use ($o, $off, $cell): int {
-            $this->emit(new LirOp('st', -1, [$cell, $this->boundAddr($o, $off)], 0));
+            $this->boxStore($this->boundAddr($o, $off), $cell, 'c');
             return -1;
         };
         if (!$this->cellArraySlot($c, $prop)) {
@@ -1855,7 +1855,7 @@ trait LowerObjects
         }
         return $this->slotArms($c, $base->property, $o, fn(): int => $this->separatedSlot($o, $off), function () use ($pt, $o, $off): int {
             $sa = $this->boundAddr($o, $off);
-            $w = $this->cellMark($this->ldw($sa, 0));
+            $w = $this->cellMark($this->boxLoad($sa, 'c'));
             $old = $this->aluK('andi', $w, MemoryAbi::CELL_PAYLOAD_MASK);
             $cur = $this->f->newVreg();
             $this->emit(new LirOp('mov', $cur, [$old]));
@@ -1876,7 +1876,8 @@ trait LowerObjects
             $this->emit(new LirOp('cbr', -1, [$cur], 0, true, '', 'eq', $end->id, $do->id));
             $this->start($do);
             $this->emit(new LirOp('call', $cur, [$cur], 0, false, ArrayRuntime::COW));
-            $this->emit(new LirOp('st', -1, [$this->boxPayload($cur, MemoryAbi::CELL_TAG_ARRAY), $sa], 0));
+            $av = $this->boxPayload($cur, MemoryAbi::CELL_TAG_ARRAY);
+            $this->boxStore($sa, $av, 'c');
             $this->start($end);
             return $cur;
         }, null, 'a');
@@ -1929,7 +1930,8 @@ trait LowerObjects
             return;
         }
         $this->slotArms($c, $prop, $o, $set, function () use ($o, $off, $a): int {
-            $this->emit(new LirOp('st', -1, [$this->boxPayload($a, MemoryAbi::CELL_TAG_ARRAY), $this->boundAddr($o, $off)], 0));
+            $av = $this->boxPayload($a, MemoryAbi::CELL_TAG_ARRAY);
+            $this->boxStore($this->boundAddr($o, $off), $av, 'c');
             return -1;
         }, null, '');
     }
@@ -2879,11 +2881,11 @@ trait LowerObjects
             // then the reference's other sources (zend_assign_to_typed_prop)
             $this->trefCall(self::TREF_PROP, $v, $this->adrSym($this->trefSym($c, $n->property)));
         }
-        $this->emit(new LirOp('mov', $sa, [$this->refBoxOf($w0)]));
+        $this->emit(new LirOp('mov', $sa, [$this->boxValueAt($this->refBoxOf($w0), 'c')]));
         $this->trefCheck($sa, $v);
         $this->start($go);
-        $old = $drop !== '' ? $this->cellMark($this->ldw($sa, 0)) : -1;
-        $this->emit(new LirOp('st', -1, [$v, $sa], 0));
+        $old = $drop !== '' ? $this->cellMark($this->boxLoad($sa, 'c')) : -1;
+        $this->boxStore($sa, $v, 'c');
         $this->initMark($c, $n->property, $o);
         if ($old >= 0) {
             $this->releaseFlavor($drop, $old, $c . '::$' . $n->property);
@@ -3090,7 +3092,7 @@ trait LowerObjects
         }
         return $this->readArms($c, $n->property, $o, $raw, function () use ($n, $c, $off, $o, $extra): int {
             // the box's string, counted once more so the append copies it; the store then drops the box's own count
-            $w = $this->cellMark($this->ldw($this->boundAddr($o, $off), 0));
+            $w = $this->cellMark($this->boxLoad($this->boundAddr($o, $off), 'c'));
             $cur = $this->f->newVreg();
             $this->emit(new LirOp('mov', $cur, [$this->aluK('andi', $w, MemoryAbi::CELL_PAYLOAD_MASK)]));
             $nul = $this->f->newBlock();
@@ -5895,7 +5897,7 @@ trait LowerObjects
         $cd = $this->ct->classes[$c];
         $d = $this->f->newVreg();
         if ($pk === 'o' || $pk === 'c') {
-            $w = $this->ldw($o, $off);
+            $w = $off === 0 ? $this->boxLoad($o, 'c') : $this->ldw($o, $off);
             $this->emit(new LirOp('cset', $d, [$w, $this->kInt($pk === 'o' ? 0 : MemoryAbi::CELL_NULL)], 0, false, '', 'ne'));
         } elseif ($pk === 's') {
             // a `?string` slot holds null as Runtime::NULL_STR (or a never-written 0)

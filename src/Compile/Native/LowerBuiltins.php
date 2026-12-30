@@ -1927,7 +1927,7 @@ trait LowerBuiltins
                 $this->start($cell);
                 $this->refTest($w, $ref, $go);
                 $this->start($ref);
-                $v = $this->cellMark($this->ldw($this->refBoxOf($w), 0));
+                $v = $this->cellMark($this->boxLoad($this->refBoxOf($w), 'c'));
                 $this->cellRetain($v);
                 $this->call(RefRuntime::REL . '_c', [$this->refBoxOf($w)], '');
                 $this->emit(new LirOp('mov', $w, [$v]));
@@ -2742,7 +2742,8 @@ trait LowerBuiltins
                 $put();
             } else {
                 $this->slotArms($pc, $pa->property, $po, $put, function () use ($r, $po, $off): int {
-                    $this->emit(new LirOp('st', -1, [$this->boxPayload($r, MemoryAbi::CELL_TAG_PTR), $this->boundAddr($po, $off)], 0));
+                    $sv = $this->boxPayload($r, MemoryAbi::CELL_TAG_PTR);
+                    $this->boxStore($this->boundAddr($po, $off), $sv, 'c');
                     return -1;
                 }, null, '');
             }
