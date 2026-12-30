@@ -407,16 +407,15 @@ trait LowerImports
     {
         $cd = $this->ct->classes[$c];
         $bit = $cd->initMapBit($prop);
-        $at = $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS);
         $mask = 1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS);
         $cold = $this->f->newBlock();
         $ok = $this->f->newBlock();
-        $this->emit(new LirOp('cbr', -1, [$this->aluK('andi', $this->ldw($o, $at), $mask)], 0, true, '', 'eq', $cold->id, $ok->id));
+        $this->emit(new LirOp('cbr', -1, [$this->aluK('andi', $this->initedWord($c, $prop, $o), $mask)], 0, true, '', 'eq', $cold->id, $ok->id));
         $saved = $this->enterCold($cold);
         $recv = $this->openLocal($o, Type::obj($c));
         $this->cellDrop($this->importCall('pg', $prop, [$recv], [], Type::cell(), $recv, $this->scopeClass()));
         // (the slot it filled is what the read takes)
-        $this->raiseIf('eq', $this->aluK('andi', $this->ldw($o, $at), $mask), 0, true, 'Error', 'Typed property ' . \ltrim($cd->display(), '\\') . '::$' . $prop
+        $this->raiseIf('eq', $this->aluK('andi', $this->initedWord($c, $prop, $o), $mask), 0, true, 'Error', 'Typed property ' . \ltrim($cd->display(), '\\') . '::$' . $prop
             . ' must not be accessed before initialization');
         $this->br($ok);
         $this->cur = $saved;

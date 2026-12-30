@@ -843,6 +843,28 @@ trait LowerObjects
         return $d;
     }
 
+    /**
+     * {@see slotArms} of an access that reads the slot first: with neither bit set the init check runs, and the user code
+     * in it (a lazy ghost's initializer, `__get`) may store or bind the slot, so both bits are asked again after it.
+     */
+    private function readArms(string $c, string $prop, int $o, \Closure $raw, \Closure $box, bool $fresh, string $kind): int
+    {
+        return $this->slotArms($c, $prop, $o, $raw, $box, function () use ($c, $prop, $o, $raw, $box, $fresh, $kind): int {
+            $this->initCheck($c, $prop, $o, $fresh);
+            // (past the check, a slot with neither bit is a quiet read's zero word: `??=` over an object)
+            return $this->slotArms($c, $prop, $o, $raw, $box, fn(): int => $this->inSlotMode($c, $prop, 'set', $raw), $kind);
+        }, $kind);
+    }
+
+    /** The word whose bit says slot `$c::$prop` of `$o` holds a value: the init word, with the bound word of a bindable one. */
+    private function initedWord(string $c, string $prop, int $o): int
+    {
+        $cd = $this->ct->classes[$c];
+        $bit = $cd->initMapBit($prop);
+        $w = $this->ldw($o, $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS));
+        return $this->isBindable($c, $prop) ? $this->alu('orr', $w, $this->ldw($o, $cd->boundMapAt($bit))) : $w;
+    }
+
     private function slotArm(string $c, string $prop, string $mode, \Closure $emit, int $d, LirBlock $join): void
     {
         $r = $this->inSlotMode($c, $prop, $mode, $emit);
@@ -2482,7 +2504,7 @@ trait LowerObjects
     private function boundRead(PropertyAccess_ $n, string $c, int $off, int $o): int
     {
         $want = self::kind($n->type);
-        return $this->slotArms($c, $n->property, $o, function () use ($n, $c, $off, $o, $want): int {
+        return $this->readArms($c, $n->property, $o, function () use ($n, $c, $off, $o, $want): int {
             $pt = $this->rawType($c, $n->property);
             $pk = self::kind($pt);
             if ($want !== $pk && $want !== 'c') {
@@ -2498,7 +2520,7 @@ trait LowerObjects
                 $this->holdCellResult($bx[0]);
             }
             return $bx[0];
-        }, fn(): int => $this->propertyRead($n, $c, $off, 'c', $o, $want !== 'c'), null, $want);
+        }, fn(): int => $this->propertyRead($n, $c, $off, 'c', $o, $want !== 'c'), $this->freshObj($n->object), $want);
     }
 
     /** The slot read of {@see propertyAccess} on non-null receiver `$o`. */
@@ -2769,7 +2791,15 @@ trait LowerObjects
             if ($old >= 0) {
                 $this->releaseFlavor($drop, $old, $c . '::$' . $n->property);
             }
-            return $want === $pk ? $v : $this->boxTyped($v, $pt)[0];
+            if ($want === $pk) {
+                return $v;
+            }
+            $bx = $this->boxTyped($v, $pt)[0];
+            if ($pk === 'i') {
+                // an int past 48 bits boxes into an allocation of its own
+                $this->holdCellResult($bx);
+            }
+            return $bx;
         }, function () use ($n, $c, $off, $pt, $pk, $o, $v, $want): int {
             $w = $this->cellSlotPut($n, $c, $o, $off, $this->boxTyped($v, $pt)[0], 'cell');
             return $want === $pk ? $this->trefRead($pt, $w) : $w;
@@ -2816,7 +2846,7 @@ trait LowerObjects
         if ($byFn !== []) {
             // a declared property that is unset (php: `unset($this->p)` in the constructor for lazy init) reads through `__get`, which may initialize it.
             // ponytail: a never-initialized property some `unset()` elsewhere names takes this path too (php: Error); the result of __get is not the read's value
-            $gw = $this->aluK('andi', $this->ldw($o, $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS)), 1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS));
+            $gw = $this->aluK('andi', $this->initedWord($c, $prop, $o), 1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS));
             $lz = $this->f->newBlock();
             $ok = $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$gw], 0, true, '', 'eq', $lz->id, $ok->id));
@@ -2834,7 +2864,7 @@ trait LowerObjects
             $this->cur = $saved;
             $this->start($ok);
         }
-        $w = $this->ldw($o, $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS));
+        $w = $this->initedWord($c, $prop, $o);
         $t = $this->f->newVreg();
         $this->emit(new LirOp('andi', $t, [$w], 1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS)));
         $decl = $cd->propertyMeta[$prop]->declaringClass ?? '';
@@ -2887,7 +2917,7 @@ trait LowerObjects
         if (!$bound) {
             return $raw();
         }
-        return $this->slotArms($c, $n->property, $o, $raw, function () use ($n, $c, $off, $o, $extra): int {
+        return $this->readArms($c, $n->property, $o, $raw, function () use ($n, $c, $off, $o, $extra): int {
             // the box's string, counted once more so the append copies it; the store then drops the box's own count
             $w = $this->cellMark($this->ldw($this->boundAddr($o, $off), 0));
             $cur = $this->f->newVreg();
@@ -2901,7 +2931,7 @@ trait LowerObjects
             $this->call(Runtime::RETAIN, [$cur], '');
             $v = $this->boxPayload($this->appendParts($cur, $extra), MemoryAbi::CELL_TAG_PTR);
             return $this->aluK('andi', $this->cellSlotPut($n, $c, $o, $off, $v, 'cell'), MemoryAbi::CELL_PAYLOAD_MASK);
-        }, null, 's');
+        }, false, 's');
     }
 
     /** `$cur` (its reference consumed) with the evaluated parts ({@see propSelfAppend}) of `$extra` bytes appended. */
@@ -4152,11 +4182,7 @@ trait LowerObjects
             if ($bit < 0) {
                 $d = $this->kInt(1);
             } else {
-                $w = $this->ldw($o, $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS));
-                if ($this->isBindable($c, $prop)) {
-                    // a bound slot holds a value: its init bit is clear
-                    $w = $this->alu('orr', $w, $this->ldw($o, $cd->boundMapAt($bit)));
-                }
+                $w = $this->initedWord($c, $prop, $o);
                 $t = $this->aluK('andi', $w, 1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS));
                 $d = $this->f->newVreg();
                 $this->emit(new LirOp('cset', $d, [$t], 0, true, '', 'ne'));
@@ -5658,7 +5684,7 @@ trait LowerObjects
         }
         // (bindable: the arm tested the init bit)
         return $this->slotArms($c, $t->property, $o, fn(): int => $this->slotIssetWord($c, $o, $off, $pk, -1),
-            fn(): int => $this->slotIssetWord($c, $o, $off, 'c', -1), fn(): int => $this->kInt(0), 'i');
+            fn(): int => $this->slotIssetWord($c, $this->boundAddr($o, $off), 0, 'c', -1), fn(): int => $this->kInt(0), 'i');
     }
 
     /** {@see slotIsset} of the word at `$o + $off` of value class `$pk`; `$bit` the init bit to test (-1: none). */
