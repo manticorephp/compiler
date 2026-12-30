@@ -426,6 +426,9 @@ trait LowerExceptions
         foreach ($this->tmpV as $i => $v) {
             $key .= $this->tmpK[$i] . (string)$v . ',';
         }
+        foreach ($this->owes as $i => $_) {
+            $key .= 'o' . (string)$i . ':' . $this->postName[$i] . ':' . (string)$this->postSlot[$i] . ':' . (string)$this->postSrc[$i] . ',';
+        }
         $key .= '|' . (string)$toLoop . '-' . (string)\count($this->loopCur) . '|';
         /** @var int[] $chain pending finally entries a throw from here chains under it */
         $chain = [];
@@ -451,6 +454,9 @@ trait LowerExceptions
         $this->emit(new LirOp('takeexc', $x));
         $savedMerge = $this->mergeX;
         $this->mergeX = $x;
+        foreach (\array_reverse(\array_keys($this->owes)) as $i) {
+            $this->dropOwed($i);
+        }
         for ($i = \count($this->tmpV) - 1; $i >= 0; $i--) {
             $this->releaseKind($this->tmpK[$i], $this->tmpV[$i]);
         }

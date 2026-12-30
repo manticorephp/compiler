@@ -83,6 +83,7 @@ trait LowerRefs
         $this->postSrc = [];
         $this->postPt = [];
         $this->postNull = [];
+        $this->owes = [];
         $this->postOpt = [];
         $this->paramBoxes = [];
     }
@@ -91,6 +92,12 @@ trait LowerRefs
     {
         return $this->callees[$name] ?? null;
     }
+
+    /**
+     * @var array<int, bool> post entries that own a count (a held box or receiver, a temp, a conversion's scratch): a
+     * throw edge before {@see refLoadBack} gives them back in its pad ({@see dropOwed})
+     */
+    private array $owes = [];
 
     /** One owed copy-back: an S local (`$name`) or a conversion (`$name` = '', {@see refConvert}). */
     private function postPush(string $name, int $slot, bool $elem, int $src = -1, ?Type $pt = null, int $null = -1): void
@@ -101,6 +108,34 @@ trait LowerRefs
         $this->postSrc[] = $src;
         $this->postPt[] = $pt ?? Type::unknown();
         $this->postNull[] = $null;
+        if ($name === '' || $name === self::DYN_BACK || \str_starts_with($name, self::BOX_BACK) || \str_starts_with($name, '__bd') || \str_starts_with($name, '__bk')) {
+            $this->owes[\count($this->postName) - 1] = true;
+        }
+    }
+
+    /** Give back what post entry `$i` owns, writing nothing back. */
+    private function dropOwed(int $i): void
+    {
+        $name = $this->postName[$i];
+        if ($name === '') {
+            $k = self::kind($this->postPt[$i]);
+            if ($k !== 'i' && $k !== 'f') {
+                $this->owed($i, fn() => $this->releaseKind($k, $this->ldw($this->fslot($this->postSlot[$i]), 0)));
+            }
+            return;
+        }
+        if (\str_starts_with($name, self::BOX_BACK)) {
+            $this->call((string)RefRuntime::relFor('cell'), [$this->postSrc[$i]], '');
+            return;
+        }
+        $v = $this->ldw($this->fslot($this->postSlot[$i]), 0);
+        if ($name === self::DYN_BACK) {
+            $this->call((string)RefRuntime::relFor('cell'), [$v], '');
+        } elseif (isset($this->bkRel[$name])) {
+            $this->call($this->bkRel[$name], [$v], '');
+        } else {
+            $this->releaseKind($this->localKind[$name], $v);
+        }
     }
 
     /**
@@ -1582,7 +1617,10 @@ trait LowerRefs
     private function captureArg(Node $x): LoadLocal
     {
         $k = self::kind($x->type);
+        $outer = $this->boxHold;
+        $this->boxHold = -1;
         $v = $this->expr($x);
+        $this->boxHold = $outer;
         if ($k === 'o' ? !$this->freshObj($x) : ($k === 's' && !$this->freshStr($x))) {
             $this->call($k === 'o' ? ObjectRuntime::RETAIN : Runtime::RETAIN, [$v], '');
         } elseif ($k === 'c' && !\in_array($x->kind, [Node::KIND_CALL, Node::KIND_METHOD_CALL, Node::KIND_STATIC_CALL, Node::KIND_INVOKE], true)) {
@@ -2300,7 +2338,11 @@ trait LowerRefs
 
     private function refArg(Param $p, Node $a, ?FunctionDef $ctx = null, int $pi = 0, int $line = 0): int
     {
+        // (a by-reference argument nested in another's receiver or name holds its own box only)
+        $outer = $this->boxHold;
+        $this->boxHold = -1;
         $addr = $this->refArgAddr($p, $a, $ctx, $pi, $line);
+        $this->boxHold = $outer;
         if ($ctx === null || self::kind($a->type) !== 'c' || !isset(self::$cellArrayRef[$ctx->name . ':' . $p->name])) {
             return $addr;
         }
@@ -2342,21 +2384,8 @@ trait LowerRefs
     private function inPlaceArg(\Compile\Mir\PropertyAccess_ $root, string $c, Param $p, FunctionDef $ctx, int $pi, int $line): int
     {
         $prop = $root->property;
-        $rest = $this->refRest;
         $o = $this->expr($root->object);
         $this->nullGuard($root->object, $o, 'Attempt to modify property "' . $prop . '" on null');
-        if (!self::plainArgs($rest)) {
-            // (their code may drop the receiver)
-            $this->call(ObjectRuntime::RETAIN, [$o], '');
-            $tmp = '__bd' . (string)$this->biTmp++;
-            $this->localKind[$tmp] = 'o';
-            $this->emit(new LirOp('mov', $this->local($tmp), [$o]));
-            $slot = $this->slotTop++;
-            $this->f->frameSlots = \max($this->f->frameSlots, $this->slotTop);
-            $this->emit(new LirOp('st', -1, [$o, $this->fslot($slot)], 0));
-            $this->postPush($tmp, $slot, false);
-            $o = $this->local($tmp);
-        }
         $addr = $this->f->newVreg();
         $this->refLate = function () use ($addr, $o, $c, $prop, $p, $ctx, $pi, $line): void {
             $this->emit(new LirOp('mov', $addr, [$this->inPlaceAddr($o, $c, $prop, $p, $ctx, $pi, $line)]));
@@ -2448,9 +2477,6 @@ trait LowerRefs
      */
     private function heldAddr(\Closure $addr): int
     {
-        if (!Program::$refCells) {
-            return $addr();
-        }
         $tmp = '__bk' . (string)$this->biTmp++;
         $this->localKind[$tmp] = 'i';
         $this->locals[$tmp] = $this->f->newVreg();
@@ -2510,7 +2536,7 @@ trait LowerRefs
             }
             return $addr;
         }
-        if ($root instanceof \Compile\Mir\PropertyAccess_ && (($ok = self::kind($root->object->type)) === 'o' || $ok === 'c' && $root->object instanceof LoadLocal)
+        if ($root instanceof \Compile\Mir\PropertyAccess_ && (($ok = self::kind($root->object->type)) === 'o' || $ok === 'c')
             && !($root->object instanceof LoadLocal && $root->object->name === 'this')) {
             // the receiver rides a temp holding a count until the call returns: the callee may replace `$l->a`, or the
             // local itself (passed by reference too, a global), and must not free the slot it writes through
@@ -3307,7 +3333,11 @@ trait LowerRefs
         }
         $land = $this->f->newBlock();
         $cont = $this->f->newBlock();
+        // (the landing gives this call's counts back itself: its pad holds the outer calls' alone)
+        $owes = $this->owes;
+        $this->owes = \array_filter($owes, static fn(int $i): bool => $i < $mark, \ARRAY_FILTER_USE_KEY);
         $pad = $this->pad($live);
+        $this->owes = $owes;
         $this->emit(new LirOp('chkexc', -1, [], 0, false, '', '', $land->id, $cont->id));
         $saved = $this->enterCold($land);
         if ($this->helperMayThrow(CellRuntime::DROP)) {
@@ -3356,9 +3386,12 @@ trait LowerRefs
     private function refLoadBack(int $mark, bool $normal = false): void
     {
         $n = \count($this->postName);
+        // (restored below: a multi-arm call emits this once an arm; an entry leaves the set where its count is given back)
+        $owes = $this->owes;
         // conversions first: they write into an S local's slot, which the copy-backs below then read
         for ($i = $n - 1; $i >= $mark; $i--) {
             if ($this->postName[$i] === '') {
+                unset($this->owes[$i]);
                 $this->owed($i, fn() => $this->refConvertBack($i));
             }
         }
@@ -3371,6 +3404,7 @@ trait LowerRefs
                 // ({@see refArg}: a typed local through a temp box) its value back, the box given back
                 $ll = new LoadLocal(\substr($name, \strlen(self::BOX_BACK)), $this->postPt[$i]);
                 $this->dynWriteBack([[$ll, $this->postSrc[$i], $this->isRef($ll->name) ? -2 : -1]], !$normal);
+                unset($this->owes[$i]);
                 $this->call((string)RefRuntime::relFor('cell'), [$this->postSrc[$i]], '');
                 continue;
             }
@@ -3386,6 +3420,7 @@ trait LowerRefs
                 if ($x >= 0) { $this->emit(new LirOp('takeexc', $x)); }
                 $this->emit(new LirOp('mov', $this->local($tv), [$this->cellElemRead($this->boxLoad($box, 'c'))]));
                 $this->expr($store);
+                unset($this->owes[$i]);
                 $this->call((string)RefRuntime::relFor('cell'), [$box], '');
                 if ($x >= 0) { $this->emit(new LirOp('setexc', -1, [$x])); }
                 $this->br($done);
@@ -3412,6 +3447,9 @@ trait LowerRefs
                 }
                 continue;
             }
+            if (isset($this->owes[$i])) {
+                continue;
+            }
             $fs = $this->fslot($this->postSlot[$i]);
             $this->emit(new LirOp($this->localKind[$name] === 'f' ? 'ldf' : 'ld', $this->locals[$name], [$fs], 0));
             $pt = $this->postPt[$i];
@@ -3429,14 +3467,18 @@ trait LowerRefs
             } elseif ($normal && $pt->isArray() && $pt->element !== null) {
                 $this->cellHintBack($fs, $pt, $this->locals[$name]);
             }
-            if (isset($this->bkRel[$name])) {
-                // the box of an omitted by-ref default the callee keeps: the caller's count
-                $this->call($this->bkRel[$name], [$this->locals[$name]], '');
-            } elseif (\str_starts_with($name, '__bd')) {
-                // the omitted by-ref's temp ({@see refArg}): what the callee left in it is dropped
-                $this->releaseKind($this->localKind[$name], $this->locals[$name]);
+        }
+        // held boxes, receivers and temps last: the write-backs above go into them
+        for ($i = $mark; $i < $n; $i++) {
+            if (isset($this->owes[$i])) {
+                $name = $this->postName[$i];
+                if (\str_starts_with($name, '__bd') || \str_starts_with($name, '__bk')) {
+                    unset($this->owes[$i]);
+                    $this->dropOwed($i);
+                }
             }
         }
+        $this->owes = $owes;
     }
 
     /** The array at `*$addr` (in `$l` when the caller already loaded it): CELL-hinted → converted to `$t`, stored back. */
@@ -3472,6 +3514,7 @@ trait LowerRefs
         \array_splice($this->postSrc, $mark);
         \array_splice($this->postPt, $mark);
         \array_splice($this->postNull, $mark);
+        $this->owes = \array_filter($this->owes, static fn(int $i): bool => $i < $mark, \ARRAY_FILTER_USE_KEY);
         $this->slotTop = $top;
     }
 }
