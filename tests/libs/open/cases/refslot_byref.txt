@@ -1,0 +1,27 @@
+<?php
+namespace L;
+class Q { public int $n = 1; public array $xs = [3, 1, 2]; public string $s = 'a'; }
+function twice(int &$x): void { $x *= 2; }
+function hook(mixed &$x, Q $q): void { $r = &$q->n; $r = 10; $x++; echo $q->n, "\n"; }
+function grab(Q $q, array &$keep): int { $keep[] = &$q->n; return 5; }
+function tail(Q $q, array &$keep): string { $keep[] = &$q->s; return 'z'; }
+---
+<?php
+$q = new L\Q; L\twice($q->n); echo $q->n, "\n"; L\hook($q->n, $q); echo $q->n, "\n";
+$k = []; $w = new L\Q; $w->n = L\grab($w, $k); echo $w->n, $k[0], "\n";
+$w2 = new L\Q; $w2->n += L\grab($w2, $k); echo $w2->n, $k[1], "\n";
+$w3 = new L\Q; $w3->s .= L\tail($w3, $k); echo $w3->s, $k[2], "\n";
+$a = new L\Q; sort($a->xs); echo implode(',', $a->xs), "\n"; $e = &$a->xs[0]; $e = 9; echo implode(',', $a->xs), "\n"; unset($e);
+foreach ($a->xs as &$x) { $x *= 2; } unset($x); echo implode(',', $a->xs), "\n";
+$b = new L\Q; $v = [7]; $b->n = &$v[0]; $b->n++; echo $v[0], $b->n, "\n";
+---
+2
+11
+11
+55
+66
+azaz
+1,2,3
+9,2,3
+18,4,6
+88

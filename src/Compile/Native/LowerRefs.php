@@ -83,6 +83,7 @@ trait LowerRefs
         $this->postSrc = [];
         $this->postPt = [];
         $this->postNull = [];
+        $this->postOpt = [];
         $this->paramBoxes = [];
     }
 
@@ -480,9 +481,15 @@ trait LowerRefs
         $this->call(self::symbol(self::TREF_BIND), [$bx, $rec], '');
         $this->checkExc($this->stmtLive);
         $this->truncTmp($mark);
+        $bound = $this->isBindable($c, $p);
+        if ($bound) {
+            $this->bindSlot($c, $p, $o, false);
+        }
         $old = $this->ldw($o, $off);
         $this->emit(new LirOp('st', -1, [$v, $o], $off));
-        $this->initMark($c, $p, $o);
+        if (!$bound) {
+            $this->initMark($c, $p, $o);
+        }
         $this->call(RefRuntime::T_ADD, [$bx, $rec], '');
         $this->call(RefRuntime::T_DROP, [$old, $rec], '');
     }
@@ -582,7 +589,7 @@ trait LowerRefs
     /** `$x` ⇄ `$y` alias pairs agree on one value class (the box holds one representation, never converted). */
     /**
      * A reference to (or by-ref argument of) typed property `$prop`, maybe uninitialized: php binds a nullable one
-     * (its null), refuses any other ({@see initCheck}).
+     * (its null), refuses any other ({@see initCheck}). It reads the init bit alone: of a bindable slot only while unbound.
      */
     private function refInit(string $c, string $prop, int $o): void
     {
@@ -1092,7 +1099,7 @@ trait LowerRefs
             $cell = false;
         } elseif ($s instanceof \Compile\Mir\PropertyAccess_) {
             $w = $this->ldw($this->propSlotAddr($s, $at), 0);
-            $cell = self::kind($this->slotType($this->objClass($s->object), $s->property)) === 'c';
+            $cell = self::kind($this->refSlotType($this->objClass($s->object), $s->property)) === 'c';
         } else {
             $k = self::kind($s->type);
             $w = $this->ldw($this->staticBox($s, $k, $at), 0);
@@ -1284,7 +1291,19 @@ trait LowerRefs
         $top = $this->slotTop;
         $fs = -1;
         $name = '';
-        if ($root instanceof \Compile\Mir\PropertyAccess_) {
+        /** @var array{0: string, 1: string, 2: int, 3: int}|array{} $put */
+        $put = [];
+        if ($open && $root instanceof \Compile\Mir\PropertyAccess_ && self::kind($root->object->type) === 'o' && !$this->freshObj($root->object)
+            && $this->isBindable($pc = $this->objClass($root->object), $root->property) && $this->hookFn($root->object->type, $root->property, 'get') === ''
+            && $this->hookFn($root->object->type, $root->property, 'set') === '') {
+            // a write takes no reference: the slot stays raw, its array rides in a frame slot as a cell until written back
+            $po = $this->expr($root->object);
+            $this->nullGuard($root->object, $po, 'Attempt to modify property "' . $root->property . '" on null');
+            $put = [$pc, $root->property, $po, $this->slotTop++];
+            $this->f->frameSlots = \max($this->f->frameSlots, $this->slotTop);
+            $e = $this->fslot($put[3]);
+            $this->emit(new LirOp('st', -1, [$this->boundArrayCell($pc, $root->property, $po), $e], 0));
+        } elseif ($root instanceof \Compile\Mir\PropertyAccess_) {
             // a property: its slot (a cell slot holding a REF: the box's value word); a cell slot's array is separated below
             $e = $this->propSlotAddr($root, $at);
         } elseif ($root instanceof \Compile\Mir\StaticProp_) {
@@ -1340,10 +1359,10 @@ trait LowerRefs
             $this->stamp($this->ldw($e, 0), MemoryAbi::ARRAY_ELEM_HINT_CELL);
         }
         if ($open) {
-            $this->chainOpen = [$backs, $fs, $name, $top];
+            $this->chainOpen = [$backs, $fs, $name, $top, $put];
             return $e;
         }
-        $this->elemChainClose([$backs, $fs, $name, $top]);
+        $this->elemChainClose([$backs, $fs, $name, $top, []]);
         return $box;
     }
 
@@ -1373,14 +1392,14 @@ trait LowerRefs
                 || ($cd->propHooks[$prop] ?? null) !== null || ($meta !== null && !$this->visibleFrom($meta->visibility, $meta->declaringClass))) {
                 return 'no';
             }
-            return 'slot:' . (string)$cd->propertyOffset($prop) . ':' . $this->slotType($cls, $prop)->toString() . (isset(Program::$tref[$cls . '::' . $prop]) ? ':t' : '');
+            return 'slot:' . (string)$cd->propertyOffset($prop) . ':' . $this->refSlotType($cls, $prop)->toString() . (isset(Program::$tref[$cls . '::' . $prop]) ? ':t' : '');
         };
         return $this->cellObjSwitch($this->cellOf($root->object), 'i', $key, function (string $cls, Node $recv, int $cid) use ($key, $prop, $levels, $at): int {
             if ($key($cls) === 'no') {
                 $this->raiseClassMsg($cid, 'Cannot pass property ', '::$' . $prop . ' by reference');
                 return $this->kInt(0);
             }
-            $cur = new \Compile\Mir\PropertyAccess_($recv, $prop, $this->slotType($cls, $prop));
+            $cur = new \Compile\Mir\PropertyAccess_($recv, $prop, $this->refSlotType($cls, $prop));
             foreach ($levels as $l) {
                 $c = clone $l;
                 $c->array = $cur;
@@ -1390,23 +1409,26 @@ trait LowerRefs
         }, null, 'Attempt to modify property "' . $prop . '" on ');
     }
 
-    /** @var array{0: int[][], 1: int, 2: string, 3: int}|null the walk {@see elemBox} left open for a write through its slot */
+    /** @var array{0: int[][], 1: int, 2: string, 3: int, 4: array}|null the walk {@see elemBox} left open for a write through its slot */
     private ?array $chainOpen = null;
 
     /**
      * Close an {@see elemBox} walk: every level separated out of a cell is boxed back into it (innermost first), a
-     * V / S root local takes back its frame slot.
-     * @param array{0: int[][], 1: int, 2: string, 3: int} $st
+     * V / S root local takes back its frame slot, a bindable property (`[class, property, object, frame slot]`) its array.
+     * @param array{0: int[][], 1: int, 2: string, 3: int, 4: array} $st
      */
     private function elemChainClose(array $st): void
     {
-        [$backs, $fs, $name, $top] = $st;
+        [$backs, $fs, $name, $top, $put] = $st;
         for ($i = \count($backs) - 1; $i >= 0; $i--) {
             [$cs, $s2] = $backs[$i];
             $this->emit(new LirOp('st', -1, [$this->boxPayload($this->ldw($this->fslot($s2), 0), MemoryAbi::CELL_TAG_ARRAY), $cs], 0));
         }
         if ($fs >= 0) {
             $this->emit(new LirOp('ld', $this->locals[$name], [$fs], 0));
+        }
+        if ($put !== []) {
+            $this->boundArrayPut($put[0], $put[1], $put[2], $this->cellMark($this->ldw($this->fslot($put[3]), 0)));
         }
         $this->slotTop = $top;
     }
@@ -1434,7 +1456,7 @@ trait LowerRefs
             if ($cd->propertyOffset($prop) < 0) {
                 continue;
             }
-            $sk = self::kind($this->slotType((string)$cls, $prop));
+            $sk = self::kind($this->refSlotType((string)$cls, $prop));
             $own = $own || $sk === $k;
             $cell = $cell || $sk === 'c';
         }
@@ -1522,13 +1544,13 @@ trait LowerRefs
             if ($ro || $hooked) {
                 // (the guards raised for a receiver that has it)
                 $this->br($copy);
-            } elseif (self::kind($this->slotType($cls, $prop)) !== 'c'
+            } elseif (self::kind($this->refSlotType($cls, $prop)) !== 'c'
                 || ($meta !== null && !$this->visibleFrom($meta->visibility, $meta->declaringClass))) {
                 // (a name not visible here raises in the copy's read)
                 $this->br($copy);
             } else {
                 $pa = new \Compile\Mir\PropertyAccess_($n->object, $prop, Type::cell());
-                $this->emit(new LirOp('mov', $d, [$keeps ? $this->propBox($pa, $n) : $this->propSlotAddr($pa, $n)]));
+                $this->emit(new LirOp('mov', $d, [$keeps || $this->isBindable($cls, $prop) ? $this->propBox($pa, $n) : $this->propSlotAddr($pa, $n)]));
                 $this->br($join);
             }
             $this->start($next);
@@ -1574,13 +1596,14 @@ trait LowerRefs
             $key = function (string $cls) use ($prop, $k): string {
                 $cd = $this->ct->classes[$cls];
                 $meta = $cd->propertyMeta[$prop] ?? null;
+                $bound = $this->isBindable($cls, $prop);
                 if ($cd->propertyOffset($prop) < 0 || $cd->propertyWidth($prop) !== 8 || ($cd->propertyReadonly[$prop] ?? false)
-                    || ($cd->propHooks[$prop] ?? null) !== null || isset(Program::$tref[$cls . '::' . $prop])
-                    || self::kind($this->slotType($cls, $prop)) !== $k
+                    || ($cd->propHooks[$prop] ?? null) !== null || (isset(Program::$tref[$cls . '::' . $prop]) && !$bound)
+                    || self::kind($this->refSlotType($cls, $prop)) !== $k
                     || ($meta !== null && !$this->visibleFrom($meta->visibility, $meta->declaringClass))) {
                     return 'no';
                 }
-                return 'slot:' . (string)$cd->propertyOffset($prop);
+                return 'slot:' . (string)$cd->propertyOffset($prop) . ($bound ? ':' . $this->trefSym($cls, $prop) : '');
             };
             // a typed-element array slot into an erased array param: the buffer the callee leaves CELL-hinted is converted
             // back after the call (PROP_BACK, as for a typed receiver) — by one class, so every class answering the name
@@ -1623,6 +1646,10 @@ trait LowerRefs
                     $this->emit(new LirOp('st', -1, [$this->kInt($backIdx[$this->slotType($cls, $prop)->toString()] + 1), $selFs], 0));
                 }
                 $o = $this->expr($recv);
+                if ($this->isBindable($cls, $prop)) {
+                    // (the callee may keep it, or bind the slot itself: its box)
+                    return $this->slotBox($cls, $prop, $o);
+                }
                 $this->refInit($cls, $prop, $o);
                 $a = $this->f->newVreg();
                 $this->emit(new LirOp('addi', $a, [$o], $this->slotOf($cls, $prop), true));
@@ -1649,7 +1676,7 @@ trait LowerRefs
             $this->reject('reference to property ' . $p->property . ' of ' . $obj->kind, $at->kind);
         }
         $c = $this->objClass($obj);
-        $pk = self::kind($this->slotType($c, $p->property));
+        $pk = self::kind($this->refSlotType($c, $p->property));
         for ($x = $c; $x !== '' && $this->ct->has($x); $x = $this->ct->classes[$x]->parent) {
             if ($this->ct->classes[$x]->propertyReadonly[$p->property] ?? false) {
                 $this->reject('reference to readonly property ' . $p->property, $at->kind);
@@ -1660,9 +1687,7 @@ trait LowerRefs
         }
         $o = $this->expr($obj);
         $this->nullGuard($obj, $o, 'Attempt to modify property "' . $p->property . '" on null');
-        $this->refInit($c, $p->property, $o);
-        $a = $this->f->newVreg();
-        $this->emit(new LirOp('addi', $a, [$o], $this->slotOf($c, $p->property), true));
+        $a = $this->slotRef($c, $p->property, $o);
         if ($pk === 'c') {
             $this->slotDeref($a);
         }
@@ -1718,19 +1743,34 @@ trait LowerRefs
             return $this->bagBox($p);
         }
         $c = $this->objClass($obj);
-        if (self::kind($this->slotType($c, $p->property)) !== 'c') {
+        if (self::kind($this->refSlotType($c, $p->property)) !== 'c') {
             $this->reject('reference to typed property ' . $c . '::$' . $p->property, $this->slotType($c, $p->property)->toString());
         }
         $o = $this->expr($obj);
         $this->nullGuard($obj, $o, 'Attempt to modify property "' . $p->property . '" on null');
-        $this->refInit($c, $p->property, $o);
-        $a = $this->f->newVreg();
-        $this->emit(new LirOp('addi', $a, [$o], $this->slotOf($c, $p->property), true));
-        if (isset(Program::$tref[$c . '::' . $p->property])) {
-            // a typed slot: a new box carries the slot's type source (§10)
-            return $this->call(RefRuntime::T_SLOT, [$a, $this->adrSym($this->trefSym($c, $p->property))], 'i');
+        return $this->slotBox($c, $p->property, $o);
+    }
+
+    /** The address of slot `$c::$prop` of `$o` for a reference to it; a bindable one is bound: a cell from here on. */
+    private function slotRef(string $c, string $prop, int $o): int
+    {
+        if ($this->isBindable($c, $prop)) {
+            $this->bindSlot($c, $prop, $o);
+        } else {
+            $this->refInit($c, $prop, $o);
         }
-        return $this->call(RefRuntime::SLOT_BOX, [$a], 'i');
+        $a = $this->f->newVreg();
+        $this->emit(new LirOp('addi', $a, [$o], $this->plainOf($c, $prop), true));
+        return $a;
+    }
+
+    /** The box of cell slot `$c::$prop` of `$o`, promoted in place; a typed slot's new box carries its type source (§10). */
+    private function slotBox(string $c, string $prop, int $o): int
+    {
+        $a = $this->slotRef($c, $prop, $o);
+        return isset(Program::$tref[$c . '::' . $prop])
+            ? $this->call(RefRuntime::T_SLOT, [$a, $this->adrSym($this->trefSym($c, $prop))], 'i')
+            : $this->call(RefRuntime::SLOT_BOX, [$a], 'i');
     }
 
     /**
@@ -1763,7 +1803,7 @@ trait LowerRefs
                         $arm = 'Indirect modification of ' . $at . ' is not allowed';
                     } elseif (\Compile\Mir\Passes\VivifyRefArgs::bindsArray($this->ct->classes, $cd, (string)$p)) {
                         $arm = 's';
-                        if ($cd->propertyWidth($p) !== 8 || self::kind($this->slotType($k, $p)) !== 'c') {
+                        if ($cd->propertyWidth($p) !== 8 || self::kind($this->refSlotType($k, $p)) !== 'c') {
                             $this->reject('reference to property ' . $at . ' by a computed name', $this->slotType($k, $p)->toString());
                         }
                     }
@@ -1793,12 +1833,7 @@ trait LowerRefs
                 $this->strIsLit($nm, $cd->propDisplayName($p), $hit, $next);
                 $this->start($hit);
                 if ($arm === 's') {
-                    $this->refInit($k, $p, $o);
-                    $a = $this->f->newVreg();
-                    $this->emit(new LirOp('addi', $a, [$o], $this->slotOf($k, $p), true));
-                    $b = isset(Program::$tref[$k . '::' . $p])
-                        ? $this->call(RefRuntime::T_SLOT, [$a, $this->adrSym($this->trefSym($k, $p))], 'i')
-                        : $this->call(RefRuntime::SLOT_BOX, [$a], 'i');
+                    $b = $this->slotBox($k, $p, $o);
                     $this->call(RefRuntime::RETAIN, [$b], '');
                     $this->emit(new LirOp('mov', $d, [$b]));
                 } else {
@@ -1885,7 +1920,7 @@ trait LowerRefs
             $cd = $this->ct->classes[$cls];
             $meta = $cd->propertyMeta[$prop] ?? null;
             if ($cd->propertyOffset($prop) < 0 || $cd->propertyWidth($prop) !== 8 || ($cd->propertyReadonly[$prop] ?? false)
-                || ($cd->propHooks[$prop] ?? null) !== null || self::kind($this->slotType($cls, $prop)) !== 'c'
+                || ($cd->propHooks[$prop] ?? null) !== null || self::kind($this->refSlotType($cls, $prop)) !== 'c'
                 || ($meta !== null && !$this->visibleFrom($meta->visibility, $meta->declaringClass))) {
                 return 'no';
             }
@@ -1898,12 +1933,7 @@ trait LowerRefs
                 return $this->boxPayload($this->call(RefRuntime::NEW, [$c], 'i'), MemoryAbi::CELL_TAG_REF);
             }
             $o = $this->expr($recv);
-            $this->refInit($cls, $prop, $o);
-            $a = $this->f->newVreg();
-            $this->emit(new LirOp('addi', $a, [$o], $this->slotOf($cls, $prop), true));
-            $box = isset(Program::$tref[$cls . '::' . $prop])
-                ? $this->call(RefRuntime::T_SLOT, [$a, $this->adrSym($this->trefSym($cls, $prop))], 'i')
-                : $this->call(RefRuntime::SLOT_BOX, [$a], 'i');
+            $box = $this->slotBox($cls, $prop, $o);
             $this->call(RefRuntime::RETAIN, [$box], '');
             return $this->boxPayload($box, MemoryAbi::CELL_TAG_REF);
         }, null, 'Attempt to modify property "' . $prop . '" on ');
@@ -2203,6 +2233,42 @@ trait LowerRefs
         return $addr;
     }
 
+    /** Builtins with an array by reference that run no user code and keep no reference: an unbound slot goes in as it is. */
+    private const IN_PLACE = ['array_push'];
+    /** @var array<int, bool> a {@see postSrc} vreg that is 0 when the entry owes nothing ({@see inPlaceArg}) */
+    private array $postOpt = [];
+
+    /**
+     * Array property `$root` of bindable slot `$c::$prop` handed to an {@see IN_PLACE} builtin: the slot's address while it is
+     * raw, once bound a scratch converted from and back into its box. Each arm's conversion after the call tests its source.
+     */
+    private function inPlaceArg(\Compile\Mir\PropertyAccess_ $root, string $c, Param $p, FunctionDef $ctx, int $pi, int $line): int
+    {
+        $prop = $root->property;
+        $o = $this->expr($root->object);
+        $this->nullGuard($root->object, $o, 'Attempt to modify property "' . $prop . '" on null');
+        $off = $this->plainOf($c, $prop);
+        $raw = $this->f->newVreg();
+        $src = $this->f->newVreg();
+        $this->emit(new LirOp('const', $raw, [], 0));
+        $this->emit(new LirOp('const', $src, [], 0));
+        $this->postOpt[$raw] = $this->postOpt[$src] = true;
+        $pt = $this->rawType($c, $prop);
+        if (self::typedElems($pt) && !self::typedElems($p->type)) {
+            $this->postPush(self::PROP_BACK, -1, false, $raw, $pt);
+        }
+        return $this->slotArms($c, $prop, $o, function () use ($c, $prop, $o, $off, $raw): int {
+            if (!$this->slotSettled($c, $prop)) {
+                $this->refInit($c, $prop, $o);
+            }
+            $this->emit(new LirOp('addi', $raw, [$o], $off, true));
+            return $raw;
+        }, function () use ($o, $off, $src, $p, $ctx, $pi, $line): int {
+            $this->emit(new LirOp('mov', $src, [$this->boundAddr($o, $off)]));
+            return $this->refConvert($src, $p, $ctx, $pi, $line);
+        }, null, 'i');
+    }
+
     private function refArgAddr(Param $p, Node $a, ?FunctionDef $ctx, int $pi, int $line): int
     {
         $pk = self::kind($p->type);
@@ -2342,6 +2408,10 @@ trait LowerRefs
                 // a typed scalar property bound by reference to a param of another scalar type: php refuses the
                 // binding (no coercion through a typed reference), the boundary's TypeError naming the value's type
                 return $this->refTypeRefused($root, $p, $ctx, $pi, $line);
+            }
+            if ($pk === 'a' && $ctx !== null && $ctx->isPrelude && \in_array(\explode('$', $ctx->name)[0], self::IN_PLACE, true) && self::kind($root->object->type) === 'o'
+                && $this->isBindable($bc = $this->objClass($root->object), $root->property)) {
+                return $this->inPlaceArg($root, $bc, $p, $ctx, $pi, $line);
             }
             if (isset(Program::$tref[($root->object->type->class ?? '') . '::' . $root->property])) {
                 // a typed slot stored as a cell (§10): its box, whose type sources check the callee's stores; a typed
@@ -3079,13 +3149,29 @@ trait LowerRefs
         $this->refCopyBack($mark, $top);
     }
 
+    /** Emit post-call entry `$i`'s conversion, under a test of its source when that may be 0 ({@see postOpt}). */
+    private function owed(int $i, \Closure $emit): void
+    {
+        if (!isset($this->postOpt[$this->postSrc[$i]])) {
+            $emit();
+            return;
+        }
+        $do = $this->f->newBlock();
+        $done = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$this->postSrc[$i]], 0, true, '', 'eq', $done->id, $do->id));
+        $this->start($do);
+        $emit();
+        $this->br($done);
+        $this->start($done);
+    }
+
     private function refLoadBack(int $mark, bool $normal = false): void
     {
         $n = \count($this->postName);
         // conversions first: they write into an S local's slot, which the copy-backs below then read
         for ($i = $n - 1; $i >= $mark; $i--) {
             if ($this->postName[$i] === '') {
-                $this->refConvertBack($i);
+                $this->owed($i, fn() => $this->refConvertBack($i));
             }
         }
         for ($i = $mark; $i < $n; $i++) {
@@ -3120,7 +3206,7 @@ trait LowerRefs
             }
             if ($name === self::PROP_BACK) {
                 if ($normal) {
-                    $this->cellHintBack($this->postSrc[$i], $this->postPt[$i]);
+                    $this->owed($i, fn() => $this->cellHintBack($this->postSrc[$i], $this->postPt[$i]));
                 }
                 continue;
             }

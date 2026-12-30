@@ -749,7 +749,7 @@ trait LowerObjects
         return isset(Program::$bindable[$c . '::' . $prop]);
     }
 
-    /** The type of bindable slot `$c::$prop` while unbound: its own; from the hint only when the `&` scan made it a cell. */
+    /** The type of bindable slot `$c::$prop` while unbound: its own, or the one it had before the `&` scan made it a cell. */
     private function rawType(string $c, string $prop): Type
     {
         $t = $this->declSlotType($c, $prop);
@@ -757,8 +757,8 @@ trait LowerObjects
             return $t;
         }
         $decl = $this->ct->classes[$c]->propertyMeta[$prop]->declaringClass ?? '';
-        // (a `?int` / `?array` is a cell by its own type: the hint without its `?` would lose the null)
-        return isset($this->module->refRetypedProps[($decl !== '' ? $decl : $c) . '::' . $prop]) ? ($this->trefDeclType($c, $prop) ?? $t) : $t;
+        $was = $this->module->refRetypedProps[($decl !== '' ? $decl : $c) . '::' . $prop] ?? null;
+        return $was === null || $was->kind === Type::KIND_UNION ? $t : $this->declSlotType($c, $prop, $was);
     }
 
     /**
@@ -801,6 +801,12 @@ trait LowerObjects
     private function plainType(string $c, string $prop): Type
     {
         return $this->inSlotMode($c, $prop, 'raw', fn(): Type => $this->slotType($c, $prop));
+    }
+
+    /** {@see slotType} of the slot as a reference site sees it: a bindable one is bound first ({@see bindSlot}), so a cell. */
+    private function refSlotType(string $c, string $prop): Type
+    {
+        return $this->inSlotMode($c, $prop, 'box', fn(): Type => $this->slotType($c, $prop));
     }
 
     /** {@see slotOf} for the same sites. */
@@ -897,6 +903,93 @@ trait LowerObjects
         return $sa;
     }
 
+    /**
+     * Bind bindable slot `$c::$prop` of object `$o`: its raw value moves into a cell (one count, the slot's), the bound bit is
+     * set and the init bit cleared; a bound slot stays. An uninitialized one takes {@see refInit}'s rules, or its zero
+     * word when `$init` is false (the site replaces the value). Run it after all user code.
+     */
+    private function bindSlot(string $c, string $prop, int $o, bool $init = true): void
+    {
+        $cd = $this->ct->classes[$c];
+        $bit = $cd->initMapBit($prop);
+        $mask = 1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS);
+        $at = $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS);
+        $conv = $this->f->newBlock();
+        $clear = $this->f->newBlock();
+        $unset = $this->f->newBlock();
+        $done = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$this->aluK('andi', $this->ldw($o, $at), $mask)], 0, true, '', 'ne', $conv->id, $clear->id));
+        $this->start($clear);
+        $this->emit(new LirOp('cbr', -1, [$this->boundWord($c, $prop, $o)], 0, true, '', 'ne', $done->id, $unset->id));
+        $this->start($unset);
+        if ($init) {
+            $this->inSlotMode($c, $prop, 'raw', function () use ($c, $prop, $o): int {
+                $this->refInit($c, $prop, $o);
+                return -1;
+            });
+            // (a lazy ghost's initializer or `__get` may have bound it)
+            $this->emit(new LirOp('cbr', -1, [$this->boundWord($c, $prop, $o)], 0, true, '', 'ne', $done->id, $conv->id));
+        }
+        $this->start($conv);
+        $t = $this->rawType($c, $prop);
+        $off = $this->plainOf($c, $prop);
+        if (self::kind($t) === 'f') {
+            $v = $this->f->newFvreg();
+            $this->emit(new LirOp('ldf', $v, [$o], $off));
+        } else {
+            $v = $this->ldw($o, $off);
+        }
+        $w = $this->boxTyped($v, $t) ?? $this->reject('reference to property ' . $c . '::$' . $prop, $t->toString());
+        $this->emit(new LirOp('st', -1, [$w[0], $o], $off));
+        $this->emit(new LirOp('st', -1, [$this->aluK('andi', $this->ldw($o, $at), ~$mask), $o], $at));
+        $b = $this->f->newVreg();
+        $this->emit(new LirOp('orri', $b, [$this->ldw($o, $cd->boundMapAt($bit))], $mask));
+        $this->emit(new LirOp('st', -1, [$b, $o], $cd->boundMapAt($bit)));
+        $this->start($done);
+    }
+
+    /**
+     * Does an element write through a cell view of bindable slot `$c::$prop` leave it raw? An array of cells: the write leaves
+     * a cell buffer, which a slot of typed elements cannot hold unbound (ponytail: such a write binds the slot).
+     */
+    private function cellArraySlot(string $c, string $prop): bool
+    {
+        $t = $this->rawType($c, $prop);
+        return self::kind($t) === 'a' && !self::typedElems($t);
+    }
+
+    /** The cell an element write separates out of bindable slot `$c::$prop` (its count moves); {@see boundArrayPut} puts it back. */
+    private function boundArrayCell(string $c, string $prop, int $o): int
+    {
+        $off = $this->plainOf($c, $prop);
+        $box = fn(): int => $this->cellMark($this->ldw($this->boundAddr($o, $off), 0));
+        if (!$this->cellArraySlot($c, $prop)) {
+            // (a write into an uninitialized array creates it, php)
+            $this->bindSlot($c, $prop, $o, self::kind($this->rawType($c, $prop)) !== 'a');
+            return $box();
+        }
+        return $this->slotArms($c, $prop, $o, fn(): int => $this->boxPayload($this->ldw($o, $off), MemoryAbi::CELL_TAG_ARRAY), $box, null, 'c');
+    }
+
+    private function boundArrayPut(string $c, string $prop, int $o, int $cell): void
+    {
+        $off = $this->plainOf($c, $prop);
+        $box = function () use ($o, $off, $cell): int {
+            $this->emit(new LirOp('st', -1, [$cell, $this->boundAddr($o, $off)], 0));
+            return -1;
+        };
+        if (!$this->cellArraySlot($c, $prop)) {
+            $this->bindSlot($c, $prop, $o, false);
+            $box();
+            return;
+        }
+        $this->slotArms($c, $prop, $o, function () use ($c, $prop, $o, $off, $cell): int {
+            $this->emit(new LirOp('st', -1, [$this->aluK('andi', $cell, MemoryAbi::CELL_PAYLOAD_MASK), $o], $off));
+            $this->initMark($c, $prop, $o);
+            return -1;
+        }, $box, null, '');
+    }
+
     /** {@see dropFlavorOf} of the word `$c::$prop` holds unbound. */
     private function slotFlavor(string $c, string $prop): string
     {
@@ -958,14 +1051,14 @@ trait LowerObjects
         }
     }
 
-    /** Declared type of `$c::$prop` and its value class (one of i f s a o). */
-    private function declSlotType(string $c, string $prop): Type
+    /** Declared type of `$c::$prop` (`$pt`: the type to take for it) and its value class (one of i f s a o). */
+    private function declSlotType(string $c, string $prop, ?Type $pt = null): Type
     {
         if (!isset($this->ct->classes[$c])) {
             // an interface receiver (`$f->styles[] = …` of `Fmt $f`): no slot to type
             $this->reject('property ' . $prop . ' of interface ' . $c, '');
         }
-        $pt = $this->ct->classes[$c]->propertyTypes[$prop] ?? null;
+        $pt ??= $this->ct->classes[$c]->propertyTypes[$prop] ?? null;
         if ($pt !== null && $pt->kind === Type::KIND_UNKNOWN && ($this->ct->classes[$c]->propertyMeta[$prop]->typeHint ?? '') === 'array') {
             // ponytail: a bare `array` slot (the prelude Throwables' `$trace`) is an erased vec: native arrays release shallow.
             $pt = Type::vec(Type::unknown());
@@ -2634,10 +2727,10 @@ trait LowerObjects
                 . \ltrim($this->ct->classes[$c]->display(), '\\') . '::$' . $n->property);
             return $this->cellZero(self::kind($n->type) === '' ? 'i' : self::kind($n->type));
         }
-        // (a reference bound into a bindable slot is not one of these arms: the slot mode trap answers it)
+        // (a reference stored into a bindable slot binds it: {@see trefBind})
         $bound = $this->isBindable($c, $n->property) && !($n->value instanceof \Compile\Mir\RefCell_);
-        $off = $bound ? $this->plainOf($c, $n->property) : $this->slotOf($c, $n->property);
-        $pt = $bound ? $this->plainType($c, $n->property) : $this->slotType($c, $n->property);
+        $off = $this->plainOf($c, $n->property);
+        $pt = $bound ? $this->plainType($c, $n->property) : $this->refSlotType($c, $n->property);
         $pk = self::kind($pt);
         // the front end saw a reference and left the value as it is: php's check of the slot's own type is the cell path's
         $vk = self::kind(self::under($n->value)->type);

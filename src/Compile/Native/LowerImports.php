@@ -847,6 +847,25 @@ trait LowerImports
             }
             Program::$bindable[$key] = true;
         }
+        // a slot a class of the program declares again is the library's: its methods reach it by the bound bit
+        foreach (Program::$tref as $key => $_) {
+            [$c, $p] = \explode('::', (string)$key, 2);
+            if (isset(Program::$bindable[$key]) || !$this->ct->has($c)) {
+                continue;
+            }
+            $cd = $this->ct->classes[$c];
+            for ($a = $cd->parent; $a !== '' && $this->ct->has($a) && !isset(Program::$bindable[$a . '::' . $p]); $a = $this->ct->classes[$a]->parent) {
+            }
+            if ($a === '' || !$this->ct->has($a) || $this->ct->classes[$a]->propertyOffset($p) !== $cd->propertyOffset($p)) {
+                continue;
+            }
+            $want = NativeLib::slotRepr($this->rawType($a, $p));
+            $got = NativeLib::slotRepr($this->rawType($c, $p));
+            if ($want !== $got || $this->ct->classes[$a]->initMapBit($p) !== $cd->initMapBit($p)) {
+                throw new \RuntimeException('class ' . $c . ' declares $' . $p . ' of library class ' . $a . ' again as ' . $got . ', the library has ' . $want);
+            }
+            Program::$bindable[$key] = true;
+        }
     }
 
     /** A global variable's cell is the program's; what a library may name is one whose type no program chooses, a superglobal. */

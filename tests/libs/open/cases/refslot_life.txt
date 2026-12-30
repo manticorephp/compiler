@@ -1,0 +1,17 @@
+<?php
+namespace L;
+class N { public int $v = 1; public string $tag = 't'; public ?N $next = null; }
+---
+<?php
+$a = new L\N; $a->tag = 'a'; $n = &$a->v; $c = clone $a; $c->v = 5; $c->tag = 'c'; echo $a->v, $n, $c->v, $a->tag, $c->tag, "\n";
+unset($a->v); try { echo $a->v; } catch (\Error $e) { echo $e->getMessage(), "\n"; } echo $n, $c->v, "\n"; $a->v = 7; echo $a->v, $n, "\n";
+function cycle(): WeakReference { $x = new L\N; $y = new L\N; $r = &$x->next; $r = $y; $y->next = $x; return WeakReference::create($x); }
+$w = cycle(); gc_collect_cycles(); var_dump($w->get());
+for ($i = 0; $i < 20000; $i++) { $o = new L\N; $t = &$o->tag; $t = str_repeat('x', 100); $p = clone $o; unset($t); } echo strlen($p->tag), "\n";
+---
+555ac
+Typed property L\N::$v must not be accessed before initialization
+55
+75
+NULL
+100

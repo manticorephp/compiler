@@ -48,6 +48,9 @@ trait LowerCycles
             } elseif ((\str_starts_with($fl, 'vec') || \str_starts_with($fl, 'assoc')) && !\str_contains($fl, 'buf')) {
                 // the drop walks the elements by the buffer's run-time hint, not the static element type: any object
                 $rows[] = [$off, CycleRuntime::E_ARR, null];
+            } elseif ($bound && \str_contains($fl, 'buf')) {
+                // a buffer of scalars has no edge, but a write through a reference may leave cells in the box
+                $rows[] = [$off, CycleRuntime::E_NONE, null];
             }
             // a scalar or string slot needs no row: its box cannot reach an object
             if ($bound && \count($rows) > $n) {

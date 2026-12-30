@@ -2933,7 +2933,7 @@ trait LowerCells
             return;
         }
         if ($base instanceof \Compile\Mir\PropertyAccess_ && $base->object instanceof LoadLocal
-            && self::kind($this->slotType($this->objClass($base->object), $base->property)) === 'c') {
+            && self::kind($this->refSlotType($this->objClass($base->object), $base->property)) === 'c') {
             return;
         }
         if ($base instanceof \Compile\Mir\StaticProp_ && $this->staticKind($base->type, $base->global) === 'c' && !isset($this->globalBinding[$base->global])) {
@@ -2966,6 +2966,10 @@ trait LowerCells
         }
         if (!($base instanceof \Compile\Mir\PropertyAccess_)) {
             throw new \LogicException('native: cell base ' . $base->kind);
+        }
+        $c = $this->objClass($base->object);
+        if ($this->isBindable($c, $base->property)) {
+            return $this->boundArrayCell($c, $base->property, $this->expr($base->object));
         }
         return $this->ldw($this->cellPropSlot($base), 0);
     }
@@ -3034,6 +3038,11 @@ trait LowerCells
         }
         if (!($base instanceof \Compile\Mir\PropertyAccess_)) {
             throw new \LogicException('native: cell base ' . $base->kind);
+        }
+        $c = $this->objClass($base->object);
+        if ($this->isBindable($c, $base->property)) {
+            $this->boundArrayPut($c, $base->property, $this->expr($base->object), $cell);
+            return;
         }
         $this->emit(new LirOp('st', -1, [$cell, $this->cellPropSlot($base)], 0));
     }

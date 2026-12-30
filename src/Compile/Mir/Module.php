@@ -190,8 +190,8 @@ final class Module
      *  @var array<string, bool> */
     public array $refStoredProps = [];
 
-    /** Properties whose declared type is no cell and that the `&` scan made one, `"DeclaringClass::prop"`
-     *  ({@see Passes\InferTypes::scanRefCellProps}). @var array<string, true> */
+    /** Properties whose declared type is no cell and that the `&` scan made one, `"DeclaringClass::prop"` → that type
+     *  ({@see Passes\InferTypes::scanRefCellProps}). @var array<string, Type> */
     public array $refRetypedProps = [];
 
     /** The error/shutdown prelude is compiled in, so main() registers the

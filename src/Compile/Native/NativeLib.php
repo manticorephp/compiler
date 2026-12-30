@@ -397,6 +397,28 @@ final class NativeLib
         }
     }
 
+    /**
+     * An array property of a library's class that a class of the program declares again is one slot, which the library's code
+     * reads by the element type it was compiled with: the program's class takes that one, before anything is inferred.
+     */
+    public static function redeclaredArrays(Module $m): void
+    {
+        foreach (self::$linked && \getenv('NBE_RAW_SLOTS') === '1' ? $m->classes : [] as $n => $cd) {
+            foreach (isset(self::$classes[(string)$n]) ? [] : $cd->propertyNames as $p) {
+                $meta = $cd->propertyMeta[$p] ?? null;
+                if ($meta === null || $meta->isStatic || $meta->visibility === 'private' || \strtolower($meta->typeHint) !== 'array') {
+                    continue;
+                }
+                for ($a = $cd->parent; $a !== '' && isset($m->classes[$a]) && !isset(self::$classes[$a]); $a = $m->classes[$a]->parent) {
+                }
+                $t = $a !== '' && isset($m->classes[$a]) ? ($m->classes[$a]->propertyTypes[$p] ?? null) : null;
+                if ($t !== null && $t->isArray() && ($t->element->kind ?? Type::KIND_UNKNOWN) !== Type::KIND_UNKNOWN) {
+                    $cd->propertyTypes[$p] = $t;
+                }
+            }
+        }
+    }
+
     /** The linked functions that return an object of one of several classes: no declaration spells that as the bare object it is. */
     public static function unionReturns(Module $m): void
     {
@@ -627,11 +649,17 @@ final class NativeLib
                 self::$files[] = self::$source->path($f->file);
             }
         }
+        $raw = \getenv('NBE_RAW_SLOTS') === '1';
         foreach (self::$source === null ? [] : self::$source->classes as $c) {
             /** @var array<string, string> $types */
             $types = [];
             $cd = $m->classes[$c->fqn()] ?? null;
             foreach ($cd === null ? [] : $cd->propertyTypes as $p => $t) {
+                $was = $raw ? ($m->refRetypedProps[$c->fqn() . '::' . $p] ?? null) : null;
+                if ($was !== null && $was->isArray()) {
+                    // (raw until bound: the elements a program must agree on; unknown ones are cells)
+                    $t = self::repr($was) === '[mixed]' || ($was->element->kind ?? Type::KIND_UNKNOWN) === Type::KIND_UNKNOWN ? Type::vec(Type::cell()) : $was;
+                }
                 if ($t->isArray() || ($cd->propertyMeta[$p]->typeHint ?? '') === '') {
                     $types[(string)$p] = $t->kind === Type::KIND_UNKNOWN || $t->kind === Type::KIND_NULL ? 'mixed' : \Manticore\Sig::encodeType($t);
                 }
