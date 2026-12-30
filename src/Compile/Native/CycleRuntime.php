@@ -957,7 +957,7 @@ final class CycleRuntime
     {
         $mode = $b->param();
         $g = $b->adr(self::GARB);
-        if ($this->rt->weakHook !== '' && NativeLib::general()) {
+        if ($this->rt->weakHook !== '') {
             $this->forget($b, $mode, $g);
         }
         $ran = $b->k(0);
