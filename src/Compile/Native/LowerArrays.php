@@ -2007,6 +2007,9 @@ trait LowerArrays
     private function separated(Node $base): int
     {
         if ($base instanceof LoadLocal) {
+            if ($this->isRef($base->name) && ($this->localKind[$base->name] ?? '') === 'c' && self::kind($base->type) === 'a' && self::typedElems($base->type)) {
+                $this->refTypedArr($base->name, $base->type);
+            }
             $l = $this->arrBase($base);
             $this->cowInline($l);
             if ($this->isRef($base->name)) {
@@ -2050,6 +2053,34 @@ trait LowerArrays
         $this->writeBack($base, $cur);
         $this->start($end);
         return $cur;
+    }
+
+    /**
+     * Before a write through cell reference `$name` typed `$t`: a cell-element buffer in its box (the property was written as a
+     * cell) gives way to its converted copy, the box's own. A read holds such a copy for the statement only.
+     */
+    private function refTypedArr(string $name, Type $t): void
+    {
+        $c = $this->refLoad($name);
+        $arr = $this->f->newBlock();
+        $some = $this->f->newBlock();
+        $conv = $this->f->newBlock();
+        $done = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT)], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_ARRAY) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $arr->id, $done->id));
+        $this->start($arr);
+        $p = $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
+        $this->emit(new LirOp('cbr', -1, [$p], 0, true, '', 'eq', $done->id, $some->id));
+        $this->start($some);
+        $h = $this->aluK('andi', $this->ldw($p, MemoryAbi::ARRAY_FLAGS_OFFSET), MemoryAbi::ARRAY_ELEM_HINT_MASK);
+        $this->emit(new LirOp('cbr', -1, [$h], MemoryAbi::ARRAY_ELEM_HINT_CELL, true, '', 'eq', $conv->id, $done->id));
+        $this->start($conv);
+        $this->raiseUsed['TypeError'] = true;
+        $a = $this->typedConv($p, $t, $this->convPre($t), $this->lit(' given'));
+        $this->checkExc($this->stmtLive);
+        $this->refPutArr($name, $a);
+        $this->arrRelease($p);
+        $this->br($done);
+        $this->start($done);
     }
 
     /** Put the (possibly moved) buffer `$a` back where `$base` names it — a raw slot set, no count moves. */
