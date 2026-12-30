@@ -2690,8 +2690,16 @@ final class LowerFromAst implements Pass
         // A name built at run time (`$cls . '::' . $c`) cannot be spelled
         // ahead: admit every public class constant the program declares.
         foreach ($this->classDecls as $cd) {
-            foreach ($cd->consts as $cc) {
-                if ($cc->visibility === 'public' || $cc->visibility === '') { $names[\ltrim($cd->name, '\\') . '::' . $cc->name] = true; }
+            // (what it inherits is its constant too: `C::K` of a parent's or an interface's)
+            $from = [$cd];
+            for ($i = 0; $i < \count($from); $i = $i + 1) {
+                foreach ($from[$i]->consts as $cc) {
+                    if ($cc->visibility === 'public' || $cc->visibility === '') { $names[\ltrim($cd->name, '\\') . '::' . $cc->name] = true; }
+                }
+                foreach ([...$from[$i]->extends, ...$from[$i]->implements] as $up) {
+                    $ud = $this->classDecls[\ltrim($up, '\\')] ?? null;
+                    if ($ud !== null) { $from[] = $ud; }
+                }
             }
         }
         // An enum CASE is a class constant to `constant()` / `defined()`
