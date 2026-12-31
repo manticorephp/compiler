@@ -2106,7 +2106,8 @@ trait LowerArrays
         }
         if ($base instanceof \Compile\Mir\StaticProp_ && $this->staticKind($base->type, $base->global) === 'c' && !isset($this->globalBinding[$base->global])) {
             // an untyped static's array (separated: `end(static::$stack)`) boxed back into its cell slot
-            $this->emit(new LirOp('st', -1, [$this->boxPayload($a, MemoryAbi::CELL_TAG_ARRAY), $this->staticSlot($base->global, 'c')], 0));
+            $av = $this->boxPayload($a, MemoryAbi::CELL_TAG_ARRAY);
+            $this->boxStore($this->staticSlot($base->global, 'c'), $av, 'c');
             return;
         }
         if (!($base instanceof ArrayAccess_)) {

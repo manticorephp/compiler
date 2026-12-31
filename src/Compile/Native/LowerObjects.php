@@ -247,7 +247,7 @@ trait LowerObjects
                 $v = $this->argFor($k, $v0);
                 $this->retainFlavor($this->own->storeRetainFlavor($v0, null), $v, $v0);
             }
-            $this->emit(new LirOp($k === 'f' ? 'stf' : 'st', -1, [$v, $this->staticSlot($g, $k)], 0));
+            $this->boxStore($this->staticSlot($g, $k), $v, $k);
         }
     }
 
@@ -338,7 +338,7 @@ trait LowerObjects
         }
         $a = $this->staticSlot($n->global, $k);
         if ($k === 'c') {
-            return $this->cellElemRead($this->ldw($a, 0));
+            return $this->cellElemRead($this->boxLoad($a, 'c'));
         }
         if ($k === 'f') {
             $d = $this->f->newFvreg();
@@ -464,8 +464,8 @@ trait LowerObjects
         }
         $a = $this->staticSlot($n->global, $k);
         $drop = $this->own->staticSlotFlavor($dt);
-        $old = $drop !== '' ? $this->ldw($a, 0) : -1;
-        $this->emit(new LirOp($k === 'f' ? 'stf' : 'st', -1, [$v, $a], 0));
+        $old = $drop !== '' ? $this->boxLoad($a, $k === 'f' ? 'i' : $k) : -1;
+        $this->boxStore($a, $v, $k);
         if ($old >= 0) {
             $this->releaseFlavor($drop, $old, $n->global);
         }
@@ -5888,16 +5888,16 @@ trait LowerObjects
         }
         // (bindable: the arm tested the init bit)
         return $this->slotArms($c, $t->property, $o, fn(): int => $this->slotIssetWord($c, $o, $off, $pk, -1),
-            fn(): int => $this->slotIssetWord($c, $this->boundAddr($o, $off), 0, 'c', -1), fn(): int => $this->kInt(0), 'i');
+            fn(): int => $this->slotIssetWord($c, $this->boundAddr($o, $off), 0, 'c', -1, true), fn(): int => $this->kInt(0), 'i');
     }
 
-    /** {@see slotIsset} of the word at `$o + $off` of value class `$pk`; `$bit` the init bit to test (-1: none). */
-    private function slotIssetWord(string $c, int $o, int $off, string $pk, int $bit): int
+    /** {@see slotIsset} of the word at `$o + $off` of value class `$pk`; `$bit` the init bit to test (-1: none); `$box`: `$o` is a bound slot's value word ({@see boundAddr}). */
+    private function slotIssetWord(string $c, int $o, int $off, string $pk, int $bit, bool $box = false): int
     {
         $cd = $this->ct->classes[$c];
         $d = $this->f->newVreg();
         if ($pk === 'o' || $pk === 'c') {
-            $w = $off === 0 ? $this->boxLoad($o, 'c') : $this->ldw($o, $off);
+            $w = $box ? $this->boxLoad($o, 'c') : $this->ldw($o, $off);
             $this->emit(new LirOp('cset', $d, [$w, $this->kInt($pk === 'o' ? 0 : MemoryAbi::CELL_NULL)], 0, false, '', 'ne'));
         } elseif ($pk === 's') {
             // a `?string` slot holds null as Runtime::NULL_STR (or a never-written 0)

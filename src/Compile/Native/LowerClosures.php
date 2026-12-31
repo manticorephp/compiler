@@ -3766,7 +3766,7 @@ trait LowerClosures
         $go = $this->f->newBlock();
         $this->emit(new LirOp('cbr', -1, [$k], 8, true, '', 'gt', $ref->id, $go->id));
         $this->start($ref);
-        $this->emit(new LirOp('ld', $w, [$w], 0));
+        $this->boxLoad($w, 'c', $w);
         $this->emit(new LirOp('mov', $k, [$this->aluK('subi', $k, 8)]));
         $this->start($go);
         $d = $this->f->newVreg();
