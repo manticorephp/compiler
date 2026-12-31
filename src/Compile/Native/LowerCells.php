@@ -2575,15 +2575,17 @@ trait LowerCells
         }
         $a = $this->call(CellRuntime::SEP, [$this->cellBaseRead($base)], 'i');
         $this->truncTmp($held);
-        if (Program::$tref !== [] && ($base instanceof \Compile\Mir\ArrayAccess_ || $base instanceof LoadLocal && $this->isRef($base->name))) {
+        if (Program::$tref !== []) {
             // the store below may raise a typed source's TypeError: the separated base goes back first (0: null base)
             $moved = $this->f->newBlock();
             $kept = $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$a], 0, true, '', 'eq', $kept->id, $moved->id));
             $this->start($moved);
-            $slot = $base instanceof LoadLocal ? $this->boxAt($base->name) : $this->nestSlot;
-            if ($base instanceof LoadLocal || $this->chainOpen !== null) {
-                $this->boxStore($slot, $this->boxPayload($a, MemoryAbi::CELL_TAG_ARRAY), 'c');
+            if (!($base instanceof \Compile\Mir\ArrayAccess_)) {
+                $this->cellBaseWrite($base, $this->boxPayload($a, MemoryAbi::CELL_TAG_ARRAY));
+            } elseif ($this->chainOpen !== null) {
+                // the walk stays open for the write after the store
+                $this->boxStore($this->nestSlot, $this->boxPayload($a, MemoryAbi::CELL_TAG_ARRAY), 'c');
             }
             $this->br($kept);
             $this->start($kept);

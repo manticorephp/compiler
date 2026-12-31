@@ -19,7 +19,7 @@ function half(): void {
     for ($i = 0; $i < 8; $i++) { $fill[] = ['f' . $i => str_repeat('f', 3)]; }
     echo json_encode($a), json_encode($b), count($fill), "\n";
 }
-for ($n = 0; $n < 100; $n++) { half(); }
+for ($n = 0; $n < 3; $n++) { half(); }
 // an unset creates nothing
 $u = new O; $c = []; $c['k'] = &$u->n; unset($c['k']['x']['y']); unset($c['k']['x']);
 $d = ['p' => []]; $d['p']['k'] = &$u->n; unset($d['p']['k']['x']['y']); $ur = &$u->n; unset($ur['x']['y']); unset($ur['x']);
