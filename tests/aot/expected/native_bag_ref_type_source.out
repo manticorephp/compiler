@@ -5,3 +5,6 @@ Cannot assign array to reference held by property O::$n of type int
 int(7)
 [1,2]
 7
+Cannot use a scalar value as an array
+Cannot use a scalar value as an array
+[1]

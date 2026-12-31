@@ -343,8 +343,10 @@ trait LowerBags
     }
 
     /**
-     * The value under bag key `$name` of `$o`, the null cell when absent, about to be written into: a property bound by
-     * reference answers its box's value (the take and put-back write through the box), php's auto-init check done first.
+     * The value under bag key `$name` of `$o` (owned, the null cell when absent), about to be written into and put back:
+     * taken out, the slot left null so the write separates nothing. A property bound by reference answers its box's value
+     * after php's auto-init check and keeps it there (every holder of the box sees it while the write runs).
+     * ponytail: so a write through a bound property copies the array; write in the box if that shows up.
      */
     private function bagTake(int $o, int $name): int
     {
@@ -358,7 +360,22 @@ trait LowerBags
             $this->br($go);
             $this->start($go);
         }
-        return $this->cellElemRead($this->orNull($w));
+        $cur = $this->cellElemRead($this->orNull($w));
+        $this->cellRetain($cur);
+        $go = null;
+        if (Program::$refCells) {
+            $take = $this->f->newBlock();
+            $go = $this->f->newBlock();
+            $this->refTest($w, $go, $take);
+            $this->start($take);
+        }
+        $this->call(self::BAG_SET, [$o, $name, $this->cellConst(MemoryAbi::CELL_NULL)], '');
+        $this->checkExc($this->stmtLive);
+        if ($go !== null) {
+            $this->br($go);
+            $this->start($go);
+        }
+        return $cur;
     }
 
     /**
@@ -385,13 +402,12 @@ trait LowerBags
     }
 
     /**
-     * `$o->{$name} = $value` into the bag: the word to store, checked ({@see bagTrefCheck}), and the assignment's result
+     * `$o->{$name} = $value` (`$c`: its {@see cellElemWord}) into the bag: the word to store, checked ({@see bagTrefCheck}), and the assignment's result
      * word. A statically typed result keeps the word as given: a coercion changed its kind.
      * @return int[]
      */
-    private function bagStoreWord(int $o, int $name, Node $value): array
+    private function bagStoreWord(int $o, int $name, Node $value, int $c): array
     {
-        $c = $this->cellElemWord($value);
         if (Program::$tref === []) {
             return [$c, $c];
         }
@@ -411,8 +427,9 @@ trait LowerBags
     private function bagStore(StoreProperty $n): int
     {
         $o = $this->bagRecv($n->object, 'store');
+        $c = $this->cellElemWord($n->value);
         $name = $this->lit($n->property);
-        [$v, $res] = $this->bagStoreWord($o, $name, $n->value);
+        [$v, $res] = $this->bagStoreWord($o, $name, $n->value, $c);
         $this->late[self::BAG_SET] = true;
         $this->call(self::BAG_SET, [$o, $name, $v], '');
         $this->checkExc($this->stmtLive);
@@ -1497,8 +1514,9 @@ trait LowerBags
                     $this->start($this->f->newBlock());
                     return $this->cellZero($rk);
                 }
+                $c = $this->cellElemWord($n->value);
                 $o = $this->expr($recv);
-                [$v, $res] = $this->bagStoreWord($o, $nm, $n->value);
+                [$v, $res] = $this->bagStoreWord($o, $nm, $n->value, $c);
                 $this->late[self::BAGSLOT] = true;
                 $this->late[self::BAG_SET] = true;
                 $this->call(self::BAG_SET, [$o, $nm, $v], '');

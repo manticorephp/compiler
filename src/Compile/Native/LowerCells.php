@@ -2575,6 +2575,19 @@ trait LowerCells
         }
         $a = $this->call(CellRuntime::SEP, [$this->cellBaseRead($base)], 'i');
         $this->truncTmp($held);
+        if (Program::$tref !== [] && ($base instanceof \Compile\Mir\ArrayAccess_ || $base instanceof LoadLocal && $this->isRef($base->name))) {
+            // the store below may raise a typed source's TypeError: the separated base goes back first (0: null base)
+            $moved = $this->f->newBlock();
+            $kept = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$a], 0, true, '', 'eq', $kept->id, $moved->id));
+            $this->start($moved);
+            $slot = $base instanceof LoadLocal ? $this->boxAt($base->name) : $this->nestSlot;
+            if ($base instanceof LoadLocal || $this->chainOpen !== null) {
+                $this->boxStore($slot, $this->boxPayload($a, MemoryAbi::CELL_TAG_ARRAY), 'c');
+            }
+            $this->br($kept);
+            $this->start($kept);
+        }
         if ($append) {
             $next = $this->call(ArrayRuntime::APPEND, [$a, $w], 'i');
         } else {
@@ -2846,9 +2859,6 @@ trait LowerCells
         $this->late[self::BAG_GET] = true;
         $this->late[self::BAG_SET] = true;
         $cur = $this->bagTake($o, $this->lit($base->property));
-        $this->cellRetain($cur);
-        $this->call(self::BAG_SET, [$o, $this->lit($base->property), $this->cellConst(MemoryAbi::CELL_NULL)], '');
-        $this->checkExc($this->stmtLive);
         $tn = "\0bagel" . (string)$this->nCellRecv++;
         $this->localKind[$tn] = 'c';
         $this->ownLocals[$tn] = true;
@@ -2891,9 +2901,6 @@ trait LowerCells
         $this->late[self::BAG_GET] = true;
         $this->late[self::BAG_SET] = true;
         $cur = $this->bagTake($o, $name);
-        $this->cellRetain($cur);
-        $this->call(self::BAG_SET, [$o, $name, $this->cellConst(MemoryAbi::CELL_NULL)], '');
-        $this->checkExc($this->stmtLive);
         $tn = "\0bagel" . (string)$this->nCellRecv++;
         $this->localKind[$tn] = 'c';
         $this->ownLocals[$tn] = true;
@@ -2969,7 +2976,7 @@ trait LowerCells
             return $this->local($base->name);
         }
         if ($base instanceof \Compile\Mir\ArrayAccess_) {
-            $this->nestSlot = $this->elemBox($base, $base, true);
+            $this->nestSlot = $this->elemBox($base, $base, true, $init);
             if ($init) {
                 $this->trefInit($this->nestSlot);
             }

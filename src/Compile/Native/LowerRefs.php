@@ -1389,7 +1389,7 @@ trait LowerRefs
      * `$open`: walk `$lv` as an outer level too and answer its element slot's address (vivified, a REF deref'd), the
      * walk left open for a write through it; {@see elemChainClose} writes the levels back.
      */
-    private function elemBox(ArrayAccess_ $lv, Node $at, bool $open = false): int
+    private function elemBox(ArrayAccess_ $lv, Node $at, bool $open = false, bool $init = true): int
     {
         $root = $lv;
         /** @var ArrayAccess_[] $levels */
@@ -1480,7 +1480,9 @@ trait LowerRefs
             if (self::kind($l->array->type) === 'c' || self::cellLevel($l->array) || ($cellRoot && $l === $levels[0])) {
                 // the slot holds a cell: its array, separated and cell-hinted, rides in a frame slot until written back
                 $this->raiseUsed['Error'] = true;
-                $this->trefInit($e);
+                if ($init) {
+                    $this->trefInit($e);
+                }
                 $sa = $this->call(CellRuntime::SEP, [$this->cellMark($this->boxLoad($e, 'c'))], 'i');
                 $s2 = $this->slotTop++;
                 $this->f->frameSlots = \max($this->f->frameSlots, $this->slotTop);
@@ -1488,9 +1490,18 @@ trait LowerRefs
                 $this->emit(new LirOp('st', -1, [$sa, $f2], 0));
                 $backs[] = [$e, $s2];
                 $e = $f2;
+                // the separated array goes back at once: a later level (or its key) may throw past {@see elemChainClose}
+                $moved = $this->f->newBlock();
+                $kept = $this->f->newBlock();
+                $this->emit(new LirOp('cbr', -1, [$sa], 0, true, '', 'eq', $kept->id, $moved->id));
+                $this->start($moved);
+                $this->chainSync($backs, $fs, $name, $put);
+                $this->br($kept);
+                $this->start($kept);
             }
             if ($l !== $lv || $open) {
                 $e = $this->refElemAny($e, $l);
+                $this->chainSync($backs, $fs, $name, $put);
                 continue;
             }
             [$kk, $key] = $this->refKey($e, $l->index);
@@ -1569,6 +1580,16 @@ trait LowerRefs
     private function elemChainClose(array $st): void
     {
         [$backs, $fs, $name, $top, $put] = $st;
+        $this->chainSync($backs, $fs, $name, $put);
+        $this->slotTop = $top;
+    }
+
+    /**
+     * The write-back of an {@see elemBox} walk; plain stores, so it may run after every step that moves a buffer.
+     * @param int[][] $backs
+     */
+    private function chainSync(array $backs, int $fs, string $name, array $put): void
+    {
         for ($i = \count($backs) - 1; $i >= 0; $i--) {
             [$cs, $s2] = $backs[$i];
             $av = $this->boxPayload($this->ldw($this->fslot($s2), 0), MemoryAbi::CELL_TAG_ARRAY);
@@ -1580,7 +1601,6 @@ trait LowerRefs
         if ($put !== []) {
             $this->boundArrayPut($put[0], $put[1], $put[2], $this->cellMark($this->ldw($this->fslot($put[3]), 0)));
         }
-        $this->slotTop = $top;
     }
 
     /**
