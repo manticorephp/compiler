@@ -514,6 +514,7 @@ trait LowerRefs
     public const TREF_STEP = '__nat_tref_step';
     public const TREF_BIND = '__nat_tref_bind';
     public const TREF_PROP = '__nat_tref_prop';
+    public const TREF_INIT = '__nat_tref_init';
 
     /**
      * A store of owned cell `$v` through box `$bx` (a value-word address: a REF cell's box, or an A name's `addr`,
@@ -533,6 +534,32 @@ trait LowerRefs
         $this->emit(new LirOp('cbr', -1, [$this->ldw($bx, MemoryAbi::REF_MAGIC_OFFSET), $this->kInt(RefRuntime::TYPED_MAGIC)], 0, false, '', 'eq', $slow->id, $go->id));
         $this->start($slow);
         $this->trefCall($fn, $v, $bx);
+        $this->start($go);
+    }
+
+    /**
+     * Before a nested write through box `$box` (a value-word address, as for {@see trefCheck}) turns a null value into an
+     * array: php's auto-initialization check of the box's type sources. A non-null value needs none — it already is what
+     * the sources accept.
+     */
+    private function trefInit(int $box): void
+    {
+        if (Program::$tref === []) {
+            return;
+        }
+        $null = $this->f->newBlock();
+        $slow = $this->f->newBlock();
+        $go = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$this->boxLoad($box, 'c'), $this->cellConst(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $null->id, $go->id));
+        $this->start($null);
+        $this->emit(new LirOp('cbr', -1, [$this->ldw($box, MemoryAbi::REF_MAGIC_OFFSET), $this->kInt(RefRuntime::TYPED_MAGIC)], 0, false, '', 'eq', $slow->id, $go->id));
+        $this->start($slow);
+        if (!isset($this->callees[self::TREF_INIT])) {
+            $this->reject('typed reference store (' . self::TREF_INIT . ' not loaded)', '');
+        }
+        $this->call(self::symbol(self::TREF_INIT), [$box], '');
+        $this->checkExc($this->stmtLive);
+        $this->br($go);
         $this->start($go);
     }
 
@@ -1453,6 +1480,7 @@ trait LowerRefs
             if (self::kind($l->array->type) === 'c' || self::cellLevel($l->array) || ($cellRoot && $l === $levels[0])) {
                 // the slot holds a cell: its array, separated and cell-hinted, rides in a frame slot until written back
                 $this->raiseUsed['Error'] = true;
+                $this->trefInit($e);
                 $sa = $this->call(CellRuntime::SEP, [$this->cellMark($this->boxLoad($e, 'c'))], 'i');
                 $s2 = $this->slotTop++;
                 $this->f->frameSlots = \max($this->f->frameSlots, $this->slotTop);

@@ -1,0 +1,7 @@
+Cannot assign string to reference held by property O::$n of type int
+int(7)
+int(7)
+Cannot assign array to reference held by property O::$n of type int
+int(7)
+[1,2]
+7

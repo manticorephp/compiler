@@ -370,11 +370,21 @@ trait LowerUnser
         $err = $this->f->newBlock();
         $this->emit(new LirOp('cbr', -1, [$this->aluK('andi', $fl, self::UK_BAG)], 0, true, '', 'ne', $bag->id, $err->id));
         $this->start($bag);
+        if (Program::$tref !== [] && !isset($this->callees[self::TREF_ASSIGN])) {
+            // no check to run here: a bound property goes to `$code`, as a declared slot holding a REF does
+            $this->late[self::BAG_GET] = true;
+            $plain = $this->f->newBlock();
+            $this->refTest($this->call(self::BAG_GET, [$o, $k], 'i'), $code, $plain);
+            $this->start($plain);
+        }
         $w = $this->cellMark($this->f->newVreg());
         $this->emit(new LirOp('mov', $w, [$v]));
         $this->cellRetain($w);
         $this->late[self::BAGSLOT] = true;
         $this->late[self::BAG_SET] = true;
+        if (isset($this->callees[self::TREF_ASSIGN])) {
+            $this->bagTrefCheck($o, $k, $w);
+        }
         $this->call(self::BAG_SET, [$o, $k, $w], '');
         $this->checkExc($this->stmtLive);
         $this->br($done);

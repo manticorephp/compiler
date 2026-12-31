@@ -546,7 +546,7 @@ final class Lower
             $seen['__mc_finally_chain'] = true;
             $work[] = '__mc_finally_chain';
         }
-        foreach (NativeLib::$classes === [] ? [] : [self::TREF_ASSIGN, self::TREF_BIND, self::TREF_PROP, self::TREF_STEP] as $h) {
+        foreach (NativeLib::$classes === [] ? [] : [self::TREF_ASSIGN, self::TREF_BIND, self::TREF_PROP, self::TREF_STEP, self::TREF_INIT] as $h) {
             // the slots of a library's classes take references ({@see trefLibrary})
             if (isset($byName[$h])) {
                 $seen[$h] = true;
@@ -922,7 +922,7 @@ final class Lower
                         || ($n instanceof \Compile\Mir\Return_ && $n->value !== null && isset($byName[$name]) && $byName[$name]->returnsByRef && self::typedProp(self::under($n->value), $ct))
                         || ($n instanceof \Compile\Mir\Invoke_ && self::dynArgProp($n, $ct))) {
                         // a reference to a typed property ({@see Program::$tref}): the checks of prelude/native/refs.php
-                        foreach ([self::TREF_ASSIGN, self::TREF_BIND, self::TREF_PROP, self::TREF_STEP] as $h) {
+                        foreach ([self::TREF_ASSIGN, self::TREF_BIND, self::TREF_PROP, self::TREF_STEP, self::TREF_INIT] as $h) {
                             if (isset($byName[$h])) {
                                 $extra[] = $h;
                             } elseif ($collect) {

@@ -342,15 +342,81 @@ trait LowerBags
         return $d;
     }
 
+    /**
+     * The value under bag key `$name` of `$o`, the null cell when absent, about to be written into: a property bound by
+     * reference answers its box's value (the take and put-back write through the box), php's auto-init check done first.
+     */
+    private function bagTake(int $o, int $name): int
+    {
+        $w = $this->call(self::BAG_GET, [$o, $name], 'i');
+        if (Program::$tref !== []) {
+            $ref = $this->f->newBlock();
+            $go = $this->f->newBlock();
+            $this->refTest($w, $ref, $go);
+            $this->start($ref);
+            $this->trefInit($this->refBoxOf($w));
+            $this->br($go);
+            $this->start($go);
+        }
+        return $this->cellElemRead($this->orNull($w));
+    }
+
+    /**
+     * A store of owned cell `$v` (the caller's own vreg, {@see trefCopy}) under bag key `$name` of `$o`, before
+     * {@see BAG_SET} writes through a bound property's box: the box's type sources check it. A REF `$v` is a new binding.
+     */
+    private function bagTrefCheck(int $o, int $name, int $v): void
+    {
+        if (Program::$tref === []) {
+            return;
+        }
+        $this->late[self::BAG_GET] = true;
+        $val = $this->f->newBlock();
+        $ref = $this->f->newBlock();
+        $go = $this->f->newBlock();
+        $this->refTest($v, $go, $val);
+        $this->start($val);
+        $w = $this->call(self::BAG_GET, [$o, $name], 'i');
+        $this->refTest($w, $ref, $go);
+        $this->start($ref);
+        $this->trefCheck($this->refBoxOf($w), $v);
+        $this->br($go);
+        $this->start($go);
+    }
+
+    /**
+     * `$o->{$name} = $value` into the bag: the word to store, checked ({@see bagTrefCheck}), and the assignment's result
+     * word. A statically typed result keeps the word as given: a coercion changed its kind.
+     * @return int[]
+     */
+    private function bagStoreWord(int $o, int $name, Node $value): array
+    {
+        $c = $this->cellElemWord($value);
+        if (Program::$tref === []) {
+            return [$c, $c];
+        }
+        $v = $this->trefCopy($c);
+        $under = self::under($value);
+        $res = $v;
+        if (!\in_array(self::kind($under->type), ['c', ''], true) && $under->kind !== Node::KIND_NULL_CONST) {
+            $this->cellRetain($v);
+            $this->holdCellResult($c);
+            $res = $c;
+        }
+        $this->bagTrefCheck($o, $name, $v);
+        return [$v, $res];
+    }
+
     /** `$o->p = v` of a bag class: the value's owned cell moves into the bag (the old one dropped after). */
     private function bagStore(StoreProperty $n): int
     {
         $o = $this->bagRecv($n->object, 'store');
-        $v = $this->cellElemWord($n->value);
+        $name = $this->lit($n->property);
+        [$v, $res] = $this->bagStoreWord($o, $name, $n->value);
         $this->late[self::BAG_SET] = true;
-        $this->call(self::BAG_SET, [$o, $this->lit($n->property), $v], '');
+        $this->call(self::BAG_SET, [$o, $name, $v], '');
         $this->checkExc($this->stmtLive);
-        return $this->assignResult($n->value, $v);
+        return $this->assignResult($n->value, $res);
     }
 
     /** `isset($o->p)` of a bag class: present and not null. */
@@ -1431,12 +1497,13 @@ trait LowerBags
                     $this->start($this->f->newBlock());
                     return $this->cellZero($rk);
                 }
-                $v = $this->cellElemWord($n->value);
+                $o = $this->expr($recv);
+                [$v, $res] = $this->bagStoreWord($o, $nm, $n->value);
                 $this->late[self::BAGSLOT] = true;
                 $this->late[self::BAG_SET] = true;
-                $this->call(self::BAG_SET, [$this->expr($recv), $nm, $v], '');
+                $this->call(self::BAG_SET, [$o, $nm, $v], '');
                 $this->checkExc($this->stmtLive);
-                $r = $this->assignResult($n->value, $v);
+                $r = $this->assignResult($n->value, $res);
                 return ($rk === 'f') !== $this->isFloatVreg($r) ? $this->cellZero($rk) : $r;
             };
             $missKey = function (string $k): string {

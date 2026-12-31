@@ -2129,6 +2129,10 @@ trait LowerArrays
             $join = $this->f->newBlock();
             $this->refTest($old, $ref, $plain);
             $this->start($ref);
+            $held = \count($this->tmpV);
+            $this->pushTmp($a, 'a');
+            $this->trefInit($this->refBoxOf($old));
+            $this->truncTmp($held);
             $av = $this->boxPayload($a, MemoryAbi::CELL_TAG_ARRAY);
             $this->boxStore($this->refBoxOf($old), $av, 'c');
             $this->br($join);

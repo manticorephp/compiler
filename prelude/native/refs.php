@@ -226,6 +226,19 @@ function __nat_tref_prop(mixed $v, int $r): mixed
     return $t;
 }
 
+/** A nested write through typed box `$box` holding null: every source must take the array it would become. */
+function __nat_tref_init(int $box): void
+{
+    $l = __nat_tref_w($box, 16);
+    $n = __nat_tref_w($l, 0);
+    for ($i = 0; $i < $n; $i++) {
+        $r = __nat_tref_w($l, 8 + 8 * $i);
+        if (__nat_tref_ok([], $r) !== 1) {
+            throw new TypeError('Cannot auto-initialize an array inside a reference held by property ' . __nat_tref_s($r, 24) . ' of type ' . __nat_tref_s($r, 32));
+        }
+    }
+}
+
 /** `$o->p = &$x` (record `$r`): the reference's value must suit the property (coerced in place when it has no sources yet). */
 function __nat_tref_bind(int $box, int $r): void
 {

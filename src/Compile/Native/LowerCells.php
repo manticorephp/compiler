@@ -2540,6 +2540,9 @@ trait LowerCells
         $key = $append ? -1 : $this->expr($n->index);
         $w = $this->cellElemWord($n->value);
         $this->raiseUsed['Error'] = true;
+        // held until the base is read: {@see trefInit} may throw there
+        $held = \count($this->tmpV);
+        $this->pushTmp($w, 'c');
         $join = null;
         $vkS = self::kind(self::under($n->value)->type);
         if (!$append && ($kk === 'i' || $kk === 'c') && $base instanceof LoadLocal && !$this->isRef($base->name) && ($vkS === 's' || $vkS === 'c')) {
@@ -2571,6 +2574,7 @@ trait LowerCells
             $this->start($arrB);
         }
         $a = $this->call(CellRuntime::SEP, [$this->cellBaseRead($base)], 'i');
+        $this->truncTmp($held);
         if ($append) {
             $next = $this->call(ArrayRuntime::APPEND, [$a, $w], 'i');
         } else {
@@ -2693,7 +2697,7 @@ trait LowerCells
         $kk = $this->keyKind($t->index);
         $key = $this->expr($t->index);
         $this->raiseUsed['Error'] = true;
-        $a = $this->call(CellRuntime::SEP, [$this->cellBaseRead($base)], 'i');
+        $a = $this->call(CellRuntime::SEP, [$this->cellBaseRead($base, false)], 'i');
         $go = $this->f->newBlock();
         $done = $this->f->newBlock();
         $this->emit(new LirOp('cbr', -1, [$a], 0, true, '', 'eq', $done->id, $go->id));
@@ -2841,7 +2845,7 @@ trait LowerCells
         $o = $this->bagRecv($base->object, 'store');
         $this->late[self::BAG_GET] = true;
         $this->late[self::BAG_SET] = true;
-        $cur = $this->orNull($this->call(self::BAG_GET, [$o, $this->lit($base->property)], 'i'));
+        $cur = $this->bagTake($o, $this->lit($base->property));
         $this->cellRetain($cur);
         $this->call(self::BAG_SET, [$o, $this->lit($base->property), $this->cellConst(MemoryAbi::CELL_NULL)], '');
         $this->checkExc($this->stmtLive);
@@ -2886,7 +2890,7 @@ trait LowerCells
     {
         $this->late[self::BAG_GET] = true;
         $this->late[self::BAG_SET] = true;
-        $cur = $this->orNull($this->call(self::BAG_GET, [$o, $name], 'i'));
+        $cur = $this->bagTake($o, $name);
         $this->cellRetain($cur);
         $this->call(self::BAG_SET, [$o, $name, $this->cellConst(MemoryAbi::CELL_NULL)], '');
         $this->checkExc($this->stmtLive);
@@ -2948,17 +2952,27 @@ trait LowerCells
         $this->reject("element write through a cell base (not an owned local)" . ($base instanceof LoadLocal ? " [" . \json_encode([$this->genPhase, \array_keys($this->fd->ownGenParams), $base->name, $this->isRef($base->name)]) . "]" : ""), $base->kind);
     }
 
-    /** The cell {@see cellBaseCheck} accepted (its count moves to the separated array). */
-    private function cellBaseRead(Node $base): int
+    /**
+     * The cell {@see cellBaseCheck} accepted (its count moves to the separated array). `$init`: the write turns a null into
+     * an array ({@see trefInit}); an unset creates nothing.
+     */
+    private function cellBaseRead(Node $base, bool $init = true): int
     {
         if ($base instanceof LoadLocal && $this->isRef($base->name)) {
-            return $this->boxLoad($this->boxAt($base->name), 'c');
+            $box = $this->boxAt($base->name);
+            if ($init) {
+                $this->trefInit($box);
+            }
+            return $this->boxLoad($box, 'c');
         }
         if ($base instanceof LoadLocal) {
             return $this->local($base->name);
         }
         if ($base instanceof \Compile\Mir\ArrayAccess_) {
             $this->nestSlot = $this->elemBox($base, $base, true);
+            if ($init) {
+                $this->trefInit($this->nestSlot);
+            }
             return $this->cellMark($this->boxLoad($this->nestSlot, 'c'));
         }
         if ($base instanceof \Compile\Mir\StaticProp_) {
@@ -2971,7 +2985,11 @@ trait LowerCells
         if ($this->isBindable($c, $base->property)) {
             return $this->boundArrayCell($c, $base->property, $this->expr($base->object));
         }
-        return $this->boxLoad($this->cellPropSlot($base), 'c');
+        $slot = $this->cellPropSlot($base);
+        if ($init) {
+            $this->trefInit($slot);
+        }
+        return $this->boxLoad($slot, 'c');
     }
 
     /** The element slot of a nested cell base {@see cellBaseRead} opened. */
