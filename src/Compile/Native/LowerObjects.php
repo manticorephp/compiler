@@ -3685,13 +3685,14 @@ trait LowerObjects
             $this->emit(new LirOp('calli', $d, \array_merge([$fp], $all), 0, false, \implode(',', $targets)));
             $this->refCheck($post, $top, $live, true);
         }
+        // every arm has given back what the call took: the drops below must not find it owed (a throwing destructor)
+        $this->refCopyBack($post, $top, false);
         if ($faLeft) {
             $this->faDrop();
         }
         if ($ov >= 0) {
             $this->arrRelease($ov);
         }
-        $this->refCopyBack($post, $top, false);
         $this->truncTmp($mark);
         $this->releaseArgs($args, $vals);
         return $this->refResult($fd0, $d, $raw);

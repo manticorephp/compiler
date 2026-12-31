@@ -1623,7 +1623,7 @@ trait LowerRefs
         $this->boxHold = $outer;
         if ($k === 'o' ? !$this->freshObj($x) : ($k === 's' && !$this->freshStr($x))) {
             $this->call($k === 'o' ? ObjectRuntime::RETAIN : Runtime::RETAIN, [$v], '');
-        } elseif ($k === 'c' && !\in_array($x->kind, [Node::KIND_CALL, Node::KIND_METHOD_CALL, Node::KIND_STATIC_CALL, Node::KIND_INVOKE], true)) {
+        } elseif ($k === 'c' && !$this->cellFresh($x)) {
             $this->cellRetain($v);
         }
         $tmp = '__bd' . (string)$this->biTmp++;
