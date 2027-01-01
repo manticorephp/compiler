@@ -1757,6 +1757,7 @@ trait LowerRefs
     /**
      * The write-back of an {@see elemBox} walk; plain stores, so it may run after every step that moves a buffer.
      * @param int[][] $backs
+     * @param array{0: string, 1: string, 2: int, 3: int}|array{} $put
      */
     private function chainSync(array $backs, int $fs, string $name, array $put): void
     {
