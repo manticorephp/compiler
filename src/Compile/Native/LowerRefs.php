@@ -1052,11 +1052,14 @@ trait LowerRefs
     private function boxRelFor(Type $t, string $k): ?string
     {
         $fl = $this->own->boxValueFlavor($t);
-        if ($fl === 'closure') {
-            $fl = $k === 'o' ? 'obj' : ($k === 'c' ? 'cell' : $fl);
-        } elseif ($fl === 'cell' && $k === 'a') {
-            // an erased binding whose class is an array holds the raw buffer: a cell drop reads it as a number and leaks it
-            $fl = 'vec';
+        if ($k === 'c') {
+            $fl = 'cell';
+        } elseif ($fl === 'closure') {
+            $fl = $k === 'o' ? 'obj' : $fl;
+        } elseif ($fl === 'cell') {
+            // a binding with no type of its own (a by-value parameter the body only captures by reference) holds a raw word
+            // of its class: a cell drop would read an int as a tagged pointer
+            $fl = ['i' => '', 'f' => '', 's' => 'str', 'a' => 'vec', 'o' => 'obj'][$k] ?? $fl;
         }
         return RefRuntime::relFor($fl);
     }
@@ -2271,7 +2274,7 @@ trait LowerRefs
                 $this->rejectNode($n);
             }
         }
-        $sym = RefRuntime::relFor($this->own->boxValueFlavor($n->type));
+        $sym = $this->boxRelFor($n->type, $k);
         if ($sym === null) {
             $this->rejectNode($n);
         }
