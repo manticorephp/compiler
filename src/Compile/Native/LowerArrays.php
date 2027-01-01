@@ -1360,7 +1360,13 @@ trait LowerArrays
                     $h = $this->kInt(1);
                     if ($this->nullStatic($t->name)) {
                         $h = $this->f->newVreg();
-                        $this->emit(new LirOp('cset', $h, [$this->boxLoad($this->boxAt($t->name), 'i')], 0, true, '', 'ne'));
+                        $w = $this->boxLoad($this->boxAt($t->name), $this->localKind[$t->name]);
+                        if ($this->localKind[$t->name] === 'f') {
+                            $fv = $w;
+                            $w = $this->f->newVreg();
+                            $this->emit(new LirOp('fbits', $w, [$fv]));
+                        }
+                        $this->emit(new LirOp('cset', $h, [$w], 0, true, '', 'ne'));
                     }
                     if (isset($this->unboundFlag[$t->name])) {
                         $b2 = $this->f->newVreg();

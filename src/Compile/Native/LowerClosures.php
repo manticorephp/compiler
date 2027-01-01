@@ -3766,7 +3766,17 @@ trait LowerClosures
         $go = $this->f->newBlock();
         $this->emit(new LirOp('cbr', -1, [$k], 8, true, '', 'gt', $ref->id, $go->id));
         $this->start($ref);
-        $this->boxLoad($w, 'c', $w);
+        // (the box's kind is the run-time code's: each arm's class is checked, the word itself loaded alike)
+        foreach (Program::$check ? [1 => 'i', 2 => 'b', 3 => 'f', 4 => 's', 5 => 'a', 6 => 'o', 7 => 'c'] : [] as $code => $bk) {
+            $is = $this->f->newBlock();
+            $next = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$k], $code + 8, true, '', 'eq', $is->id, $next->id));
+            $this->start($is);
+            $this->boxCheck($w, $bk);
+            $this->br($next);
+            $this->start($next);
+        }
+        $this->boxLoad($w, '', $w);
         $this->emit(new LirOp('mov', $k, [$this->aluK('subi', $k, 8)]));
         $this->start($go);
         $d = $this->f->newVreg();

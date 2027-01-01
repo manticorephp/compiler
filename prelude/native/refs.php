@@ -248,7 +248,7 @@ function __nat_tref_bind(int $box, int $r): void
         return;
     }
     $t = $ok < 0 ? __nat_tref_coerce_r($v, $r) : __nat_undef();
-    if (__nat_tref_w($box, -8) === 0x7E66000000000009) {
+    if ((__nat_tref_w($box, -8) & -0xFFFFFFF1) === 0x7E66000000000009) {
         if (!__nat_is_undef($t)) {
             $first = __nat_tref_w(__nat_tref_w($box, 16), 8);
             throw new TypeError('Reference with value of type ' . \get_debug_type($v) . ' held by property ' . __nat_tref_s($first, 24)

@@ -951,12 +951,12 @@ trait LowerImports
                 if ($this->globalRepr($f[1]) !== $f[2]) {
                     throw new \RuntimeException('a library was compiled with $' . \substr($f[1], 3) . ' as ' . $f[2] . ', this program has ' . $this->globalRepr($f[1]));
                 }
-                $this->cellSym($f[1]);
+                $this->cellSym($f[1], $this->staticBoxKind($f[1], 'c'));
             } elseif ($f[0] === 'static') {
                 if (!isset($this->globalUsed[$f[1]]) || $this->staticKind($this->globalUsed[$f[1]], $f[1]) !== $f[2]) {
                     throw new \RuntimeException('a library was compiled with static property ' . $f[1] . ' as ' . $f[2] . ', this program has ' . (isset($this->globalUsed[$f[1]]) ? $this->globalUsed[$f[1]]->toString() : 'none'));
                 }
-                $this->globalSym($f[1], $f[2] === 'c');
+                $this->globalSym($f[1], $this->staticBoxKind($f[1], $f[2]));
             }
         }
     }

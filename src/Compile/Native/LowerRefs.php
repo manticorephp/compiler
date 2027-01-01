@@ -525,7 +525,7 @@ trait LowerRefs
     /**
      * A store of owned cell `$v` through box `$bx` (a value-word address: a REF cell's box, or an A name's `addr`,
      * which may be a frame / element slot instead) in a program with typed references: a box carrying type sources
-     * (magic word {@see RefRuntime::TYPED_MAGIC}) sends `$v` through php's check (`__nat_tref_assign`: the coerced
+     * ({@see RefRuntime::typedTest}) sends `$v` through php's check (`__nat_tref_assign`: the coerced
      * value or the TypeError); `$v` is replaced in place by what to store, so it must be the caller's own vreg, never a
      * local's register (a borrowed cell read: {@see trefCopy} first). `$name`: the reference written by name; a scoped
      * foreach variable's address may be a plain element, so its box ({@see $scopedBox}) is tested first.
@@ -538,7 +538,7 @@ trait LowerRefs
         $slow = $this->f->newBlock();
         $go = $this->f->newBlock();
         $bx = $this->headerOf($bx, $name, $go->id);
-        $this->emit(new LirOp('cbr', -1, [$this->ldw($bx, MemoryAbi::REF_MAGIC_OFFSET), $this->kInt(RefRuntime::TYPED_MAGIC)], 0, false, '', 'eq', $slow->id, $go->id));
+        $this->typedTest($bx, $slow->id, $go->id);
         $this->start($slow);
         $this->trefCall($fn, $v, $bx);
         $this->start($go);
@@ -560,7 +560,7 @@ trait LowerRefs
         $this->emit(new LirOp('cbr', -1, [$this->boxLoad($box, 'c'), $this->cellConst(MemoryAbi::CELL_NULL)], 0, false, '', 'eq', $null->id, $go->id));
         $this->start($null);
         $box = $this->headerOf($box, $name, $go->id);
-        $this->emit(new LirOp('cbr', -1, [$this->ldw($box, MemoryAbi::REF_MAGIC_OFFSET), $this->kInt(RefRuntime::TYPED_MAGIC)], 0, false, '', 'eq', $slow->id, $go->id));
+        $this->typedTest($box, $slow->id, $go->id);
         $this->start($slow);
         if (!isset($this->callees[self::TREF_INIT])) {
             $this->reject('typed reference store (' . self::TREF_INIT . ' not loaded)', '');
@@ -585,6 +585,13 @@ trait LowerRefs
         $this->emit(new LirOp('cbr', -1, [$box], 0, true, '', 'eq', $none, $has->id));
         $this->start($has);
         return $box;
+    }
+
+    /** Branch on "the box at `$bx` carries type sources" ({@see RefRuntime::typedTest} in lowered code). */
+    private function typedTest(int $bx, int $yes, int $no): void
+    {
+        $h = $this->aluK('andi', $this->ldw($bx, MemoryAbi::REF_MAGIC_OFFSET), RefRuntime::HDR_MASK);
+        $this->emit(new LirOp('cbr', -1, [$h, $this->kInt(RefRuntime::TYPED_MAGIC)], 0, false, '', 'eq', $yes, $no));
     }
 
     /** `$v` in a fresh vreg (with typed references in the program), for {@see trefCheck} / {@see trefCall} to replace. */
@@ -870,7 +877,7 @@ trait LowerRefs
             $k = $this->localKind[$name];
             if (isset($this->rp->cell[$name])) {
                 $a = $this->f->newVreg();
-                $this->emit(new LirOp('adr', $a, [], -MemoryAbi::REF_MAGIC_OFFSET, false, $this->cellSym($this->rp->cell[$name], $k === 'c')));
+                $this->emit(new LirOp('adr', $a, [], -MemoryAbi::REF_MAGIC_OFFSET, false, $this->cellSym($this->rp->cell[$name], $this->staticBoxKind($this->rp->cell[$name], $k, $this->rp->binding[$name] ?? null))));
                 $this->refAddr[$name] = $a;
                 if (isset($this->rp->owning[$name])) {
                     $o = $this->f->newVreg();
@@ -961,7 +968,7 @@ trait LowerRefs
         } else {
             $this->reject('reference to param $' . $name . ' of another value class', $pt->toString());
         }
-        return $this->call(RefRuntime::NEW, [$v], 'i');
+        return $this->call(RefRuntime::creator($k, $this->rp->binding[$name] ?? $pt), [$v], 'i');
     }
 
     /**
@@ -978,7 +985,7 @@ trait LowerRefs
         $join = $this->f->newBlock();
         $this->emit(new LirOp('cbr', -1, [$a], 0, true, '', 'eq', $alloc->id, $join->id));
         $this->start($alloc);
-        $b = $this->newBox($this->lazyBox[$name]);
+        $b = $this->newBox($this->lazyBox[$name], $this->rp->binding[$name] ?? null);
         $this->emit(new LirOp('mov', $a, [$b]));
         $this->emit(new LirOp('mov', $this->refOwn[$name], [$b]));
         $this->start($join);
@@ -988,10 +995,11 @@ trait LowerRefs
     /**
      * THE owner of a box's value word (`$box` = the box's `data`, or a slot that may be one): every read and write of
      * it goes through {@see boxLoad} / {@see boxStore} ({@see RefRuntime::load} / {@see RefRuntime::store} in runtime
-     * helpers). `$k` is the value class of the access; an fvreg for `f`. `$into` takes the value in place of a fresh vreg.
+     * helpers). `$k` is the value class of the access; an fvreg for `f`, '' the word of a box whose kind is a run-time code. `$into` takes the value in place of a fresh vreg.
      */
     private function boxLoad(int $box, string $k, int $into = -1): int
     {
+        $this->boxCheck($box, $k);
         $d = $into >= 0 ? $into : ($k === 'f' ? $this->f->newFvreg() : $this->f->newVreg());
         $this->emit(new LirOp($k === 'f' ? 'ldf' : 'ld', $d, [$box], 0));
         return $d;
@@ -1000,19 +1008,29 @@ trait LowerRefs
     /** Store `$v` into the value word: no counts move, no check. */
     private function boxStore(int $box, int $v, string $k): void
     {
+        $this->boxCheck($box, $k);
         $this->emit(new LirOp($k === 'f' ? 'stf' : 'st', -1, [$v, $box], 0));
     }
 
     /** The value word's address, as handed to a callee or a slot helper. */
     private function boxValueAt(int $box, string $k): int
     {
+        $this->boxCheck($box, $k);
         return $box;
     }
 
-    /** A fresh box holding the null of value class `$k` ('' for a string: the immortal empty literal). */
-    private function newBox(string $k): int
+    /** NBE_CHECK: trap when `$box` is a box of another kind than class `$k` reads ('' : the reader tests a run-time kind itself). */
+    private function boxCheck(int $box, string $k): void
     {
-        return $this->call(RefRuntime::NEW, [$this->nullOf($k)], 'i');
+        if (Program::$check && $k !== '') {
+            $this->emit(new LirOp('call', -1, [$box], 0, false, RefRuntime::CHK . $k));
+        }
+    }
+
+    /** A fresh box holding the null of value class `$k`, type `$t` ('' for a string: the immortal empty literal). */
+    private function newBox(string $k, ?Type $t): int
+    {
+        return $this->call(RefRuntime::creator($k, $t), [$this->nullOf($k)], 'i');
     }
 
     /** The word a fresh slot of value class `$k` starts as: '' for a string, `CELL_NULL` for a cell, else 0. */
@@ -1022,17 +1040,18 @@ trait LowerRefs
     }
 
     /**
-     * A module cell as a static box in `__DATA,__data`: `[magic, 0, REF_RC_STATIC]` (§2.2, lead decision 1).
-     * `$cell` is the MIR global (`@g_x`, `@__sl_f__x`); the address of its value word is the symbol + 8.
+     * A module cell as a static box in `__DATA,__data`: `[header, null, REF_RC_STATIC]` (§2.2, lead decision 1),
+     * a value of kind `$kind` ({@see staticBoxKind}). `$cell` is the MIR global (`@g_x`, `@__sl_f__x`); the address of
+     * its value word is the symbol + 8.
      */
-    private function cellSym(string $cell, bool $cellKind = false): string
+    private function cellSym(string $cell, string $kind): string
     {
         $sym = 'nrt_g_' . \substr(self::symbol(\ltrim($cell, '@')), 4);
         if (NativeLib::$building && \str_starts_with($cell, '@g_')) {
             $this->importGlobal($cell);
             return $sym;
         }
-        $this->rwData[$sym] ??= \pack('P', MemoryAbi::REF_TAG_MAGIC) . \pack('P', $cellKind ? MemoryAbi::CELL_NULL : 0) . \pack('P', MemoryAbi::REF_RC_STATIC)
+        $this->rwData[$sym] ??= \pack('P', RefRuntime::header($kind)) . \pack('P', $kind === 'c' ? MemoryAbi::CELL_NULL : 0) . \pack('P', MemoryAbi::REF_RC_STATIC)
             // a program with typed references: the source-list word (RefRuntime::T_SRC_OFFSET) a global bound to a typed property fills
             . (Program::typedBoxes() ? \pack('P', 0) : '');
         return $sym;
@@ -1190,7 +1209,7 @@ trait LowerRefs
         if ($k === 'a' && ($drop === '' || $drop === 'cell') && isset($this->refOwn[$name]) && !isset($this->rp->cell[$name])) {
             $drop = 'vec';
         }
-        $old = $drop !== '' ? $this->boxLoad($this->boxAt($name), $k === 'f' ? 'i' : $k) : -1;
+        $old = $drop !== '' ? $this->boxLoad($this->boxAt($name), $k) : -1;
         $this->refPut($name, $v);
         if ($old >= 0) {
             $this->releaseFlavor($drop, $old, '$' . $name);
@@ -1565,7 +1584,7 @@ trait LowerRefs
             }
             $box = $this->call($this->keyed($kk, RefRuntime::BOX, RefRuntime::BOX . '_s', RefRuntime::BOX . '_c'), [$e, $key], 'i');
             $this->freshKey($l->index, $kk, $key);
-            $this->stamp($this->boxLoad($e, 'c'), MemoryAbi::ARRAY_ELEM_HINT_CELL);
+            $this->stamp($this->boxLoad($e, 'a'), MemoryAbi::ARRAY_ELEM_HINT_CELL);
         }
         if ($open) {
             $this->chainOpen = [$backs, $fs, $name, $top, $put];
@@ -2334,7 +2353,7 @@ trait LowerRefs
             $this->emit(new LirOp('fbits', $w, [$r]));
             $r = $w;
         }
-        return $this->call(RefRuntime::NEW, [$r], 'i');
+        return $this->call(RefRuntime::creator($k, $this->fd->returnType), [$r], 'i');
     }
 
     /** `unset($x)` of an A name: the binding is broken, the name is a fresh variable (a scoped foreach var: nothing). */
@@ -2364,7 +2383,7 @@ trait LowerRefs
             $this->emit(new LirOp('const', $this->refOwn[$name], [], 0));
             return;
         }
-        $b = $this->newBox($this->localKind[$name]);
+        $b = $this->newBox($this->localKind[$name], $this->rp->binding[$name] ?? null);
         $this->emit(new LirOp('mov', $this->refAddr[$name], [$b]));
         $this->emit(new LirOp('mov', $this->refOwn[$name], [$b]));
     }
@@ -2375,7 +2394,7 @@ trait LowerRefs
         if ($n->guard === '' || $n->init === null) {
             return;
         }
-        $g = $this->adrSym($this->cellSym($n->guard));
+        $g = $this->adrSym($this->cellSym($n->guard, 'i'));
         $flag = $this->ldw($g, -MemoryAbi::REF_MAGIC_OFFSET);
         $init = $this->f->newBlock();
         $done = $this->f->newBlock();
@@ -2670,7 +2689,7 @@ trait LowerRefs
             } else {
                 $v = $pk === 'i' ? $this->expr($a) : ($pk === 'c' ? $this->cellElemWord($a) : ($pk === 's' ? $this->argFor('s', $a) : $this->kInt(0)));
             }
-            return $this->callBox($this->call(RefRuntime::NEW, [$v], 'i'), $rel);
+            return $this->callBox($this->call(RefRuntime::creator($pk, $p->type), [$v], 'i'), $rel);
         }
         if (($pk === 'i' || $pk === 'f') && $levels === []
             && ($a instanceof \Compile\Mir\IntConst || $a instanceof \Compile\Mir\BoolConst || $a instanceof \Compile\Mir\FloatConst)) {
@@ -3085,7 +3104,7 @@ trait LowerRefs
                 $v = $bits;
             }
         }
-        return $this->callBox($this->call(RefRuntime::NEW, [$v], 'i'), $rel);
+        return $this->callBox($this->call(RefRuntime::creator($pk, $p->type), [$v], 'i'), $rel);
     }
 
     /**
@@ -3124,7 +3143,7 @@ trait LowerRefs
                 $v = $bits;
             }
         }
-        return $this->callBox($this->call(RefRuntime::NEW, [$v], 'i'), $rel);
+        return $this->callBox($this->call(RefRuntime::creator($pk, $a->type), [$v], 'i'), $rel);
     }
 
     /** {@see refArg}: raise `f(): Argument #N ($p) must be of type T, <type of $prop's value> given`; answers a dead address. */
@@ -3349,7 +3368,7 @@ trait LowerRefs
             $this->pureKey($idx);
             return [$this->keyKind($idx), $this->expr($idx)];
         }
-        $buf = $this->boxLoad($slot, 'c');
+        $buf = $this->boxLoad($slot, 'a');
         $d = $this->f->newVreg();
         $has = $this->f->newBlock();
         $join = $this->f->newBlock();
@@ -3392,7 +3411,7 @@ trait LowerRefs
         $e = $this->call($this->keyed($kk, RefRuntime::SLOT, RefRuntime::SLOT . '_s', RefRuntime::SLOT . '_c'), [$slot, $key, $this->nullOf($ek)], 'i');
         if (Program::$tref !== [] && $ek === 'c') {
             // (a REF element answers its box's value word: only then is there a header before the address)
-            $w = $this->ldw($this->call($this->keyed($kk, ArrayRuntime::LOOKUP, ArrayRuntime::LOOKUP_S, ArrayRuntime::LOOKUP_C), [$this->boxLoad($slot, 'c'), $key], 'i'), 0);
+            $w = $this->ldw($this->call($this->keyed($kk, ArrayRuntime::LOOKUP, ArrayRuntime::LOOKUP_S, ArrayRuntime::LOOKUP_C), [$this->boxLoad($slot, 'a'), $key], 'i'), 0);
             $box = $this->addrBox[$e] = $this->kInt(0);
             $ref = $this->f->newBlock();
             $go = $this->f->newBlock();
@@ -3406,7 +3425,7 @@ trait LowerRefs
         if ($hint === MemoryAbi::ARRAY_ELEM_HINT_CELL) {
             $this->cellifyBuffer($slot);
         }
-        $this->stamp($this->boxLoad($slot, 'c'), $hint);
+        $this->stamp($this->boxLoad($slot, 'a'), $hint);
         return $e;
     }
 
@@ -3416,7 +3435,7 @@ trait LowerRefs
      */
     private function cellifyBuffer(int $slot): void
     {
-        $buf = $this->boxLoad($slot, 'c');
+        $buf = $this->boxLoad($slot, 'a');
         $raw = $this->f->newBlock();
         $done = $this->f->newBlock();
         $h = $this->aluK('andi', $this->ldw($buf, MemoryAbi::ARRAY_FLAGS_OFFSET), MemoryAbi::ARRAY_ELEM_HINT_MASK);
@@ -3435,7 +3454,7 @@ trait LowerRefs
         }
         $key = $this->expr($lv->index);
         if ($missing !== '') {
-            $has = $this->call($this->keyed($kk, ArrayRuntime::HAS, ArrayRuntime::HAS_S, ArrayRuntime::HAS_C), [$this->boxLoad($slot, 'c'), $key], 'i');
+            $has = $this->call($this->keyed($kk, ArrayRuntime::HAS, ArrayRuntime::HAS_S, ArrayRuntime::HAS_C), [$this->boxLoad($slot, 'a'), $key], 'i');
             $bad = $this->f->newBlock();
             $ok = $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$has], 0, true, '', 'eq', $bad->id, $ok->id));
@@ -3448,7 +3467,7 @@ trait LowerRefs
         $null = $this->nullOf($ek);
         $e = $this->call($this->keyed($kk, RefRuntime::SLOT, RefRuntime::SLOT . '_s', RefRuntime::SLOT . '_c'), [$slot, $key, $null], 'i');
         $this->freshKey($lv->index, $kk, $key);
-        $this->stamp($this->boxLoad($slot, 'c'), $this->storeHint($lv->array->type, $lv->type));
+        $this->stamp($this->boxLoad($slot, 'a'), $this->storeHint($lv->array->type, $lv->type));
         return $e;
     }
 

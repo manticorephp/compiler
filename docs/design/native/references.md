@@ -100,9 +100,25 @@ value @REF_VALUE_OFFSET, rc @REF_RC_OFFSET]`, `REF_BOX_BYTES`, `data = base - RE
 The pointer every holder keeps is `data`, so **a box pointer is also a valid value-slot address**
 (`value` at offset 0): one by-ref ABI serves boxes and plain slots.
 
+**Header** (`RefRuntime::header`): `REF_TAG_MAGIC | kind << 4 | typed`. It says what the value word holds.
+
+| bits | |
+|---|---|
+| 0 | typed: the box carries type sources (`ref_t_add` sets it, `ref_t_del` of the last one clears it; the kind stays) |
+| 1-3, 32-63 | the magic |
+| 4-6 | kind: `c` 0, `i` 1, `f` 2, `b` 3, `s` 4, `a` 5, `o` 6 (`b`: machine class `i` of a bool type) |
+| 8-31 | reserved, 0 |
+
+A test of the header masks the rest off (`RefRuntime::HDR_MASK`, `typedTest`); never compare the whole word. A creator
+names the kind (`ref_new` a cell, `ref_new_<k>` a raw value, `RefRuntime::creator`). A static box's kind is the type the
+whole program gives the cell (`LowerObjects::staticBoxKind`), not its first user's: workers and libraries lay out the same
+bytes. Every read and write of a value word goes through `boxLoad` / `boxStore` / `boxValueAt` with the kind's class; under
+`NBE_CHECK` those and the box's free trap when the header names another kind. The word before a plain slot or element is no
+header and passes. Cell-class helpers of the runtime (`RefRuntime::load` / `store`) do not trap.
+
 **Module cells become static boxes.** Every global-backed word (`global`, `static`, superglobal,
 and static properties — today `nrt_g_*` in `__DATA,__data`, `LowerObjects::globalSym`) is laid
-out as a box in `__DATA,__data`: `[REF_TAG_MAGIC, default, REF_RC_STATIC]`; the name's `addr` =
+out as a box in `__DATA,__data`: `[header, default, REF_RC_STATIC]`; the name's `addr` =
 `adr nrt_g_<x>` + `-REF_MAGIC_OFFSET`. Then `&$global`, `&C::$p`, `return $static` by ref and a
 by-ref capture of a global all hand out a genuine box, and the LLVM leftover "static-prop source"
 does not exist natively. `REF_RC_STATIC` = new append-only `MemoryAbi` constant (proposed `0`: a

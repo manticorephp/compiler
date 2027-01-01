@@ -96,13 +96,14 @@ trait LowerObjects
     }
 
     /**
-     * The static box of a static property, emitted on first use in __DATA,__data: `[REF_TAG_MAGIC, default,
-     * REF_RC_STATIC]` (the {@see cellSym} layout), so `&C::$p` and a by-ref return of it hand out a box. The
-     * default is its constant (int / bool / float bits / a literal's data pointer, else 0 — `globalInit`); the
+     * The static box of a static property, emitted on first use in __DATA,__data: `[header, default,
+     * REF_RC_STATIC]` (the {@see cellSym} layout, a value of kind `$kind`), so `&C::$p` and a by-ref return of it
+     * hand out a box. The default is its constant (int / bool / float bits / a literal's data pointer, else 0 — `globalInit`); the
      * value word is at symbol − {@see MemoryAbi::REF_MAGIC_OFFSET}.
      */
-    private function globalSym(string $g, bool $cell = false): string
+    private function globalSym(string $g, string $kind): string
     {
+        $cell = $kind === 'c';
         if (!isset($this->globalDefault[$g]) || isset($this->globalExtern[$g])) {
             $this->reject('static property cell ' . $g, '');
         }
@@ -133,7 +134,7 @@ trait LowerObjects
             $this->relocs[$sym] = [-MemoryAbi::REF_MAGIC_OFFSET => $this->litSym($def->value)];
             $w = MemoryAbi::STRING_HEADER_SIZE;
         }
-        $this->rwData[$sym] = \pack('P', MemoryAbi::REF_TAG_MAGIC) . \pack('P', $w) . \pack('P', MemoryAbi::REF_RC_STATIC)
+        $this->rwData[$sym] = \pack('P', RefRuntime::header($kind)) . \pack('P', $w) . \pack('P', MemoryAbi::REF_RC_STATIC)
             . (Program::typedBoxes() ? \pack('P', 0) : '');
         return $sym;
     }
@@ -312,10 +313,21 @@ trait LowerObjects
         return false;
     }
 
+    /**
+     * The kind of the static box of module cell / static property `$g`, accessed as class `$k` (type `$t`): of the type
+     * the whole program gives it, whichever body names it first.
+     */
+    private function staticBoxKind(string $g, string $k, ?Type $t = null): string
+    {
+        $pt = $this->globalBinding[$g] ?? $this->globalUsed[$g] ?? null;
+        $pk = $pt === null ? '' : self::kind($pt);
+        return $pk === '' ? RefRuntime::boxKind($k, $t) : RefRuntime::boxKind($pk, $pt);
+    }
+
     private function staticSlot(string $g, string $k): int
     {
         if (\str_starts_with($g, '@g_')) {
-            return $this->aluK('addi', $this->adrSym($this->cellSym($g, $k === 'c')), -MemoryAbi::REF_MAGIC_OFFSET);
+            return $this->aluK('addi', $this->adrSym($this->cellSym($g, $this->staticBoxKind($g, $k))), -MemoryAbi::REF_MAGIC_OFFSET);
         }
         if (isset($this->globalDefault[$g]) && !self::constDefault($this->globalDefault[$g])) {
             // one representation for a runtime-initialised slot, whichever of its init and its uses comes first
@@ -325,7 +337,7 @@ trait LowerObjects
             $this->globalInitKind[$g] = $k;
         }
         $d = $this->f->newVreg();
-        $this->emit(new LirOp('adr', $d, [], -MemoryAbi::REF_MAGIC_OFFSET, false, $this->globalSym($g, $k === 'c')));
+        $this->emit(new LirOp('adr', $d, [], -MemoryAbi::REF_MAGIC_OFFSET, false, $this->globalSym($g, $this->staticBoxKind($g, $k))));
         return $d;
     }
 
@@ -464,7 +476,7 @@ trait LowerObjects
         }
         $a = $this->staticSlot($n->global, $k);
         $drop = $this->own->staticSlotFlavor($dt);
-        $old = $drop !== '' ? $this->boxLoad($a, $k === 'f' ? 'i' : $k) : -1;
+        $old = $drop !== '' ? $this->boxLoad($a, $k) : -1;
         $this->boxStore($a, $v, $k);
         if ($old >= 0) {
             $this->releaseFlavor($drop, $old, $n->global);

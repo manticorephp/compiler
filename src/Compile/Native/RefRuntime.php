@@ -3,6 +3,7 @@
 namespace Compile\Native;
 
 use Compile\MemoryAbi;
+use Compile\Mir\Type;
 
 /**
  * Reference helpers for {@see Runtime}, generated as LIR on demand (docs/design/native/references.md §3.2).
@@ -12,7 +13,10 @@ use Compile\MemoryAbi;
  */
 final class RefRuntime
 {
+    /** `ref_new{,_<kind>}(word) → box` (rc 1) of a value of kind `<kind>` ({@see KINDS}; no suffix: a cell). */
     public const NEW = '__nrt_ref_new';
+    /** `chk_<k>(addr)` ({@see Program::$check}): {@see kindCheck} of an access of class `<k>` at value-word address `addr`. */
+    public const CHK = '__nrt_ref_chk_';
     public const RETAIN = '__nrt_ref_retain';
     /** Release by the box value's kind: '' scalar, s string, o object, a array, ab array of scalars (buffer only), c cell. */
     public const REL = '__nrt_ref_rel';
@@ -39,6 +43,75 @@ final class RefRuntime
     public const T_DROP = '__nrt_ref_t_drop';
     public const T_CLONE = '__nrt_ref_t_clone';
     public const T_SRC_OFFSET = 16;
+
+    /** The box kind a header names, in bits 4-6 of the magic word ({@see header}); `b` is machine class `i` of a bool type. */
+    private const KINDS = ['c' => 0, 'i' => 1, 'f' => 2, 'b' => 3, 's' => 4, 'a' => 5, 'o' => 6];
+    /** The header bits that identify a box and say whether it is typed: the magic without the kind and the reserved bits 8-31. */
+    public const HDR_MASK = -0xFFFFFFF1;
+
+    /** The header word of a box whose value is of kind `$kind`; kind `c` is the plain {@see MemoryAbi::REF_TAG_MAGIC}. */
+    public static function header(string $kind): int
+    {
+        return MemoryAbi::REF_TAG_MAGIC | (self::KINDS[$kind] << 4);
+    }
+
+    /** The kind of a box holding a value of class `$k`, type `$t`. */
+    public static function boxKind(string $k, ?Type $t): string
+    {
+        return $k === 'i' && $t !== null && $t->kind === Type::KIND_BOOL ? 'b' : $k;
+    }
+
+    /** The creator of a box holding a value of class `$k`, type `$t`. */
+    public static function creator(string $k, ?Type $t): string
+    {
+        $kind = self::boxKind($k, $t);
+        return $kind === 'c' ? self::NEW : self::NEW . '_' . $kind;
+    }
+
+    public function __construct(private Runtime $rt)
+    {
+    }
+
+    /** Branch on "the box of header word `$hdr` carries type sources". */
+    public static function typedTest(LirBuilder $b, int $hdr, LirBlock $yes, LirBlock $no): void
+    {
+        $b->cbr('eq', self::immOp($b, 'andi', $hdr, self::HDR_MASK), $b->k(self::TYPED_MAGIC), false, $yes, $no);
+    }
+
+    /**
+     * {@see Program::$check}: trap unless the box at `$d` is of a kind an access of class `$k` may read (class `i`, and ''
+     * a release of any scalar, take several). The word before an element or a property slot is no box header: it passes. A
+     * frame slot of a raw class has no guard word, and the stack word before it may be a dead header: an address on the
+     * stack above this frame is no box. ponytail: nor is a heap box within 8 MB above a fiber's stack then.
+     */
+    private function kindCheck(LirBuilder $b, int $d, string $k, string $msg): void
+    {
+        $ok = $b->block();
+        $heap = $b->block();
+        $box = $b->block();
+        $fp = $b->f->newVreg();
+        $b->emit(new LirOp('fp', $fp));
+        $b->cbr('hs', $b->op('sub', $d, $fp), $b->k(1 << 23), false, $heap, $ok);
+        $b->at($heap);
+        $hdr = $b->ld($d, MemoryAbi::REF_MAGIC_OFFSET);
+        $b->cbr('eq', self::immOp($b, 'andi', $hdr, self::HDR_MASK & ~1), $b->k(MemoryAbi::REF_TAG_MAGIC), false, $box, $ok);
+        $b->at($box);
+        $n = self::immOp($b, 'andi', $hdr, 0x70);
+        foreach (['i' => ['i', 'b'], '' => ['i', 'f', 'b']][$k] ?? [$k] as $kind) {
+            $next = $b->block();
+            $b->cbr('eq', $n, self::KINDS[$kind] << 4, true, $ok, $next);
+            $b->at($next);
+        }
+        $this->rt->checkFail($b, 'reference box of another kind (' . $msg . ')');
+        $b->at($ok);
+    }
+
+    private static function immOp(LirBuilder $b, string $op, int $v, int $imm): int
+    {
+        $d = $b->f->newVreg();
+        $b->emit(new LirOp($op, $d, [$v], $imm, true));
+        return $d;
+    }
 
     public static function owns(string $name): bool
     {
@@ -100,10 +173,11 @@ final class RefRuntime
                 $b->call(CellRuntime::DROP, [$w], false);
             }
             $b->ret();
-        } elseif ($name === self::NEW) {
+        } elseif (\str_starts_with($name, self::NEW)) {
+            $kind = $name === self::NEW ? 'c' : \substr($name, \strlen(self::NEW) + 1);
             $v = $b->param();
             $base = $b->call('malloc', [$b->k(Program::typedBoxes() ? MemoryAbi::REF_BOX_BYTES + 8 : MemoryAbi::REF_BOX_BYTES)]);
-            $b->st($b->k(MemoryAbi::REF_TAG_MAGIC), $base, 0);
+            $b->st($b->k(self::header($kind)), $base, 0);
             $d = $b->addi($base, -MemoryAbi::REF_MAGIC_OFFSET);
             self::store($b, $v, $d);
             $b->st($b->k(1), $d, MemoryAbi::REF_RC_OFFSET);
@@ -112,6 +186,10 @@ final class RefRuntime
             $d = $b->param();
             $rc = $this->counted($b, $d);
             $b->st($b->addi($rc, 1), $d, MemoryAbi::REF_RC_OFFSET);
+            $b->ret();
+        } elseif (\str_starts_with($name, self::CHK)) {
+            $k = \substr($name, \strlen(self::CHK));
+            $this->kindCheck($b, $b->param(), $k, 'read as ' . $k);
             $b->ret();
         } elseif ($name === self::SLOT_BOX) {
             $this->promote($b, $b->param());
@@ -165,6 +243,10 @@ final class RefRuntime
     private function free(LirBuilder $b, string $k): void
     {
         $d = $b->param();
+        if (Program::$check) {
+            $c = $k === '' ? '' : $k[1];
+            $this->kindCheck($b, $d, $c, 'freed as ' . ($c === '' ? 'a scalar' : $c));
+        }
         $sym = ['' => '', '_s' => Runtime::RELEASE, '_o' => ObjectRuntime::RELEASE, '_a' => ArrayRuntime::RELEASE, '_ab' => ArrayRuntime::RELEASE_BUF, '_c' => CellRuntime::DROP][$k];
         if ($sym !== '') {
             $b->call($sym, [self::load($b, $d)], false);
@@ -172,7 +254,7 @@ final class RefRuntime
         if (Program::typedBoxes()) {
             $typed = $b->block();
             $go = $b->block();
-            $b->cbr('eq', $b->ld($d, MemoryAbi::REF_MAGIC_OFFSET), $b->k(self::TYPED_MAGIC), false, $typed, $go);
+            self::typedTest($b, $b->ld($d, MemoryAbi::REF_MAGIC_OFFSET), $typed, $go);
             $b->at($typed);
             $b->call('free', [$b->ld($d, self::T_SRC_OFFSET)], false);
             $b->br($go);
@@ -182,7 +264,7 @@ final class RefRuntime
         $b->ret();
     }
 
-    /** {@see T_ADD}: append `rec` to the box's source list (grown by realloc), the magic word says typed. */
+    /** {@see T_ADD}: append `rec` to the box's source list (grown by realloc), the header says typed. */
     private function typedAdd(LirBuilder $b): void
     {
         $d = $b->param();
@@ -194,7 +276,8 @@ final class RefRuntime
         $b->emit(new LirOp('const', $n, [], 0));
         $has = $b->block();
         $grow = $b->block();
-        $b->cbr('eq', $b->ld($d, MemoryAbi::REF_MAGIC_OFFSET), $b->k(self::TYPED_MAGIC), false, $has, $grow);
+        $hdr = $b->ld($d, MemoryAbi::REF_MAGIC_OFFSET);
+        self::typedTest($b, $hdr, $has, $grow);
         $b->at($has);
         $b->mov($l, $b->ld($d, self::T_SRC_OFFSET));
         $b->mov($n, $b->ld($l, 0));
@@ -205,15 +288,13 @@ final class RefRuntime
         $b->st($rec, $b->op('add', $l2, $sz), 8);
         $b->st($b->addi($n, 1), $l2, 0);
         $b->st($l2, $d, self::T_SRC_OFFSET);
-        $b->st($b->k(self::TYPED_MAGIC), $d, MemoryAbi::REF_MAGIC_OFFSET);
+        $b->st(self::immOp($b, 'orri', $hdr, 1), $d, MemoryAbi::REF_MAGIC_OFFSET);
         $b->ret();
     }
 
     private static function shl3(LirBuilder $b, int $v): int
     {
-        $d = $b->f->newVreg();
-        $b->emit(new LirOp('lsli', $d, [$v], 3));
-        return $d;
+        return self::immOp($b, 'lsli', $v, 3);
     }
 
     /** {@see T_DEL}: remove one `rec` from the box's source list (the last one moves into its place); none left: untyped. */
@@ -223,7 +304,8 @@ final class RefRuntime
         $rec = $b->param();
         $out = $b->block();
         $go = $b->block();
-        $b->cbr('ne', $b->ld($d, MemoryAbi::REF_MAGIC_OFFSET), $b->k(self::TYPED_MAGIC), false, $out, $go);
+        $hdr = $b->ld($d, MemoryAbi::REF_MAGIC_OFFSET);
+        self::typedTest($b, $hdr, $go, $out);
         $b->at($out);
         $b->ret();
         $b->at($go);
@@ -252,7 +334,7 @@ final class RefRuntime
         $b->cbr('ne', $n1, 0, true, $out, $empty);
         $b->at($empty);
         $b->call('free', [$l], false);
-        $b->st($b->k(MemoryAbi::REF_TAG_MAGIC), $d, MemoryAbi::REF_MAGIC_OFFSET);
+        $b->st(self::immOp($b, 'andi', $hdr, ~1), $d, MemoryAbi::REF_MAGIC_OFFSET);
         $b->ret();
     }
 
