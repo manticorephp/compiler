@@ -1,0 +1,82 @@
+zzz ppp zzz ppp
+yyyyy
+a-pub a-pub A, b-pub a-pub B
+b-pub y b-pubb-pub
+a-pub iface
+H H secret
+self::Y
+  global: Cannot access "self" when no class scope is active | Cannot access "self" when no class scope is active
+  in A:   y | true
+  in B:   Undefined constant self::Y | false
+static::Y
+  global: Cannot access "static" when no class scope is active | Cannot access "static" when no class scope is active
+  in A:   y | true
+  in B:   Undefined constant static::Y | false
+parent::Y
+  global: Cannot access "parent" when no class scope is active | Cannot access "parent" when no class scope is active
+  in A:   Cannot access "parent" when current class scope has no parent | Cannot access "parent" when current class scope has no parent
+  in B:   Cannot access private constant parent::Y | false
+self::NOPE
+  global: Cannot access "self" when no class scope is active | Cannot access "self" when no class scope is active
+  in A:   Undefined constant self::NOPE | false
+  in B:   Undefined constant self::NOPE | false
+A::Y
+  global: Cannot access private constant A::Y | false
+  in A:   y | true
+  in B:   Cannot access private constant A::Y | false
+A::PROT
+  global: Cannot access protected constant A::PROT | false
+  in A:   prot | true
+  in B:   prot | true
+A::PUB
+  global: a-pub | true
+  in A:   a-pub | true
+  in B:   a-pub | true
+B::Y
+  global: Undefined constant B::Y | false
+  in A:   Undefined constant B::Y | false
+  in B:   Undefined constant B::Y | false
+B::PROT
+  global: Cannot access protected constant B::PROT | false
+  in A:   prot | true
+  in B:   prot | true
+B::IFACE
+  global: iface | true
+  in A:   iface | true
+  in B:   iface | true
+B::PUB
+  global: b-pub | true
+  in A:   b-pub | true
+  in B:   b-pub | true
+I::IFACE
+  global: iface | true
+  in A:   iface | true
+  in B:   iface | true
+U::Z
+  global: Cannot access private constant U::Z | false
+  in A:   Cannot access private constant U::Z | false
+  in B:   Cannot access private constant U::Z | false
+U::P
+  global: p | true
+  in A:   p | true
+  in B:   p | true
+Nope::X
+  global: Class "Nope" not found | false
+  in A:   Class "Nope" not found | false
+  in B:   Class "Nope" not found | false
+b::PROT
+  global: Cannot access protected constant b::PROT | false
+  in A:   prot | true
+  in B:   prot | true
+NOPE
+  global: Undefined constant "NOPE" | false
+  in A:   Undefined constant "NOPE" | false
+  in B:   Undefined constant "NOPE" | false
+Suit::Secret
+  global: Cannot access private constant Suit::Secret | false
+  in A:   Cannot access private constant Suit::Secret | false
+  in B:   Cannot access private constant Suit::Secret | false
+PHP_INT_SIZE
+  global: 8 | true
+  in A:   8 | true
+  in B:   8 | true

@@ -620,11 +620,24 @@ trait LowerExprs
             // `defined("NAME")` → compile-time bool against predefined +
             // user constants. A non-literal name asks {@see dynConstantSrc}'s
             // table at run time: folding it false answered no for every name.
+            // (a native library's call: in its adapter with the whole scope, in its own code with the called class)
+            if (($fnBare === 'constant' || $fnBare === 'defined')
+                && (\count($expr->args) === 4 && \str_starts_with($this->currentLowerFn, \Compile\Native\NativeLib::PREFIX)
+                    || \count($expr->args) === 2 && \Compile\Native\NativeLib::$building && $this->currentLowerClass !== '')) {
+                $this->sawDynConstant = true;
+                $scoped = [];
+                foreach ($expr->args as $a) { $scoped[] = $this->lowerExpr($a); }
+                if (\count($scoped) === 2) {
+                    $scoped = [$scoped[0], new StringConst($this->currentLowerClass, Type::string_()), $scoped[1],
+                        new BoolConst($this->lowerClosureDepth > 0, Type::bool_())];
+                }
+                return new Call('__mc_' . $fnBare, $scoped, $fnBare === 'defined' ? Type::bool_() : Type::cell());
+            }
             if ($fnBare === 'defined' && \count($expr->args) === 1) {
                 $a0 = $expr->args[0];
                 if ($a0->kind !== 'StringLiteral' || \strpos($this->stringLitValue($a0), '::') !== false) {
                     $this->sawDynConstant = true;
-                    return new Call('__mc_defined', [$this->lowerExpr($a0)], Type::bool_());
+                    return new Call('__mc_defined', $this->constNameArgs($a0), Type::bool_());
                 }
                 $nm = $this->constBareName($this->stringLitValue($a0));
                 if (isset($this->runtimeConstants[$nm])) {
@@ -646,7 +659,7 @@ trait LowerExprs
                 $a0 = $expr->args[0];
                 if ($a0->kind !== 'StringLiteral' || \strpos($this->stringLitValue($a0), '::') !== false) {
                     $this->sawDynConstant = true;
-                    return new Call('__mc_constant', [$this->lowerExpr($a0)], Type::cell());
+                    return new Call('__mc_constant', $this->constNameArgs($a0), Type::cell());
                 }
                 if ($a0->kind === 'StringLiteral') {
                     $nm = $this->constBareName($this->stringLitValue($a0));
@@ -832,6 +845,31 @@ trait LowerExprs
             // lowering of any call overwrites it.
             $call->srcArgc = \count($expr->args);
             return $this->wrapCallPost($call, $posts);
+    }
+
+    /**
+     * The arguments of `__mc_constant` / `__mc_defined`: the name, and in a class
+     * the scope that `self::X`, `static::X`, `parent::X` and a private constant are
+     * read from.
+     *
+     * @return Node[]
+     */
+    private function constNameArgs(\Parser\Ast\Expr $name): array
+    {
+        $args = [$this->lowerExpr($name)];
+        if ($this->currentLowerClass === '') { return $args; }
+        $args[] = new StringConst($this->currentLowerClass, Type::string_());
+        // Reading the called class makes a static method compile once per descendant,
+        // so only for a name that may begin with `static::`.
+        $lead = $args[0];
+        while ($lead instanceof \Compile\Mir\Concat) { $lead = $lead->left; }
+        $late = !($lead instanceof StringConst)
+            || \strncasecmp(\ltrim($lead->value, '\\'), 'static::', \min(8, \strlen(\ltrim($lead->value, '\\')))) === 0;
+        $args[] = $late
+            ? $this->lowerExpr(new \Parser\Ast\StaticAccess('static', 'class', $name->span))
+            : new StringConst($this->currentLowerClass, Type::string_());
+        $args[] = new BoolConst($this->lowerClosureDepth > 0, Type::bool_());
+        return $args;
     }
 
     private function lowerStaticAccessExpr(\Parser\Ast\StaticAccess $expr): ?Node

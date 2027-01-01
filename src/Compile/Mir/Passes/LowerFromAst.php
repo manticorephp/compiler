@@ -2690,19 +2690,28 @@ final class LowerFromAst implements Pass
         }
         foreach ($mainStmts as $ms) { $this->collectConstLits($ms, $names); }
         // A name built at run time (`$cls . '::' . $c`) cannot be spelled
-        // ahead: admit every public class constant the program declares.
-        foreach ($this->classDecls as $cd) {
-            // (what it inherits is its constant too: `C::K` of a parent's or an interface's)
-            $from = [$cd];
-            for ($i = 0; $i < \count($from); $i = $i + 1) {
-                foreach ($from[$i]->consts as $cc) {
-                    if ($cc->visibility === 'public' || $cc->visibility === '') { $names[\ltrim($cd->name, '\\') . '::' . $cc->name] = true; }
-                }
-                foreach ([...$from[$i]->extends, ...$from[$i]->implements] as $up) {
-                    $ud = $this->classDecls[\ltrim($up, '\\')] ?? null;
-                    if ($ud !== null) { $from[] = $ud; }
-                }
+        // ahead: admit every class constant the program declares. A trait's
+        // constants belong to the class that uses it.
+        /** @var string[] $visRows name literal => 'private' / 'protected' */
+        $visRows = [];
+        /** @var string[] $upRows class literal => its parent ('' for none), then its interfaces */
+        $upRows = [];
+        foreach ($names as $n => $_) {
+            // the constants of a declared class come from its declaration below
+            $dc = \strpos($n, '::');
+            if ($dc !== false && isset($this->classDecls[\substr($n, 0, $dc)])) { unset($names[$n]); }
+        }
+        foreach ($this->classDecls as $cdn => $cd) {
+            $own = \ltrim((string)$cdn, '\\');
+            /** @var array<string, string> $vis */
+            $vis = [];
+            $this->collectOwnConsts($cd, $vis);
+            foreach ($vis as $cn => $v) {
+                $names[$own . '::' . $cn] = true;
+                if ($v !== 'public' && $v !== '') { $visRows[] = self::phpLit($own . '::' . $cn) . " => '" . $v . "'"; }
             }
+            $up = $this->upNames($cd);
+            if ($up !== []) { $upRows[] = self::phpLit($own) . ' => [' . \implode(', ', $up) . ']'; }
         }
         // An enum CASE is a class constant to `constant()` / `defined()`
         // (Monolog's `\defined(Level::class . '::' . $upper)`), though the
@@ -2739,18 +2748,121 @@ final class LowerFromAst implements Pass
         }
         // A static name map (data) and a bucketed integer tree, not a chain of string
         // compares: O(log n) per lookup, and no function of 66K IR lines.
-        $map = '  static $__ix = [' . \implode(', ', $rows) . "];\n";
-        // Declared type names, so an unknown `X::C` can tell a missing class from a missing constant.
         $cls = [];
-        foreach ($this->classDecls as $cdn => $_cd) { $cls[] = "'" . \addcslashes(\strtolower(\ltrim((string)$cdn, '\\')), "'\\") . "' => 1"; }
-        $clsMap = '  static $__cl = [' . \implode(', ', $cls) . "];\n";
+        foreach ($this->classDecls as $cdn => $_cd) {
+            $own = \ltrim((string)$cdn, '\\');
+            $cls[] = self::phpLit(\strtolower($own)) . ' => ' . self::phpLit($own);
+        }
         [$bfns, $pick] = $leaves === [] ? ['', ''] : self::bucketTreeSrc('__mc_constant', 'int $__i', '$__i', 'mixed', '$__i', $leaves, false);
-        return $bfns . "function __mc_constant(string \$n): mixed {\n  \$n = \\ltrim(\$n, '\\\\');\n" . $map
-            . $clsMap . "  \$__i = \$__ix[\$n] ?? -1;\n"
-            . "  if (\$__i < 0) {\n    \$__p = \\strpos(\$n, '::');\n    if (\$__p !== false && !isset(\$__cl[\\strtolower(\\substr(\$n, 0, \$__p))])) { throw new \\Error('Class \"' . \\substr(\$n, 0, \$__p) . '\" not found'); }\n    throw new \\Error('Undefined constant ' . (\$__p === false ? '\"' . \$n . '\"' : \$n));\n  }\n"
-            . $pick . "  return null;\n}\n"
-            . "function __mc_defined(string \$n): bool {\n  \$n = \\ltrim(\$n, '\\\\');\n" . $map
-            . "  return isset(\$__ix[\$n]);\n}\n";
+        return $bfns . "function __mc_const_ix(string \$n, string \$self, string \$static, bool \$lax, bool \$loud): int {\n"
+            . '  static $__ix = [' . \implode(', ', $rows) . "];\n"
+            // Declared type names, so an unknown `X::C` can tell a missing class from a missing constant.
+            . '  static $__cl = [' . \implode(', ', $cls) . "];\n"
+            . '  static $__up = [' . \implode(', ', $upRows) . "];\n"
+            . '  static $__vis = [' . \implode(', ', $visRows) . "];\n"
+            . self::CONST_LOOKUP_SRC . "}\n"
+            . "function __mc_constant(string \$n, string \$__self = '', string \$__static = '', bool \$__lax = false): mixed {\n"
+            . "  \$__i = __mc_const_ix(\$n, \$__self, \$__static, \$__lax, true);\n" . $pick . "  return null;\n}\n"
+            . "function __mc_defined(string \$n, string \$self = '', string \$static = '', bool \$lax = false): bool {\n"
+            . "  return __mc_const_ix(\$n, \$self, \$static, \$lax, false) >= 0;\n}\n";
+    }
+
+    /**
+     * The body of `__mc_const_ix`, after its tables: the index of the constant
+     * `$n` names, read from class `$self` with `$static` as the called class.
+     * For a name that is not there or out of reach it throws php's Error when
+     * `$loud` (`constant()`) and is -1 otherwise (`defined()`). `$lax` is a
+     * closure's: its scope can be rebound, so it may read any constant.
+     */
+    private const CONST_LOOKUP_SRC = <<<'PHP'
+          $n = \ltrim($n, '\\');
+          $p = \strpos($n, '::');
+          if ($p === false || isset($__ix[$n]) && !isset($__cl[\strtolower(\substr($n, 0, $p))])) {
+            $i = $__ix[$n] ?? -1;
+            if ($i < 0 && $loud) { throw new \Error('Undefined constant "' . $n . '"'); }
+            return $i;
+          }
+          $c = \substr($n, 0, $p);
+          $low = \strtolower($c);
+          if ($low === 'self' || $low === 'static' || $low === 'parent') {
+            if ($self === '') { throw new \Error('Cannot access "' . $low . '" when no class scope is active'); }
+            $c = $low === 'static' ? $static : $self;
+            if ($low === 'parent') {
+              $c = $__up[$self][0] ?? '';
+              if ($c === '') { throw new \Error('Cannot access "parent" when current class scope has no parent'); }
+            }
+          } else {
+            $c = $__cl[$low] ?? '';
+            if ($c === '') {
+              if ($loud) { throw new \Error('Class "' . \substr($n, 0, $p) . '" not found'); }
+              return -1;
+            }
+          }
+          $k = \substr($n, $p);
+          // a stack, its top the next class: the parent and its ancestors before the interfaces
+          $todo = [$c];
+          $top = 0;
+          while ($top >= 0) {
+            $at = $todo[$top];
+            $top = $top - 1;
+            $i = $__ix[$at . $k] ?? -1;
+            if ($i < 0) {
+              $up = $__up[$at] ?? [];
+              for ($u = \count($up) - 1; $u >= 0; $u = $u - 1) {
+                if ($up[$u] !== '') { $top = $top + 1; $todo[$top] = $up[$u]; }
+              }
+              continue;
+            }
+            $vis = $__vis[$at . $k] ?? '';
+            if ($vis === 'private' && $at !== $c) { break; }
+            $ok = $vis === '' || $lax || $self === $at;
+            if (!$ok && $vis === 'protected' && $self !== '') {
+              for ($x = $self; $x !== ''; $x = $__up[$x][0] ?? '') { if ($x === $at) { $ok = true; } }
+              for ($x = $at; $x !== ''; $x = $__up[$x][0] ?? '') { if ($x === $self) { $ok = true; } }
+            }
+            if ($ok) { return $i; }
+            if ($loud) { throw new \Error('Cannot access ' . $vis . ' constant ' . $n); }
+            return -1;
+          }
+          if ($loud) { throw new \Error('Undefined constant ' . $n); }
+          return -1;
+
+        PHP;
+
+    private static function phpLit(string $s): string
+    {
+        return "'" . \addcslashes($s, "'\\") . "'";
+    }
+
+    /**
+     * The constants a class declares or takes from a trait, name => visibility.
+     *
+     * @param array<string, string> $out
+     */
+    private function collectOwnConsts(\Parser\Ast\ClassDecl $cd, array &$out): void
+    {
+        foreach ($cd->consts as $cc) {
+            if (!isset($out[$cc->name])) { $out[$cc->name] = $cc->visibility; }
+        }
+        foreach ($cd->uses as $tn) {
+            $td = $this->traitTable[\ltrim($tn, '\\')] ?? null;
+            if ($td !== null) { $this->collectOwnConsts($td, $out); }
+        }
+    }
+
+    /**
+     * The parent class ('' for none) and then the interfaces of a declaration, as php
+     * literals; empty when it has neither.
+     *
+     * @return string[]
+     */
+    private function upNames(\Parser\Ast\ClassDecl $cd): array
+    {
+        $up = [];
+        foreach ($cd->extends as $pn) { $up[] = self::phpLit(\ltrim($pn, '\\')); }
+        if (\count($cd->implements) > 0 && $up === []) { $up[] = "''"; }
+        foreach ($cd->implements as $in) { $up[] = self::phpLit(\ltrim($in, '\\')); }
+        return $up;
     }
 
     private function replaceFunction(Module $module, \Compile\Mir\FunctionDef $fn): void
