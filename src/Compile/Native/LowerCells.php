@@ -2970,7 +2970,7 @@ trait LowerCells
         if ($base instanceof LoadLocal && $this->isRef($base->name)) {
             $box = $this->boxAt($base->name);
             if ($init) {
-                $this->trefInit($box);
+                $this->trefInit($box, $base->name);
             }
             return $this->boxLoad($box, 'c');
         }

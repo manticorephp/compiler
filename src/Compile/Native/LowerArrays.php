@@ -3061,6 +3061,9 @@ trait LowerArrays
         }
         if ($byRef) {
             $this->emit(new LirOp('mov', $this->refAddr[$fe->valueVar], [$e]));
+            if (isset($this->scopedBox[$fe->valueVar])) {
+                $this->emit(new LirOp('const', $this->scopedBox[$fe->valueVar], [], 0));
+            }
             if ($vk === 'c' && Program::$refCells) {
                 // an element that is a REF cell: `$v` addresses its box's value word
                 $w = $this->ldw($e, 0);
@@ -3068,7 +3071,11 @@ trait LowerArrays
                 $go = $this->f->newBlock();
                 $this->refTest($w, $ref, $go);
                 $this->start($ref);
-                $this->emit(new LirOp('mov', $this->refAddr[$fe->valueVar], [$this->boxValueAt($this->refBoxOf($w), 'c')]));
+                $b = $this->refBoxOf($w);
+                $this->emit(new LirOp('mov', $this->refAddr[$fe->valueVar], [$this->boxValueAt($b, 'c')]));
+                if (isset($this->scopedBox[$fe->valueVar])) {
+                    $this->emit(new LirOp('mov', $this->scopedBox[$fe->valueVar], [$b]));
+                }
                 $this->start($go);
             }
         } else {
