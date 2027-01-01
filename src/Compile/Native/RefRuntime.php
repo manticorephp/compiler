@@ -23,6 +23,8 @@ final class RefRuntime
     /** The release slow path of {@see REL} (count reached 0): the value by kind, then the box. */
     public const FREE = '__nrt_ref_free';
     public const SLOT = '__nrt_a_ref_slot';
+    /** {@see SLOT} with bit 0 of the answer set when it is a box's value word (a REF element). */
+    public const SLOT_REF = '__nrt_a_ref_slot_r';
     /** `a_ref_box{,_s,_c}(slot, key) → box`: the element promoted in place to a REF cell (references.md §3.4); borrowed. */
     public const BOX = '__nrt_a_ref_box';
     /** `ref_slot_box(p) → box`: the cell slot at `p` (a cell property) promoted in place to `cell(REF, box)`; borrowed. */
@@ -80,19 +82,16 @@ final class RefRuntime
 
     /**
      * {@see Program::$check}: trap unless the box at `$d` is of a kind an access of class `$k` may read (class `i`, and ''
-     * a release of any scalar, take several). The word before an element or a property slot is no box header: it passes. A
-     * frame slot of a raw class has no guard word, and the stack word before it may be a dead header: an address on the
-     * stack above this frame is no box. ponytail: nor is a heap box within 8 MB above a fiber's stack then.
+     * a release of any scalar, take several). `$d` is a box, 0 (a plain address: {@see LowerRefs::boxCheck}), or a cell
+     * address a caller handed over, whose guard word passes.
      */
     private function kindCheck(LirBuilder $b, int $d, string $k, string $msg): void
     {
         $ok = $b->block();
-        $heap = $b->block();
+        $some = $b->block();
         $box = $b->block();
-        $fp = $b->f->newVreg();
-        $b->emit(new LirOp('fp', $fp));
-        $b->cbr('hs', $b->op('sub', $d, $fp), $b->k(1 << 23), false, $heap, $ok);
-        $b->at($heap);
+        $b->cbr('eq', $d, 0, true, $ok, $some);
+        $b->at($some);
         $hdr = $b->ld($d, MemoryAbi::REF_MAGIC_OFFSET);
         $b->cbr('eq', self::immOp($b, 'andi', $hdr, self::HDR_MASK & ~1), $b->k(MemoryAbi::REF_TAG_MAGIC), false, $box, $ok);
         $b->at($box);
@@ -199,8 +198,10 @@ final class RefRuntime
             $this->release($b, \substr($name, \strlen(self::REL)));
         } elseif (\str_starts_with($name, self::BOX)) {
             $this->refBox($b, \substr($name, \strlen(self::BOX)));
+        } elseif (\str_starts_with($name, self::SLOT_REF)) {
+            $this->refSlot($b, \substr($name, \strlen(self::SLOT_REF)), 1);
         } else {
-            $this->refSlot($b, \substr($name, \strlen(self::SLOT)));
+            $this->refSlot($b, \substr($name, \strlen(self::SLOT)), 0);
         }
     }
 
@@ -342,9 +343,9 @@ final class RefRuntime
      * `a_ref_slot{,_s,_c}(slot, key, null) → element address`: separate the array at `*slot` in place (a
      * shared buffer is copied; the slot owns its count), vivify a missing key with the channel's `null`
      * word, write the possibly new header back to `*slot`, answer the element word's address. Chainable:
-     * the answer is the slot of the next level.
+     * the answer is the slot of the next level. `$mark`: added to the address of a REF cell's value word ({@see SLOT_REF}).
      */
-    private function refSlot(LirBuilder $b, string $k): void
+    private function refSlot(LirBuilder $b, string $k, int $mark): void
     {
         $slot = $b->param();
         $key = $b->param();
@@ -361,7 +362,7 @@ final class RefRuntime
             $w = $b->ld($p, 0);
             self::isRef($b, $w, $ref, $done);
             $b->at($ref);
-            $b->ret(self::boxOf($b, $w));
+            $b->ret($mark === 0 ? self::boxOf($b, $w) : $b->addi(self::boxOf($b, $w), $mark));
             $b->at($done);
         }
         $b->ret($p);

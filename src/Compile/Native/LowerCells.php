@@ -2977,7 +2977,7 @@ trait LowerCells
         if ($base instanceof LoadLocal && $this->isRef($base->name)) {
             $box = $this->boxAt($base->name);
             if ($init) {
-                $this->trefInit($box, $base->name);
+                $this->trefInit($box);
             }
             return $this->boxLoad($box, 'c');
         }
@@ -3014,18 +3014,9 @@ trait LowerCells
     /** The cell property slot an element write through `$p` reads and writes back (a REF slot: its box's value word). */
     private function cellPropSlot(\Compile\Mir\PropertyAccess_ $p): int
     {
-        $a = $this->f->newVreg();
-        $this->emit(new LirOp('addi', $a, [$this->expr($p->object)], $this->slotOf($this->objClass($p->object), $p->property), true));
+        $a = $this->plainAddr($this->expr($p->object), $this->slotOf($this->objClass($p->object), $p->property));
         if (Program::$refCells) {
-            $w = $this->ldw($a, 0);
-            $box = $this->addrBox[$a] = $this->kInt(0);
-            $ref = $this->f->newBlock();
-            $go = $this->f->newBlock();
-            $this->refTest($w, $ref, $go);
-            $this->start($ref);
-            $this->emit(new LirOp('mov', $box, [$this->refBoxOf($w)]));
-            $this->emit(new LirOp('mov', $a, [$this->boxValueAt($box, 'c')]));
-            $this->start($go);
+            $this->derefSlot($a);
         }
         return $a;
     }

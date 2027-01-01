@@ -427,6 +427,7 @@ trait LowerUnser
     private function unserArm(int $uc, int $o, int $row, int $cw, int $sfx, int $v, \Compile\Native\LirBlock $code, bool $strict = true): void
     {
         $sa = $this->alu('add', $o, $this->ldw($row, 16));
+        $this->addrBox[$sa] = self::PLAIN;
         $mark = \count($this->tmpV);
         if ($uc === self::UC_CELL) {
             if (Program::$refCells && Program::$tref !== [] && !isset($this->callees[self::TREF_ASSIGN])) {
@@ -452,12 +453,15 @@ trait LowerUnser
             $this->truncTmp($mark);
             if (Program::$refCells) {
                 $w0 = $this->ldw($sa, 0);
+                $box = $this->addrBox[$sa] = $this->kInt(0);
                 $ref = $this->f->newBlock();
                 $st = $this->f->newBlock();
                 $this->refTest($w0, $ref, $st);
                 $this->start($ref);
-                $this->emit(new LirOp('mov', $sa, [$this->boxValueAt($this->refBoxOf($w0), 'c')]));
-                $this->trefCheck($sa, $w);
+                $bx = $this->refBoxOf($w0);
+                $this->emit(new LirOp('mov', $box, [$bx]));
+                $this->emit(new LirOp('mov', $sa, [$bx]));
+                $this->trefCheck($bx, $w);
                 $this->start($st);
             }
             $old = $this->cellMark($this->boxLoad($sa, 'c'));

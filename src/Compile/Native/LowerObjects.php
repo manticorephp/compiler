@@ -906,15 +906,8 @@ trait LowerObjects
     /** Where the value of the bound slot at `$o + $off` lives: its REF box's value word, or the slot (a plain cell). */
     private function boundAddr(int $o, int $off): int
     {
-        $sa = $this->f->newVreg();
-        $this->emit(new LirOp('addi', $sa, [$o], $off, true));
-        $w = $this->ldw($sa, 0);
-        $ref = $this->f->newBlock();
-        $done = $this->f->newBlock();
-        $this->refTest($w, $ref, $done);
-        $this->start($ref);
-        $this->emit(new LirOp('mov', $sa, [$this->boxValueAt($this->refBoxOf($w), 'c')]));
-        $this->start($done);
+        $sa = $this->plainAddr($o, $off);
+        $this->derefSlot($sa);
         return $sa;
     }
 
@@ -2870,8 +2863,8 @@ trait LowerObjects
      */
     private function cellSlotPut(StoreProperty $n, string $c, int $o, int $off, int $v, string $drop): int
     {
-        $sa = $this->f->newVreg();
-        $this->emit(new LirOp('addi', $sa, [$o], $off, true));
+        $sa = $this->plainAddr($o, $off);
+        $box = $this->addrBox[$sa] = $this->kInt(0);
         $w0 = $this->ldw($sa, 0);
         $ref = $this->f->newBlock();
         $go = $this->f->newBlock();
@@ -2893,8 +2886,10 @@ trait LowerObjects
             // then the reference's other sources (zend_assign_to_typed_prop)
             $this->trefCall(self::TREF_PROP, $v, $this->adrSym($this->trefSym($c, $n->property)));
         }
-        $this->emit(new LirOp('mov', $sa, [$this->boxValueAt($this->refBoxOf($w0), 'c')]));
-        $this->trefCheck($sa, $v);
+        $bx = $this->refBoxOf($w0);
+        $this->emit(new LirOp('mov', $box, [$bx]));
+        $this->emit(new LirOp('mov', $sa, [$bx]));
+        $this->trefCheck($bx, $v);
         $this->start($go);
         $old = $drop !== '' ? $this->cellMark($this->boxLoad($sa, 'c')) : -1;
         $this->boxStore($sa, $v, 'c');
