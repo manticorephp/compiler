@@ -127,7 +127,7 @@ trait LowerRefs
         }
     }
 
-    /** Frame slot `$slot` holds the word of vreg `$v`, which follows it until the call ({@see $yieldSlots}). */
+    /** Frame slot `$slot` holds the word of vreg `$v`, which follows it until the call ({@see $yieldSlots}); `$v` -1: nothing yet, it is written after the arguments. */
     private function slotHolds(int $slot, int $v, string $k, bool $guard = false): void
     {
         if ($this->genPhase === 1) {
@@ -135,10 +135,23 @@ trait LowerRefs
         }
     }
 
+    /** Before a `yield`: every frame slot in use is one {@see refResume} writes again; any other would be read back as garbage. */
+    private function refSuspend(): void
+    {
+        for ($i = 0; $i < $this->slotTop; $i++) {
+            if (!isset($this->yieldSlots[$i]) && !($this->yieldSlots[$i + 1][2] ?? false)) {
+                $this->reject('frame slot in use across a yield', '');
+            }
+        }
+    }
+
     /** A generator resumed inside a call's arguments, in a new native frame: its slots written again. */
     private function refResume(): void
     {
         foreach ($this->yieldSlots as $slot => [$v, $k, $guard]) {
+            if ($v < 0) {
+                continue;
+            }
             $fs = $this->fslot($slot);
             if ($guard) {
                 $this->emit(new LirOp('st', -1, [$this->kInt(0), $fs], MemoryAbi::REF_MAGIC_OFFSET));
@@ -2873,6 +2886,7 @@ trait LowerRefs
                 $this->start($this->f->newBlock());
                 $slot = $this->slotTop++;
                 $this->f->frameSlots = \max($this->f->frameSlots, $this->slotTop);
+                $this->slotHolds($slot, -1, '');
                 return $this->fslot($slot);
             }
             $this->reject('by-ref argument ' . $a->kind . ' (temporary)', $a->type->toString());
@@ -2993,6 +3007,7 @@ trait LowerRefs
             $this->start($this->f->newBlock());
             $slot = $this->slotTop++;
             $this->f->frameSlots = \max($this->f->frameSlots, $this->slotTop);
+            $this->slotHolds($slot, -1, '');
             return $this->fslot($slot);
         }
         if ($lk !== $bk || !isset($this->locals[$name])) {
@@ -3253,6 +3268,7 @@ trait LowerRefs
             $this->refConvertIn($src, $slot, $fs, $p, $fd, $pi, $line);
         } else {
             // the code of a later argument may write `$src`
+            $this->slotHolds($slot, -1, '');
             $this->refLate = function () use ($src, $slot, $fs, $p, $fd, $pi, $line): void {
                 $this->refConvertIn($src, $slot, $fs, $p, $fd, $pi, $line);
             };

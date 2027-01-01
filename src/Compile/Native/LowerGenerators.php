@@ -656,6 +656,7 @@ trait LowerGenerators
         $this->emit(new LirOp('st', -1, [$v, $g], self::gw(self::G_CUR)));
         $this->cellDrop($this->cellMark($ok));
         $this->cellDrop($this->cellMark($oc));
+        $this->refSuspend();
         $k = \count($this->genResume);
         $this->emit(new LirOp('st', -1, [$this->kInt($k), $g], self::gw(self::G_STATE)));
         $this->genSuspendOf[$this->cur->id] = $k;

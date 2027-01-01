@@ -40,7 +40,7 @@ small hooks in `Lower` (walk, `lowerFunction`, `ret`, `exprOf`), `LowerObjects` 
      writes them); the yield stores them before its `ret`, the resume block loads them first. Values defined in the
      entry block (the object, the trace slot) are never saved. A frame-slot address (`fslot`) live across a yield (`f($x, yield)`)
      is taken again in the resume block, whose first code writes the slots' words back from their vregs
-     (`LowerRefs::refResume`); a copy of such an address is refused;
+     (`LowerRefs::refResume`); a slot in use with no such vreg (`refSuspend`), and a copy of such an address, are refused;
   3. every other `ret` (return, fall-off, an exception's pad, an invalid state) marks the generator finished; every `ret`
      clears the running flag.
   Locals stay in vregs, so the optimizer, the register allocator and the inliner see an ordinary function; nothing is
