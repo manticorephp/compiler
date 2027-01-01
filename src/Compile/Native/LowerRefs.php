@@ -36,6 +36,8 @@ trait LowerRefs
     private array $refAddr = [];
     /** @var array<string, int> a scoped by-ref foreach variable's box vreg, 0 while its address is a plain element ({@see scopedToBox}) */
     private array $scopedBox = [];
+    /** @var array<int, int> address vreg that may be a box or a plain slot / element → the vreg holding its box, 0 while plain ({@see headerOf}) */
+    private array $addrBox = [];
     /** @var array<string, int> owning A name → box vreg (0 = none) */
     private array $refOwn = [];
     /** @var int[] cells a thunk evaluated for omitted defaults: dropped on every exit ({@see LowerClosures::thunkEntry}) */
@@ -76,6 +78,7 @@ trait LowerRefs
         $this->rp = new RefPlan($fd, $this->calleeOf(...), $this->refTargets(...), \count(self::closureCaps($fd) ?? []));
         $this->refAddr = [];
         $this->scopedBox = [];
+        $this->addrBox = [];
         $this->refOwn = [];
         $this->thunkOwn = [];
         $this->lazyBox = [];
@@ -568,16 +571,20 @@ trait LowerRefs
         $this->start($go);
     }
 
-    /** The address whose header says what `$bx` is: a scoped variable's box, jumping to `$none` while it has none. */
+    /**
+     * The address whose header says what `$bx` is. An element, property slot or scoped variable address has its box
+     * aside ({@see $addrBox}, {@see $scopedBox}): the word before a plain one is no header; jumps to `$none` then.
+     */
     private function headerOf(int $bx, string $name, int $none): int
     {
-        if (!isset($this->scopedBox[$name])) {
+        $box = $this->scopedBox[$name] ?? $this->addrBox[$bx] ?? -1;
+        if ($box < 0) {
             return $bx;
         }
         $has = $this->f->newBlock();
-        $this->emit(new LirOp('cbr', -1, [$this->scopedBox[$name]], 0, true, '', 'eq', $none, $has->id));
+        $this->emit(new LirOp('cbr', -1, [$box], 0, true, '', 'eq', $none, $has->id));
         $this->start($has);
-        return $this->scopedBox[$name];
+        return $box;
     }
 
     /** `$v` in a fresh vreg (with typed references in the program), for {@see trefCheck} / {@see trefCall} to replace. */
@@ -1489,8 +1496,7 @@ trait LowerRefs
             // a write takes no reference: the slot stays raw, its array rides in a frame slot as a cell until written back
             $po = $this->expr($root->object);
             $this->nullGuard($root->object, $po, 'Attempt to modify property "' . $root->property . '" on null');
-            $put = [$pc, $root->property, $po, $this->slotTop++];
-            $this->f->frameSlots = \max($this->f->frameSlots, $this->slotTop);
+            $put = [$pc, $root->property, $po, $this->cellFrameSlot()];
             $e = $this->fslot($put[3]);
             $this->emit(new LirOp('st', -1, [$this->boundArrayCell($pc, $root->property, $po), $e], 0));
         } elseif ($root instanceof \Compile\Mir\PropertyAccess_) {
@@ -1513,9 +1519,7 @@ trait LowerRefs
             if (!isset($this->locals[$name]) || !(($lk === 'a' && ($this->ownsBuffer($name, false) || $this->refPack($name))) || ($lk === 'c' && isset($this->ownLocals[$name])))) {
                 $this->reject('reference to an element of $' . $name, $root->type->toString());
             }
-            $slot = $this->slotTop++;
-            $this->f->frameSlots = \max($this->f->frameSlots, $this->slotTop);
-            $fs = $this->fslot($slot);
+            $fs = $this->fslot($this->cellFrameSlot());
             $this->emit(new LirOp('st', -1, [$this->locals[$name], $fs], 0));
             $e = $fs;
         }
@@ -1945,11 +1949,13 @@ trait LowerRefs
             return;
         }
         $w = $this->ldw($a, 0);
+        $box = $this->addrBox[$a] = $this->kInt(0);
         $ref = $this->f->newBlock();
         $go = $this->f->newBlock();
         $this->refTest($w, $ref, $go);
         $this->start($ref);
-        $this->emit(new LirOp('mov', $a, [$this->boxValueAt($this->refBoxOf($w), 'c')]));
+        $this->emit(new LirOp('mov', $box, [$this->refBoxOf($w)]));
+        $this->emit(new LirOp('mov', $a, [$this->boxValueAt($box, 'c')]));
         $this->holdBox($a);
         $this->br($go);
         $this->start($go);
@@ -3381,6 +3387,18 @@ trait LowerRefs
     {
         [$kk, $key] = $this->refKey($slot, $lv->index);
         $e = $this->call($this->keyed($kk, RefRuntime::SLOT, RefRuntime::SLOT . '_s', RefRuntime::SLOT . '_c'), [$slot, $key, $this->nullOf($ek)], 'i');
+        if (Program::$tref !== [] && $ek === 'c') {
+            // (a REF element answers its box's value word: only then is there a header before the address)
+            $w = $this->ldw($this->call($this->keyed($kk, ArrayRuntime::LOOKUP, ArrayRuntime::LOOKUP_S, ArrayRuntime::LOOKUP_C), [$this->boxLoad($slot, 'c'), $key], 'i'), 0);
+            $box = $this->addrBox[$e] = $this->kInt(0);
+            $ref = $this->f->newBlock();
+            $go = $this->f->newBlock();
+            $this->refTest($w, $ref, $go);
+            $this->start($ref);
+            $this->emit(new LirOp('mov', $box, [$this->refBoxOf($w)]));
+            $this->br($go);
+            $this->start($go);
+        }
         $this->freshKey($lv->index, $kk, $key);
         if ($hint === MemoryAbi::ARRAY_ELEM_HINT_CELL) {
             $this->cellifyBuffer($slot);

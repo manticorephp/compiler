@@ -3011,11 +3011,13 @@ trait LowerCells
         $this->emit(new LirOp('addi', $a, [$this->expr($p->object)], $this->slotOf($this->objClass($p->object), $p->property), true));
         if (Program::$refCells) {
             $w = $this->ldw($a, 0);
+            $box = $this->addrBox[$a] = $this->kInt(0);
             $ref = $this->f->newBlock();
             $go = $this->f->newBlock();
             $this->refTest($w, $ref, $go);
             $this->start($ref);
-            $this->emit(new LirOp('mov', $a, [$this->boxValueAt($this->refBoxOf($w), 'c')]));
+            $this->emit(new LirOp('mov', $box, [$this->refBoxOf($w)]));
+            $this->emit(new LirOp('mov', $a, [$this->boxValueAt($box, 'c')]));
             $this->start($go);
         }
         return $a;
