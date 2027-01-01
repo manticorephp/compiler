@@ -1149,11 +1149,18 @@ trait LowerCells
      */
     private function floatIncDec(IncDec $n): int
     {
-        if ($n->type->kind !== Type::KIND_FLOAT || ($this->localKind[$n->name] ?? '') !== 'f' || $this->isRef($n->name)) {
+        if ($n->type->kind !== Type::KIND_FLOAT || ($this->localKind[$n->name] ?? '') !== 'f') {
             return -1;
         }
-        $l = $this->local($n->name);
         $op = $n->op === '+' ? 'fadd' : 'fsub';
+        if ($this->isRef($n->name)) {
+            $old = $this->refLoad($n->name);
+            $d = $this->f->newFvreg();
+            $this->emit(new LirOp($op, $d, [$old, $this->fconst(1.0)]));
+            $this->refPut($n->name, $d);
+            return $n->prefix ? $d : $old;
+        }
+        $l = $this->local($n->name);
         if ($n->prefix) {
             $this->emit(new LirOp($op, $l, [$l, $this->fconst(1.0)]));
             return $l;
