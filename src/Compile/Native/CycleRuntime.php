@@ -43,6 +43,8 @@ final class CycleRuntime
     private const PASS = '__nrt_cc_pass';
     private const DROP = '__nrt_cc_dropg';
 
+    /** no edge while unbound ({@see BOUND_FLAG}) */
+    public const E_NONE = 0;
     /** Edge row codes. */
     public const E_OBJ = 1;
     public const E_CELL = 2;
@@ -54,6 +56,11 @@ final class CycleRuntime
     public const E_NBUF = 7;
     /** an {@see HmapRuntime} table the object owns: each live entry's key and value cell is an edge */
     public const E_HMAP = 8;
+    /**
+     * On the row of a bindable slot, with `at << 16`: `at` is the object's bit (8 × byte offset of the bound word + bit in it);
+     * set, the slot holds a cell.
+     */
+    public const BOUND_FLAG = 256;
 
     /** Lists: `[buf, n, cap]` records. */
     private const ROOTS = 'nrt_cc_roots';
@@ -366,11 +373,27 @@ final class CycleRuntime
         $b->cbr('lo', $row, $end, false, $body, $done);
         $b->at($body);
         $v = $b->ld($b->op('add', $p, $b->ld($row, 0)), 0);
-        $code = $b->ld($row, 8);
+        $code = $b->f->newVreg();
+        $b->mov($code, $b->ld($row, 8));
         $o = $b->block();
         $c = $b->block();
         $a = $b->block();
         $x = $b->block();
+        // only a library's slots are bindable, and the program linking it holds the one walker
+        if (NativeLib::general()) {
+            $flagged = $b->block();
+            $unbound = $b->block();
+            $plain = $b->block();
+            $b->cbr('ne', $b->op('and', $code, $b->k(self::BOUND_FLAG)), 0, true, $flagged, $plain);
+            $b->at($flagged);
+            $at = self::shr($b, $code, 16);
+            $word = $b->ld($b->op('add', $p, self::shl($b, self::shr($b, $at, 6), 3)), 0);
+            $b->cbr('ne', $b->op('and', $b->op('shr', $word, $at), $b->k(1)), 0, true, $c, $unbound);
+            $b->at($unbound);
+            $b->op('and', $code, $b->k(self::BOUND_FLAG - 1), $code);
+            $b->cbr('eq', $code, self::E_NONE, true, $next, $plain);
+            $b->at($plain);
+        }
         $n1 = $b->block();
         $b->cbr('eq', $code, self::E_OBJ, true, $o, $n1);
         $b->at($n1);
@@ -545,7 +568,7 @@ final class CycleRuntime
         $code = $b->param();
         self::retIf($b, 'eq', $d, 0);
         self::retIf($b, 'ne', $b->ld($d, MemoryAbi::REF_RC_OFFSET), 1);
-        $v = $b->ld($d, MemoryAbi::REF_VALUE_OFFSET);
+        $v = RefRuntime::load($b, $d);
         $o = $b->block();
         $n1 = $b->block();
         $c = $b->block();
@@ -864,11 +887,11 @@ final class CycleRuntime
         $b->ret();
     }
 
-    /** A drop-fn call on `$p` whose destructor exception (if any) is merged into the pending word. */
-    private function callDrop(LirBuilder $b, int $fn, int $p): void
+    /** A drop-fn call (`$of`: another callee's) on `$p` whose destructor exception (if any) is merged into the pending word. */
+    private function callDrop(LirBuilder $b, int $fn, int $p, string $of = ''): void
     {
         if ($this->rt->dtorsThrow) {
-            $b->emit(new LirOp('calli', -1, [$fn, $p], 0, false, $this->rt->dropTargets !== '' ? $this->rt->dropTargets : ObjectRuntime::DROPS));
+            $b->emit(new LirOp('calli', -1, [$fn, $p], 0, false, $of !== '' ? $of : ($this->rt->dropTargets !== '' ? $this->rt->dropTargets : ObjectRuntime::DROPS)));
             $threw = $b->block();
             $ok = $b->block();
             $b->chkexc($threw, $ok);
@@ -900,6 +923,33 @@ final class CycleRuntime
     }
 
     /**
+     * Before the garbage is dropped (mode 1): WeakMap / WeakReference forget each object, as {@see ObjectRuntime::releaseSlow}
+     * has them do for one that dies by its count.
+     */
+    private function forget(LirBuilder $b, int $mode, int $g): void
+    {
+        $this->rt->bss[ObjectRuntime::WEAK_HOOK] = 8;
+        $armed = $b->block();
+        $past = $b->block();
+        $go = $b->block();
+        $b->cbr('eq', $mode, 0, true, $past, $armed);
+        $b->at($armed);
+        $wh = $b->ld($b->adr(ObjectRuntime::WEAK_HOOK), 0);
+        $b->cbr('eq', $wh, 0, true, $past, $go);
+        $b->at($go);
+        $i = $b->k(0);
+        $test = $b->block();
+        $body = $b->block();
+        $b->at($test);
+        $b->cbr('lt', $i, $b->ld($g, 8), false, $body, $past);
+        $b->at($body);
+        $this->callDrop($b, $wh, self::elem($b, $g, $i), $this->rt->weakHook);
+        $b->addi($i, 1, $i);
+        $b->br($test);
+        $b->at($past);
+    }
+
+    /**
      * `dropg(mode) → n`: over the garbage list — mode 0: the destructors (DTOR_ONLY, each once; 1 when any ran);
      * mode 1: every drop fn (members released; a DEAD count reaching 0 stays the collector's), then every block freed.
      */
@@ -907,6 +957,9 @@ final class CycleRuntime
     {
         $mode = $b->param();
         $g = $b->adr(self::GARB);
+        if ($this->rt->weakHook !== '') {
+            $this->forget($b, $mode, $g);
+        }
         $ran = $b->k(0);
         $i = $b->k(0);
         $test = $b->block();

@@ -90,7 +90,7 @@ trait LowerClassDeclChecks
         $this->checkOwnProps($d, $cls, $parentTable, $span);
 
         $table = $this->declTableOf($cls);
-        if ($table === null || !$table->complete || $d->isAbstract) { return; }
+        if ($table === null || !$table->complete || $d->isAbstract || \str_contains($cls, \Compile\Native\LibSource::WORLD)) { return; }
         $missing = [];
         foreach ($table->methods as $mem) {
             if ($mem->isAbstract) { $missing[] = $mem->declClass . '::' . $mem->name; }

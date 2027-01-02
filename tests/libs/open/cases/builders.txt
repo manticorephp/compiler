@@ -1,0 +1,9 @@
+<?php
+namespace L;
+abstract class A { abstract public function x(int $a, string $b = "q", ?array $c = null): ?string; public function go(): string { return $this->x(1) . $this->x(2, "w") . $this->x(3, c: [1]) . ($this->x(0) ?? "nul"); } } interface I { const K = 5; public static function make(): static; public function k(): int; } interface F { public function w(int $i): static; public function me(): self; } function mk(I $i, F $f): int { return $i->k() + I::K + \strlen(get_class($f->w(1)->me()->w(2))); } class V { public function __construct(protected readonly array $o = [], public readonly ?V $n = null) {} public function with(string $k, mixed $v): static { $o = $this->o; $o[$k] = $v; return new static($o, $this); } public function o(): array { return $this->o; } }
+---
+<?php
+class B extends L\A { public function x(int $a, string $b = "q", ?array $c = null, int $extra = 7): ?string { return $a ? "$a$b" . count($c ?? []) . $extra : null; } } class C implements L\I { public static function make(): static { return new static; } public function k(): int { return 3; } }  class FF implements L\F { public int $n = 0; public function w(int $i): static { $this->n += $i; return $this; } public function me(): L\F { return $this; } } class V2 extends L\V { public $tag = 1; } $v = (new V2(["a" => 1]))->with("b", [2])->with("c", null); echo get_class($v), json_encode($v->o()), json_encode($v->n->o()), $v->n->n->n === null ? "end" : "", $v->tag;
+echo (new B)->go(), L\mk(new C, new FF);
+---
+V2{"a":1,"b":[2],"c":null}{"a":1,"b":[2]}end11q072w073q17nul10

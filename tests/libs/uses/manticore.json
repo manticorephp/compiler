@@ -1,0 +1,9 @@
+{
+  "libraries": [
+    { "name": "base", "src": "base", "output": ".work/base.o" },
+    { "name": "top", "src": "top", "output": ".work/top.o", "libraries": ["base"] }
+  ],
+  "applications": [
+    { "name": "usesapp", "src": "app", "output": ".work/usesapp", "entry": "app/main.php", "libraries": ["base", "top"] }
+  ]
+}

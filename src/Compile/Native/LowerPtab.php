@@ -101,7 +101,7 @@ trait LowerPtab
     private function ptabReadCode(string $k, string $slot): int
     {
         $cd = $this->ct->classes[$k];
-        if ($cd->propertyOffset($slot) < 0 || $cd->propertyWidth($slot) !== 8 || ($cd->propHooks[$slot] ?? []) !== []) {
+        if ($cd->propertyOffset($slot) < 0 || $cd->propertyWidth($slot) !== 8 || ($cd->propHooks[$slot] ?? []) !== [] || $this->isBindable($k, $slot)) {
             return self::UC_CODE;
         }
         $pt = $this->ptabSlotType($k, $slot);

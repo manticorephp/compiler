@@ -1,0 +1,27 @@
+<?php
+namespace L;
+class P { public int $n = 1; public array $xs = [1, 2]; public ?string $s = 'a'; public mixed $m = 1;
+ public function grow(array &$a, ?int &$count = null): void { $a[] = \count($a); $count = \count($a); }
+ public function own(): string { $this->grow($this->xs, $this->m); foreach ($this->xs as &$x) { $x *= 2; } unset($x); $r = &$this->xs[0]; $r = 50; \sort($this->xs); return \implode(',', $this->xs) . $this->m; }
+ public function bind(array &$a): void { $this->xs = &$a; }
+}
+function twice(int &$n): void { $n *= 2; }
+function swap(mixed &$a, mixed &$b): void { [$a, $b] = [$b, $a]; }
+function onP(P $p): string { twice($p->n); $r = &$p->s; $r .= 'z'; swap($p->n, $p->n); return $p->n . $p->s; }
+---
+<?php
+use L\P;
+class Q extends P { public function grow(array &$a, ?int &$count = null): void { parent::grow($a, $count); $a[] = 8; } }
+$p = new P(); echo $p->own(), ' ', L\onP($p), "\n"; $q = new Q(); echo $q->own(), "\n";
+$a = [7]; $p->grow($a, $c); echo implode(',', $a), $c, "\n"; L\twice($p->n); echo $p->n, "\n"; $x = 1; $y = 'b'; L\swap($x, $y); echo $x, $y, "\n";
+$p->bind($a); $a[] = 99; echo implode(',', $p->xs), "\n"; $n = &$p->n; L\twice($n); echo $p->n, $n, "\n"; L\swap($p->m, $x); var_dump($p->m, $x);
+---
+4,4,503 2az
+4,4,16,503
+7,12
+4
+b1
+7,1,99
+88
+string(1) "b"
+int(3)

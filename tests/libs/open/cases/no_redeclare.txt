@@ -1,0 +1,10 @@
+<?php
+namespace L;
+class P { public int $x = 1; }
+---
+<?php
+namespace L;
+class P { public int $z = 2; }
+echo (new P)->z;
+---
+refused: is declared here and also exported by a linked library

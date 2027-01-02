@@ -1,0 +1,67 @@
+fin
+~drop a
+caught [1,1,[1,2,3],[1],[1,"ba"],"xa"]
+7
+fin
+~throw a
+~out
+uncaught
+fin
+~drop b
+caught [1,1,[1,2,3],[1],[1,"bb"],"xb"]
+7
+fin
+~throw b
+~out
+uncaught
+fin
+~drop c
+caught [1,1,[1,2,3],[1],[1,"bc"],"xc"]
+7
+fin
+~throw c
+~out
+uncaught
+fin
+~drop d
+caught [1,1,[1,2,3],[1],[1,"bd"],"xd"]
+7
+fin
+~throw d
+~out
+uncaught
+fin
+~drop e
+caught [1,1,[1,2,3],[1],[1,"be"],"xe"]
+7
+fin
+~throw e
+~out
+uncaught
+fin
+~drop f
+caught [1,1,[1,2,3],[1],[1,"bf"],"xf"]
+7
+fin
+~throw f
+~out
+uncaught
+fin
+~drop g
+caught [1,1,[1,2,3],[1],[1,"bg"],"xg"]
+7
+fin
+~throw g
+~out
+uncaught
+~tmp
+fin
+~drop h
+~tmp
+caught [1,1,[1,2,3],[1],[1,"bh"],"xh"]
+7
+fin
+~throw h
+~out
+uncaught
+flat

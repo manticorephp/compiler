@@ -1,0 +1,6 @@
+{
+  "libraries": [{ "name": "crash", "src": "lib", "output": ".work/crash.o" }],
+  "applications": [
+    { "name": "crashapp", "src": "app", "output": ".work/crashapp", "entry": "app/main.php", "libraries": ["crash"] }
+  ]
+}

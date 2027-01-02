@@ -226,6 +226,19 @@ function __nat_tref_prop(mixed $v, int $r): mixed
     return $t;
 }
 
+/** A nested write through typed box `$box` holding null: every source must take the array it would become. */
+function __nat_tref_init(int $box): void
+{
+    $l = __nat_tref_w($box, 16);
+    $n = __nat_tref_w($l, 0);
+    for ($i = 0; $i < $n; $i++) {
+        $r = __nat_tref_w($l, 8 + 8 * $i);
+        if (__nat_tref_ok([], $r) !== 1) {
+            throw new TypeError('Cannot auto-initialize an array inside a reference held by property ' . __nat_tref_s($r, 24) . ' of type ' . __nat_tref_s($r, 32));
+        }
+    }
+}
+
 /** `$o->p = &$x` (record `$r`): the reference's value must suit the property (coerced in place when it has no sources yet). */
 function __nat_tref_bind(int $box, int $r): void
 {
@@ -235,7 +248,7 @@ function __nat_tref_bind(int $box, int $r): void
         return;
     }
     $t = $ok < 0 ? __nat_tref_coerce_r($v, $r) : __nat_undef();
-    if (__nat_tref_w($box, -8) === 0x7E66000000000009) {
+    if ((__nat_tref_w($box, -8) & -0xFFFFFFF1) === 0x7E66000000000009) {
         if (!__nat_is_undef($t)) {
             $first = __nat_tref_w(__nat_tref_w($box, 16), 8);
             throw new TypeError('Reference with value of type ' . \get_debug_type($v) . ' held by property ' . __nat_tref_s($first, 24)

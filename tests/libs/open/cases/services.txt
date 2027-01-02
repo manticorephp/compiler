@@ -1,0 +1,40 @@
+<?php
+namespace L;
+interface HasId { public function id(): int; }
+interface Repo { public function find(int $id): ?HasId; public function all(): iterable; }
+class Svc { private array $cache = []; public ?\Closure $on = null; public int|string $u = 1; public ?float $f = null; public iterable $it = []; public HasId|null $h = null;
+ public function __construct(private readonly Repo $r, protected string $tag = 't') {}
+ public function get(int $id): string { $o = $this->cache[$id] ??= $this->r->find($id); if ($this->on) { ($this->on)($id, $o); } return $o === null ? 'none' : $this->tag . $o->id(); }
+ public function ids(): array { $o = []; foreach ($this->r->all() as $x) { $o[] = $x->id(); } return $o; }
+ public function set(int|string $u, ?float $f): string { $this->u = $u; $this->f = $f; $this->u .= 'x'; return \var_export($this->u, true) . \var_export($this->f, true); }
+ public function num(): string { $this->f ??= 1.5; $this->f *= 2; $this->u = 5; $this->u++; $this->u += 2; return $this->f . '/' . $this->u; }
+ public function tagp(): string { return "{$this->tag}:{$this->r->find(1)?->id()}"; }
+ protected function hook(): string { return 'base'; } public function run(): string { return $this->hook() . $this->priv(); } private function priv(): string { return 'P'; } }
+abstract class Tpl { public function __call(string $n, array $a): mixed { return $n; } abstract protected function step(int $i): int; public function go(int $n): int { $s = 0; for ($i = 0; $i < $n; $i++) { $s += $this->step($i); } return $s; } }
+function same(HasId $a, HasId $b): string { return ($a === $b ? 's' : 'd') . ($a == $b ? 's' : 'd') . \spl_object_id($a) % 1 . \get_class($a) . $a::class; }
+const VER = '1.2'; function def(string $v = VER, array $o = ['x' => Svc::class]): string { return $v . $o['x']; }
+---
+<?php
+use L\{HasId, Repo, Svc, Tpl};
+class E1 implements HasId { public function __construct(public int $i) {} public function id(): int { return $this->i; } }
+class E2 extends E1 { public $dyn; public function id(): int { return -$this->i; } }
+class Mem implements Repo { public int $hits = 0; public function find(int $id): ?HasId { $this->hits++; return $id > 5 ? null : ($id % 2 ? new E1($id) : new E2($id)); } public function all(): iterable { yield new E1(1); yield new E2(2); } }
+class Sub extends Svc { protected function hook(): string { return 'sub+' . parent::hook(); } private function priv(): string { return 'NO'; } public function peek(): string { return $this->tag; } }
+$m = new Mem(); $s = new Svc($m); echo $s->get(1), $s->get(1), $s->get(2), $s->get(9), $m->hits, "\n"; $s->on = function ($i, $o) { echo '<', $i, $o ? get_class($o) : '-', '>'; }; echo $s->get(2), "\n";
+echo implode(',', $s->ids()), $s->set('q', 2), $s->set(4, null), $s->num(), "\n"; $x = new Sub($m, 'zz'); echo $x->run(), $x->peek(), $x->tagp(), $s->run(), "\n";
+class T1 extends Tpl { protected function step(int $i): int { return $i * $i; } } echo (new T1())->go(10), (new T1())->whatever(), "\n";
+$a = new E1(1); echo L\same($a, $a), L\same($a, new E1(1)), L\same($a, new E2(1)), "\n"; echo L\def(), L\def('9'), L\VER, "\n";
+$an = new class(3) implements HasId { public function __construct(public int $q) {} public function id(): int { return $this->q; } }; $s->h = $an; echo $s->h->id(), L\same($an, $an)[0], "\n"; $s->u = 'str'; $s->it = [1]; echo $s->u, count($s->it), "\n";
+try { $s->f = 'abc'; } catch (TypeError $e) { echo $e->getMessage(), "\n"; } try { $s->nope(); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+---
+t1t1t-2none3
+<2E2>t-2
+1,-2'qx'2.0'4x'NULL3/8
+sub+basePzzzz:1baseP
+285whatever
+ss0E1E1ds0E1E1dd0E1E1
+1.2L\Svc9L\Svc1.2
+3s
+str1
+Cannot assign string to property L\Svc::$f of type ?float
+Call to undefined method L\Svc::nope()

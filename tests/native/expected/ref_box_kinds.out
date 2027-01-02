@@ -1,0 +1,125 @@
+int(2)
+float(1.5)
+bool(true)
+string(2) "xy"
+int(2)
+string(3) "st+"
+int(4)
+float(4.5)
+bool(false)
+string(3) "xyy"
+int(3)
+string(4) "st++"
+int(6)
+float(1.75)
+bool(true)
+string(2) "g!"
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(3)
+}
+string(2) "g2"
+bool(true)
+int(6)
+int(11)
+int(7)
+float(3)
+float(7.5)
+bool(false)
+bool(true)
+string(2) "st"
+string(1) "u"
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+array(1) {
+  [0]=>
+  int(9)
+}
+string(2) "sp"
+string(2) "sq"
+int(2)
+float(1.5)
+bool(false)
+string(2) "pc"
+int(7)
+string(2) "pc"
+int(3)
+float(1.25)
+bool(false)
+string(2) "lm"
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(8)
+}
+string(1) "m"
+int(5)
+float(0.625)
+bool(true)
+string(1) "n"
+int(3)
+int(5)
+int(4)
+float(5.5)
+float(4.5)
+bool(false)
+bool(true)
+string(3) "r3s"
+string(2) "r3"
+int(3)
+int(2)
+string(1) "r"
+string(1) "r"
+int(2)
+int(2)
+int(3)
+int(3)
+float(1.5)
+float(1.5)
+bool(true)
+bool(true)
+string(2) "sk"
+string(2) "sk"
+int(2)
+int(2)
+string(2) "ok"
+string(2) "ok"
+int(7)
+int(8)
+float(14)
+bool(false)
+string(5) "xyyyk"
+int(4)
+string(2) "tk"
+int(4)
+float(4.5)
+bool(false)
+string(2) "de"
+int(6)
+bool(false)
+string(2) "h1"
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+int(8)
+bool(false)
+string(2) "bc"
+Cannot assign string to reference held by property Q::$i of type int
+int(9)
+bool(true)
+string(1) "z"
+int(9)
+bool(true)
+string(1) "z"

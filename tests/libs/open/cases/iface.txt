@@ -1,0 +1,30 @@
+<?php
+namespace L;
+interface Shape { const SIDES = 0; public function area(): float; }
+abstract class Base implements Shape, \JsonSerializable, \Countable, \IteratorAggregate, \ArrayAccess {
+    protected array $bag = ['a' => 1, 'b' => 2];
+    public function describe(): string { return \sprintf('%s %.2f %d', $this->label(), $this->area(), static::SIDES); }
+    abstract protected function label(): string;
+    public function count(): int { return \count($this->bag); }
+    public function getIterator(): \Iterator { return new \ArrayIterator($this->bag); }
+    public function offsetExists(mixed $o): bool { return isset($this->bag[$o]); }
+    public function offsetGet(mixed $o): mixed { return $this->bag[$o] ?? 'none'; }
+    public function offsetSet(mixed $o, mixed $v): void { if ($o === null) { $this->bag[] = $v; } else { $this->bag[$o] = $v; } }
+    public function offsetUnset(mixed $o): void { unset($this->bag[$o]); }
+    public function jsonSerialize(): mixed { return ['label' => $this->label(), 'bag' => $this->bag]; }
+}
+function use_it(Base $b): string { $b['z'] = 9; unset($b['a']); return \count($b) . ' ' . $b['z'] . ' ' . (isset($b['a']) ? 'y' : 'n') . ' ' . \json_encode($b); }
+function total(Shape ...$s): float { $t = 0.0; foreach ($s as $x) { $t += $x->area(); } return $t; }
+---
+<?php
+use L\Base; use L\Shape;
+class Sq extends Base { const SIDES = 4; public function __construct(private float $s) {} public function area(): float { return $this->s ** 2; } protected function label(): string { return 'sq'; } }
+class Dot implements Shape { public function area(): float { return 0.5; } }
+$q = new Sq(1.5);
+echo $q->describe(), "\n", L\use_it($q), "\n";
+foreach ($q as $k => $v) { echo $k, '=', $v, ' '; }
+echo count($q), ' ', $q['b'], ' ', isset($q['nope']) ? 1 : 0, ' ', json_encode($q), ' ', L\total($q, new Dot()), ' ', Shape::SIDES, ' ', Sq::SIDES, "\n";
+---
+sq 2.25 4
+2 9 n {"label":"sq","bag":{"b":2,"z":9}}
+b=2 z=9 2 2 0 {"label":"sq","bag":{"b":2,"z":9}} 2.75 0 4

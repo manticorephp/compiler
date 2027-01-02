@@ -1,0 +1,45 @@
+<?php
+namespace L;
+class G { public int $n; public int $k = 5; public function __construct() { unset($this->n); }
+ public function __get(string $p): mixed { $this->n = &$this->k; return $this->n; } }
+class D { public float $f = 1.5; public bool $b = false; public int $n = 1; public ?string $s = null; public ?D $next = null; /** @var int[] */ public array $ids = [1, 2]; public array $xs = ['a' => ['b' => 1]]; public array $m;
+ public function put(mixed $v): mixed { return $this->n = $v; }
+ public function nest(): void { $this->xs['a']['c'] = 2; $this->xs['z'][] = 3; unset($this->xs['a']['b']); $this->ids[] = 7; }
+ public function push(): int { $k = \array_push($this->xs, 4, 'five'); return $k + \array_push($this->ids, 8); } }
+function twice(int &$x): void { $x *= 2; }
+function any(mixed &$x): void { $x = 3; }
+function bindXs(D $d, array &$k): int { $k[0] = &$d->xs; $k[1] = &$d->ids; return 6; }
+---
+<?php
+use L\D;
+function text(array $a): string { $s = ''; foreach ($a as $k => $v) { $s .= $k . '=' . (is_array($v) ? '[' . text($v) . ']' : (string)$v) . ' '; } return $s; }
+$g = new L\G; echo $g->n; $g->k = 6; echo $g->n, "\n";
+$d = new D; foreach ([1, 2] as $_) { $d->nest(); echo text($d->xs), text($d->ids), $d->push(), ' ', text($d->xs), text($d->ids), "\n"; $xs = &$d->xs; $ids = &$d->ids; $xs[] = 'r'; $ids[] = 9; }
+echo text($d->xs), text($d->ids), "\n"; $d->ids[0] += 5; echo $d->ids[0], $ids[0], "\n"; $e = &$d->xs['a']['c']; $e = 'E'; $d->xs['a']['q'] = 1; echo text($d->xs), "\n";
+$v = [5, 6]; $d->ids = &$v; $v[] = 7; echo text($d->ids), "\n";
+$p = new D; $q = &$p->n; $q = 8; L\any($p->f); L\any($p->n); $c = [&$p->b, &$p->s]; $c[0] = true; $c[1] = 'x'; echo $p->n, $q, ' ', $p->f, ' ', (int)$p->b, $p->s, "\n";
+try { $q = 'abc'; } catch (TypeError $t) { echo $t->getMessage(), "\n"; } try { $w = 'abc'; $p->n = &$w; } catch (TypeError $t) { echo $t->getMessage(), "\n"; } echo $p->n, "\n";
+$u = new D; $u->m = []; $u->m[] = 2; echo text($u->m), "\n"; $h = [1]; $u->m = &$h; $h[] = 2; echo text($u->m), "\n";
+function erased(mixed $o, string $p): void { $r = &$o->n; $r++; foreach ($o->$p as &$x) { $x = 0; } unset($x); }
+$y = new D; erased($y, 'ids'); echo $y->n, text($y->ids), text($y->xs), "\n";
+class E extends D { public function __destruct() { echo "gone "; } } function leak(): WeakReference { $o = new E; $r = &$o->ids; $r = [$o]; return WeakReference::create($o); }
+$l = leak(); gc_collect_cycles(); var_dump($l->get());
+$z = new D; $k = []; array_push($z->xs, L\bindXs($z, $k)); $k[0][] = 'k'; echo text($z->xs), "\n"; $z = new D; $k = []; array_push($z->ids, L\bindXs($z, $k), 7); $k[1][] = 8; echo text($z->ids), "\n";
+---
+56
+a=[c=2 ] z=[0=3 ] 0=1 1=2 2=7 8 a=[c=2 ] z=[0=3 ] 0=4 1=five 0=1 1=2 2=7 3=8 
+a=[c=2 ] z=[0=3 1=3 ] 0=4 1=five 2=r 0=1 1=2 2=7 3=8 4=9 5=7 14 a=[c=2 ] z=[0=3 1=3 ] 0=4 1=five 2=r 3=4 4=five 0=1 1=2 2=7 3=8 4=9 5=7 6=8 
+a=[c=2 ] z=[0=3 1=3 ] 0=4 1=five 2=r 3=4 4=five 5=r 0=1 1=2 2=7 3=8 4=9 5=7 6=8 7=9 
+66
+a=[c=E q=1 ] z=[0=3 1=3 ] 0=4 1=five 2=r 3=4 4=five 5=r 
+0=5 1=6 2=7 
+33 3 1x
+Cannot assign string to reference held by property L\D::$n of type int
+Cannot assign string to property L\D::$n of type int
+3
+0=2 
+0=1 1=2 
+20=0 1=0 a=[b=1 ] 
+gone NULL
+a=[b=1 ] 0=6 1=k 
+0=1 1=2 2=6 3=7 4=8 

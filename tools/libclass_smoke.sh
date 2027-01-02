@@ -38,11 +38,11 @@ if ! "$MC" build "$FIX/manticore.json" > "$WORK/build.log" 2>&1; then
 fi
 
 # Symbol split: the library DEFINES, the application only references. This is
-# what proves the class really crossed as a link-time dependency instead of
-# being compiled twice.
-libsyms="$(nm -g "$WORK/acme.o" 2>/dev/null)"
-for sym in Acme.Point____construct Acme.Point__sum Acme_Point__sp_count; do
-    if ! printf '%s' "$libsyms" | grep -q "$sym"; then
+# what proves the bodies really crossed as a link-time dependency instead of
+# being compiled twice. (nm lists a hidden Mach-O global as `t`.)
+libsyms="$(nm "$WORK/acme.o" 2>/dev/null)"
+for sym in mclib_Acme_Point____construct mclib_Acme_Point__sum; do
+    if ! printf '%s' "$libsyms" | grep -Eq " [Tt] .*$sym"; then
         fail "library does not define $sym"
     fi
 done
@@ -128,14 +128,6 @@ file_put_contents($work . "/collide/manticore.json", json_encode($m));
 ' "$FIX" "$WORK"
 neg collide "is declared here and also exported by a linked library" \
     "$WORK/collide/manticore.json"
-
-# The native backend cannot emit a library; it must say so, not fall back to LLVM.
-if "$MC" compile --backend=native --emit-library "$FIX/lib/consts.php" -o "$WORK/nat.o" > "$WORK/native.log" 2>&1; then
-    fail "native_library: expected a refusal, compile succeeded"
-elif ! grep -qF "cannot emit a library yet" "$WORK/native.log"; then
-    fail "native_library: refused, but not with the expected diagnostic"
-    sed 's/^/    /' "$WORK/native.log"
-fi
 
 # ── result ────────────────────────────────────────────────────────────────────
 

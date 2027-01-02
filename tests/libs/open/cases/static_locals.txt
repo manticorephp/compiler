@@ -1,0 +1,8 @@
+<?php
+namespace L;
+function n(): int { static $n = 0; return ++$n; } class S { public function n(): int { static $k = 0; return ++$k; } public static function q(): string { static $s = "a"; $s .= "b"; return $s; } }
+---
+<?php
+class S2 extends L\S {} L\n(); echo L\n(); $s = new L\S; $s->n(); echo $s->n(), (new S2)->n(), L\S::q(), L\S::q();
+---
+223ababb

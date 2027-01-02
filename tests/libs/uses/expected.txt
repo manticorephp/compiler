@@ -1,0 +1,96 @@
+<box 6cm [a,b]> box.corner 0cm [c]
+<cube 12cm []> cube.corner 0cm [c]
+dot 0cm []
+118
+cube! same 5
+(checked 3)ok 3 (checked -1)Base\Fault: value below zero
+Left>r Left cm 18
+depth below zero at Base.php:81
+bool(true)
+bool(true)
+bool(true)
+object(Top\Box)#1 (7) {
+  ["n":protected]=>
+  int(1)
+  ["next"]=>
+  object(Cube)#3 (7) {
+    ["n":protected]=>
+    int(1)
+    ["next"]=>
+    NULL
+    ["tags":protected]=>
+    array(0) {
+    }
+    ["name"]=>
+    string(5) "cube!"
+    ["corner":"Top\Box":private]=>
+    object(Base\Point)#4 (4) {
+      ["n":protected]=>
+      int(1)
+      ["next"]=>
+      NULL
+      ["tags":protected]=>
+      array(1) {
+        [0]=>
+        string(1) "c"
+      }
+      ["name"]=>
+      string(11) "cube.corner"
+    }
+    ["w":protected]=>
+    int(2)
+    ["h":"Top\Box":private]=>
+    int(3)
+  }
+  ["tags":protected]=>
+  array(2) {
+    [0]=>
+    string(1) "a"
+    [1]=>
+    string(1) "b"
+  }
+  ["name"]=>
+  string(3) "box"
+  ["corner":"Top\Box":private]=>
+  object(Base\Point)#2 (4) {
+    ["n":protected]=>
+    int(1)
+    ["next"]=>
+    NULL
+    ["tags":protected]=>
+    array(1) {
+      [0]=>
+      string(1) "c"
+    }
+    ["name"]=>
+    string(10) "box.corner"
+  }
+  ["w":protected]=>
+  int(2)
+  ["h":"Top\Box":private]=>
+  int(3)
+}
+{"next":{"next":null,"name":"cube!"},"name":"box"} 8
+Top\Box Object
+(
+    [n:protected] => 1
+    [next] => 
+    [tags:protected] => Array
+        (
+        )
+
+    [name] => s
+    [corner:Top\Box:private] => Base\Point Object
+        (
+            [n:protected] => 1
+            [next] => 
+            [tags:protected] => Array
+                (
+                )
+
+            [name] => s.corner
+        )
+
+    [w:protected] => 4
+    [h:Top\Box:private] => 3
+)

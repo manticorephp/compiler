@@ -1122,7 +1122,7 @@ final class CellRuntime
             $b->at($cell);
             RefRuntime::isRef($b, $ew, $ref, $plain);
             $b->at($ref);
-            $b->ret($b->ld(RefRuntime::boxOf($b, $ew), 0));
+            $b->ret(RefRuntime::load($b, RefRuntime::boxOf($b, $ew)));
             $b->at($plain);
         }
         $this->rt->data[Runtime::NULL_STR] = Runtime::literal('');

@@ -1,0 +1,41 @@
+<?php
+namespace L;
+class V {
+    #[\Manticore\Attr\CompareKey] public int $k = 0;
+    #[\Manticore\Attr\CompareKey] public string $s = '';
+    #[\Manticore\Attr\CompareKey] public float $f = 0.5;
+    public function __construct(int $k, string $s) { $this->k = $k; $this->s = $s; }
+    public function same(V $o): bool { return $this == $o; }
+}
+---
+<?php
+use L\V;
+class W extends V { }
+function cmp(V $a, V $b): void { echo $a == $b ? 'eq ' : 'ne ', $a <=> $b, $b <=> $a, $a < $b ? ' lt ' : ' ge ', $a->same($b) ? 'same' : 'other', "\n"; }
+$a = new V(3, 'x'); $b = new V(3, 'x'); $c = new V(4, 'x'); $d = new V(3, 'y');
+cmp($a, $b); cmp($a, $c); cmp($a, $d);
+$r = &$a->k; $q = &$a->s; $p = &$a->f;
+cmp($a, $b); cmp($a, $c); cmp($a, $d); cmp($d, $a);
+$r = 4; cmp($a, $c); cmp($a, $b); $q = 'zz'; cmp($a, $c); cmp($c, $a);
+$t = &$c->k; $u = &$c->s; $u = 'zz'; cmp($a, $c); $t = 1; cmp($a, $c); $p = 2.5; $t = 4; cmp($a, $c); cmp($c, $a);
+$w = new W(1, 'a'); $x = new W(1, 'a'); $h = &$w->k; cmp($w, $x); $h = 2; cmp($w, $x); $big = &$x->k; $big = PHP_INT_MAX; cmp($w, $x); $h = PHP_INT_MAX; cmp($w, $x);
+---
+eq 00 ge same
+ne -11 lt other
+ne -11 lt other
+eq 00 ge same
+ne -11 lt other
+ne -11 lt other
+ne 1-1 ge other
+eq 00 ge same
+ne 1-1 ge other
+ne 1-1 ge other
+ne -11 lt other
+eq 00 ge same
+ne 1-1 ge other
+ne 1-1 ge other
+ne -11 lt other
+eq 00 ge same
+ne 1-1 ge other
+ne -11 lt other
+eq 00 ge same

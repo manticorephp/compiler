@@ -1,0 +1,16 @@
+<?php
+namespace L;
+class Z { public array $xs = [1]; public array $ys = []; /** @var int[] */ public array $ids = [1]; public function put(): void { $this->xs[] = 2; $this->ys[] = 1.5; } }
+---
+<?php
+// the program's stores do not change the element type the library's code was compiled with
+use L\Z;
+class S extends Z { public function s(): void { $this->xs['s'] = 'sub'; } }
+function xs(Z $g): void { $g->xs['k'] = 'v'; }
+function ys(Z $g): void { $g->ys = ['a', 'b']; $g->ys[] = 'c'; }
+$g = new Z; xs($g); ys($g); $g->put(); echo json_encode($g), "\n"; foreach ($g->ys as $k => $y) { echo $k, var_export($y, true), ' '; }
+$s = new S; $s->s(); xs($s); ys($s); $s->put(); echo json_encode($s), "\n"; $s->ids['z'] = 4; echo json_encode($s->ids), "\n";
+---
+{"xs":{"0":1,"k":"v","1":2},"ys":["a","b","c",1.5],"ids":[1]}
+0'a' 1'b' 2'c' 31.5 {"xs":{"0":1,"s":"sub","k":"v","1":2},"ys":["a","b","c",1.5],"ids":[1]}
+{"0":1,"z":4}

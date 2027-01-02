@@ -88,6 +88,7 @@ final class Lower
     use LowerFibers;
     use LowerMerge;
     use LowerGenerators;
+    use LowerImports;
     use LowerObjects;
     use LowerRefl;
     use LowerRefs;
@@ -285,7 +286,9 @@ final class Lower
             if ($fd->ffiSymbol !== null) {
                 $this->ffi[$fd->name] = $fd;
             }
-            if (\in_array($fd->name, self::$dead, true) || isset(self::$refusedExterns[$fd->name])) {
+            if (\in_array($fd->name, self::$dead, true) || isset(self::$refusedExterns[$fd->name]) || isset(NativeLib::$from[$fd->name]) || isset(NativeLib::$foreign[$fd->name])
+                // (a method {@see LibSource::rebind} added: the library calls it through the program, by its parameters)
+                || (NativeLib::$building && \str_contains($fd->name, LibSource::ADDED))) {
                 $this->callees[$fd->name] = $fd;
             }
         }
@@ -308,6 +311,7 @@ final class Lower
             $this->scanGlobalBindings($fd->body);
         }
         $this->initObjects($module);
+        $this->linkStatics();
         $this->trefScan($fns);
     }
 
@@ -533,9 +537,27 @@ final class Lower
         $out = [];
         /** @var string[] $work */
         $work = ['__main'];
+        foreach (NativeLib::$roots as $r) {
+            // a library's exports; what the libraries this program links ask of it
+            $seen[$r] = true;
+            $work[] = $r;
+        }
+        if (NativeLib::$linked && isset($byName['__mc_finally_chain'])) {
+            $seen['__mc_finally_chain'] = true;
+            $work[] = '__mc_finally_chain';
+        }
+        foreach (NativeLib::$classes === [] ? [] : [self::TREF_ASSIGN, self::TREF_BIND, self::TREF_PROP, self::TREF_STEP, self::TREF_INIT] as $h) {
+            // the slots of a library's classes take references ({@see trefLibrary})
+            if (isset($byName[$h])) {
+                $seen[$h] = true;
+                $work[] = $h;
+            } elseif ($collect) {
+                $externs[$h] = true;
+            }
+        }
         foreach ($ct->classes as $cd) {
             // a destructor that throws chains under what is pending (ObjectRuntime::MERGE)
-            if (!$cd->isPreludeClass && $ct->resolve($cd->name, '__destruct') !== '' && isset($byName['__mc_finally_chain'])) {
+            if (!isset($seen['__mc_finally_chain']) && !$cd->isPreludeClass && $ct->resolve($cd->name, '__destruct') !== '' && isset($byName['__mc_finally_chain'])) {
                 $seen['__mc_finally_chain'] = true;
                 $work[] = '__mc_finally_chain';
                 break;
@@ -584,6 +606,10 @@ final class Lower
                 // ponytail: a constructor-less allocation (reflection / unserialize by name) of a class only the stdlib
                 // `.sig` declares: its slots have no body here, the arm traps; demand the class's unit to compile it
                 $uninitDead[] = $name;
+                continue;
+            }
+            if ($fd->isExtern && (isset(NativeLib::$from[$name]) || isset(NativeLib::$foreign[$name]))) {
+                // its body is in a linked library's object
                 continue;
             }
             if ($fd->isExtern && $fd->ffiSymbol === null) {
@@ -896,7 +922,7 @@ final class Lower
                         || ($n instanceof \Compile\Mir\Return_ && $n->value !== null && isset($byName[$name]) && $byName[$name]->returnsByRef && self::typedProp(self::under($n->value), $ct))
                         || ($n instanceof \Compile\Mir\Invoke_ && self::dynArgProp($n, $ct))) {
                         // a reference to a typed property ({@see Program::$tref}): the checks of prelude/native/refs.php
-                        foreach ([self::TREF_ASSIGN, self::TREF_BIND, self::TREF_PROP, self::TREF_STEP] as $h) {
+                        foreach ([self::TREF_ASSIGN, self::TREF_BIND, self::TREF_PROP, self::TREF_STEP, self::TREF_INIT] as $h) {
                             if (isset($byName[$h])) {
                                 $extra[] = $h;
                             } elseif ($collect) {
@@ -965,8 +991,9 @@ final class Lower
                     if ($n instanceof Call && $n->function === 'var_dump' && (\count($n->args) > 1 || self::hasSpread($n->args))) {
                         $extra[] = Routes::VAR_DUMP_LIST;
                     }
-                    if ($n instanceof Call && (isset(self::BUILTIN_SET[$n->function]) || $n->function === 'print_r' || $n->function === 'var_export')) {
-                        // the prelude/native workers a builtin's lowering may call (`pow` → __nat_ipow, …)
+                    if ($n instanceof Call && (isset(self::BUILTIN_SET[$n->function]) || $n->function === 'print_r' || $n->function === 'var_export' || NativeLib::$linked)) {
+                        // the prelude/native workers a builtin's lowering may call (`pow` → __nat_ipow, …); of a prebuilt stdlib's
+                        // function (`printf` → __mc_fmt_f) too: no body here names them
                         foreach (Routes::REACH[$n->function] ?? [] as $h) {
                             $extra[] = $h;
                         }
@@ -1005,6 +1032,7 @@ final class Lower
                 \fwrite(\STDERR, 'walk: ' . \implode(' <- ', $chain) . "\n");
             }
         }
+        self::$exitUsed = self::$exitUsed || NativeLib::general();
         self::$dead = \array_merge($arms, $uninitDead);
         self::cellTabCover($ct, $seen);
         return $out;
@@ -1092,6 +1120,7 @@ final class Lower
 
     public static function symbol(string $name): string
     {
+        $name = NativeLib::$bodies[$name] ?? $name;
         $out = 'php_';
         $len = \strlen($name);
         for ($i = 0; $i < $len; $i++) {
@@ -1196,9 +1225,10 @@ final class Lower
         $this->cidDesc = [];
         // a stdlib / prelude/native body (or a method of such a class) has no user file: its frames print bare, as php's internal ones
         $cut = \strpos($fd->name, '__');
-        $internal = isset(StdlibSource::$internal['f:' . \strtolower($fd->name)])
+        $internal = PrebuiltStdlib::$building || isset(StdlibSource::$internal['f:' . \strtolower($fd->name)])
             || ($cut > 0 && isset(StdlibSource::$internal['c:' . \strtolower(\substr($fd->name, 0, $cut))]));
-        $this->f->file = $fd->isPrelude || $internal ? '' : ($fd->file !== '' ? $fd->file : $this->srcFile);
+        // (what a library had the program make for it was thrown at the library's own line: {@see LowerImports::excSite})
+        $this->f->file = $fd->isPrelude || $internal || \str_starts_with($fd->name, NativeLib::PREFIX) || \str_contains($fd->name, '__' . LibSource::ADDED) ? '' : ($fd->file !== '' ? $fd->file : $this->srcFile);
         $this->locals = [];
         $this->localKind = [];
         $this->isLocal = [];
@@ -3958,7 +3988,9 @@ final class Lower
             return $this->spreadMethod($n->args[0], \ltrim($this->ct->classes[$n->class]->display(), '\\') . '::' . $n->method, \array_slice($n->args, 1), $n->type, $n->line, $n->ownLive);
         }
         if ($n instanceof StaticCall_ && self::hasSpread($n->args) && $this->ct->has($n->class)) {
-            $cls = new \Compile\Mir\StringConst(\ltrim($this->ct->classes[$n->class]->display(), '\\'), Type::string_());
+            // (the called class, when it inherits this very body: `static::` in it reads that)
+            $to = $this->ct->has($n->staticClass) && $this->ct->resolve($n->staticClass, $n->method) === $this->ct->resolve($n->class, $n->method) ? $n->staticClass : $n->class;
+            $cls = new \Compile\Mir\StringConst(\ltrim($this->ct->classes[$to]->display(), '\\'), Type::string_());
             return $this->spreadMethod($cls, $n->method, $n->args, $n->type, $n->line, $n->ownLive);
         }
         if ($n instanceof StaticCall_) {
@@ -5322,6 +5354,10 @@ final class Lower
         if (isset($this->ffi[$n->function])) {
             return $this->ffiCall($n, $this->ffi[$n->function]);
         }
+        if ($n->function === '__mc_scoped_object_vars' && NativeLib::$building) {
+            // (the classes related to the scope, which the front end listed, are the program's to know)
+            return $this->importCall('f', 'get_object_vars', [$n->args[0]], [], $n->type, $n, $this->scopeClass());
+        }
         if (\str_starts_with($n->function, '__mc_fuse_ds') && \count($n->args) > 0 && $n->args[0] instanceof LoadLocal && self::kind($n->args[0]->type) === 'o') {
             // a fused Ds callback method (`$m->reduce(fn …)`, InlineClosures) stands in for a method call on its receiver
             // (EmitLlvmCalls::emitCall): a null receiver is php's Error
@@ -5503,6 +5539,9 @@ final class Lower
             $this->start($this->f->newBlock());
             $k = self::kind($n->type);
             return $k === 'f' ? $this->fconst(0.0) : ($k === 'c' ? $this->cellConst(MemoryAbi::CELL_NULL) : ($k === 's' ? $this->lit('') : $this->kInt(0)));
+        }
+        if (NativeLib::$building && isset(self::PROGRAM_FNS[$name])) {
+            return $this->importProgramFn($n);
         }
         $r = $this->stdBuiltin($n);
         if ($r >= 0) {

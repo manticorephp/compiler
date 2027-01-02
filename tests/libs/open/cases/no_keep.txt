@@ -1,0 +1,8 @@
+<?php
+namespace L;
+class K { public function k(array &$a): void { $a[] = 1; } } function f(K $k): int { $x = []; $k->k($x); return \count($x); }
+---
+<?php
+class K2 extends L\K { private $r; public function k(array &$a): void { $this->r = &$a; $a[] = 2; $a[] = 3; } } echo L\f(new K2), L\f(new L\K);
+---
+refused: a library uses k as

@@ -2,6 +2,8 @@
 
 namespace Compile\Native;
 
+use Compile\MemoryAbi;
+
 /**
  * Frame slots back into registers (inliner.md §3.2). A by-ref argument's `fslot` is copied in before the
  * call and out after it; once the callee is inlined, the slot is read and written only here. A slot qualifies
@@ -54,7 +56,7 @@ final class SlotPromote
                 }
             }
         } while ($changed);
-        /** @var array<int, bool> $bad slot → disqualified */
+        /** @var array<int, bool> $bad slot → disqualified (a `ld` / `st` at the guard offset is not an access of the slot) */
         $bad = [];
         /** @var array<int, int> $kind slot → 1 integer, 2 float */
         $kind = [];
@@ -63,6 +65,9 @@ final class SlotPromote
                 foreach ($op->srcs as $i => $s) {
                     $sl = $slot[$s] ?? -1;
                     if ($sl < 0) {
+                        continue;
+                    }
+                    if (self::guard($op, $i)) {
                         continue;
                     }
                     $k = 0;
@@ -96,10 +101,21 @@ final class SlotPromote
             return;
         }
         foreach ($f->blocks as $b) {
+            $dropped = false;
             foreach ($b->ops as $i => $op) {
                 $base = $op->op === 'ld' || $op->op === 'ldf' ? $op->srcs[0] : ($op->op === 'st' || $op->op === 'stf' ? $op->srcs[1] : -1);
                 $sl = $base >= 0 ? ($slot[$base] ?? -1) : -1;
                 if ($sl < 0 || !isset($reg[$sl])) {
+                    continue;
+                }
+                if ($op->imm === MemoryAbi::REF_MAGIC_OFFSET) {
+                    // the guard word of a promoted slot: nothing to store, reads as the zero it held
+                    if ($op->op === 'st') {
+                        unset($b->ops[$i]);
+                        $dropped = true;
+                    } else {
+                        $b->ops[$i] = new LirOp('const', $op->dst, [], 0);
+                    }
                     continue;
                 }
                 $r = $reg[$sl][$op->op === 'ldf' || $op->op === 'stf' ? 2 : 1];
@@ -107,6 +123,15 @@ final class SlotPromote
                     ? new LirOp('mov', $op->dst, [$r])
                     : new LirOp('mov', $r, [$op->srcs[0]]);
             }
+            if ($dropped) {
+                $b->ops = \array_values($b->ops);
+            }
         }
+    }
+
+    /** Is operand `$i` of `$op` the base of an access to the guard word before a slot? */
+    private static function guard(LirOp $op, int $i): bool
+    {
+        return $op->imm === MemoryAbi::REF_MAGIC_OFFSET && ($op->op === 'ld' && $i === 0 || $op->op === 'st' && $i === 1);
     }
 }

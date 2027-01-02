@@ -1,0 +1,8 @@
+<?php
+namespace L;
+trait T { public function t(): int { return 1; } } class U { use T; }
+---
+<?php
+echo (new L\U)->t();
+---
+refused: cannot hold a trait

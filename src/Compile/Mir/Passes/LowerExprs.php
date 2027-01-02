@@ -181,8 +181,11 @@ trait LowerExprs
             }
             // `call_user_func($cb, ...$rest)` → invoke $cb with the rest args,
             // reusing the Invoke path (literal / FCC / const-callable dispatch).
-            // `forward_static_call` is the same call; php additionally forwards the late-static-binding
-            // class, which a static callable here resolves on its own (no forwarding is modelled).
+            // `forward_static_call` is the same call, and forwards the called class ({@see forwardStaticCall}).
+            if (($fnBare === 'forward_static_call' || $fnBare === 'forward_static_call_array') && \count($expr->args) >= 1) {
+                $fwd = $this->forwardStaticCall($expr, $fnBare === 'forward_static_call_array');
+                if ($fwd !== null) { return $fwd; }
+            }
             if (($fnBare === 'call_user_func' || $fnBare === 'forward_static_call') && \count($expr->args) >= 1) {
                 $rest = [];
                 $ci = 1;
@@ -288,6 +291,11 @@ trait LowerExprs
                     }
                     if ($a->kind === 'ArrayAccess' && $a->array->kind === 'DynProp' && $a->index !== null) {
                         $cells[] = $this->unsetDimOfDynProp($a);
+                        continue;
+                    }
+                    $dyn = $this->dynStaticElem($a);
+                    if ($dyn !== null) {
+                        $cells[] = $this->dynStaticElemChain($dyn, $a, null);
                         continue;
                     }
                     $ts[] = $this->lowerExpr($a);
@@ -624,6 +632,10 @@ trait LowerExprs
                 }
                 $known = $this->predefinedConstant($nm) !== null
                     || isset($this->userConstants[$nm]);
+                if (!$known && \Compile\Native\NativeLib::$building) {
+                    $this->sawDynConstant = true;
+                    return new Call('__mc_defined', [$this->lowerExpr($a0)], Type::bool_());
+                }
                 return new BoolConst($known, Type::bool_());
             }
             // `constant("NAME")` → the resolved constant value. A non-literal
@@ -643,6 +655,11 @@ trait LowerExprs
                     if (isset($this->runtimeConstants[$nm])) { return new StaticProp_($this->runtimeConstants[$nm], Type::cell()); }
                     if (isset($this->userConstants[$nm])) {
                         return $this->lowerExpr($this->userConstants[$nm]);
+                    }
+                    if (\Compile\Native\NativeLib::$building) {
+                        // (one a native library lacks may be the program's)
+                        $this->sawDynConstant = true;
+                        return new Call('__mc_constant', [$this->lowerExpr($a0)], Type::cell());
                     }
                 }
                 return new NullConst(Type::null_());
@@ -741,9 +758,9 @@ trait LowerExprs
                             $a0->span,
                         )], $a0->span));
                     }
-                    return new IntConst(
-                        $this->functionIsKnown($this->stringLitValue($a0)) ? 1 : 0,
-                        Type::bool_());
+                    $known = $this->functionIsKnown($this->stringLitValue($a0));
+                    // (one a native library lacks may be the program's)
+                    if ($known || !\Compile\Native\NativeLib::$building) { return new IntConst($known ? 1 : 0, Type::bool_()); }
                 }
                 // A NON-literal argument used to fold to false, described as
                 // conservative. Conservative is the wrong word for an answer
@@ -1321,6 +1338,8 @@ trait LowerExprs
             return new StoreLocal($target->name, $value, $value->type);
         }
         if ($target->kind === 'ArrayAccess') {
+            $dyn = $this->dynStaticElem($target);
+            if ($dyn !== null) { return $this->dynStaticElemChain($dyn, $target, $value); }
             $g = $this->storeToGlobals($target, $value);
             if ($g !== null) { return $g; }
             if ($target->array->kind === 'DynProp') { return $this->storeDimOfDynProp($target, $value); }

@@ -1,0 +1,8 @@
+<?php
+namespace L;
+class C { public int $a = 1; protected $b = 2; private $c = 3; public function m(int $x = 1): string { return "m$x"; } public static function s(string $x = "d"): string { return "s$x"; }  public function __serialize(): array { return ['a' => $this->a]; } public function __unserialize(array $d): void { $this->a = $d['a'] * 2; } } function r(object $o): object { return \unserialize(\serialize($o)); }
+---
+<?php
+echo L\r(new L\C)->a;
+---
+2

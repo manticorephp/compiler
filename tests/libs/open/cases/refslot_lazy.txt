@@ -1,0 +1,26 @@
+<?php
+namespace L;
+class Z { public int $n = 1; public ?string $s = 'a'; public array $xs = [1]; public function sum(): int { return $this->n + count($this->xs); } public function own(array &$k): void { $k[] = &$this->n; } }
+---
+<?php
+$rc = new ReflectionClass(L\Z::class);
+$mk = fn() => $rc->newLazyGhost(function (L\Z $o) { echo 'init '; $o->n = 5; });
+$g = $mk(); echo $g->sum(), "\n";
+$g = $mk(); $r = &$g->n; $r++; echo $g->n, $g->sum(), "\n";
+$g = $mk(); $x = 7; $g->n = &$x; echo $x, $g->n, $g->s; $x = 8; echo $g->n, $g->sum(), "\n";
+$g = $mk(); $k = []; $g->own($k); $k[0] = 20; echo $g->n, $g->sum(), json_encode($g), "\n";
+$p = $rc->getProperty('n'); $g = $mk(); $p->setRawValueWithoutLazyInitialization($g, 3); echo $g->n, "\n"; $r2 = &$g->n; $r2 = 4; echo $g->n, $g->s, $g->n, "\n";
+echo $r2, "\n"; $g = $mk(); $p->setRawValueWithoutLazyInitialization($g, 3); $h = &$g->n; echo $g->s; $h = 9; echo $g->n, "\n";
+$g = $mk(); $p->setRawValueWithoutLazyInitialization($g, 3); $w = &$g->n; $g->n = 4; echo isset($g->n) ? "set" : "unset", $w, $g->s, $g->n, "\n";
+$rc->getProperty('s')->setRawValueWithoutLazyInitialization($g = $mk(), 'raw'); unset($g->s); echo $g->n; try { echo $g->s; } catch (Error $e) { echo $e->getMessage(), "\n"; }
+---
+init 6
+init 67
+init 77a89
+init 2021{"n":20,"s":"a","xs":[1]}
+3
+4init a5
+5
+init a9
+set4init a5
+init 5Typed property L\Z::$s must not be accessed before initialization

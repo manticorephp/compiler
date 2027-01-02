@@ -97,6 +97,13 @@ trait InferScans
         return ($t->key !== null && $t->key->kind === Type::KIND_CELL) ? 'c' : 'v';
     }
 
+    /** The class that declares `$cd`'s property `$prop`. */
+    private function propDeclarer(\Compile\Mir\ClassDef $cd, string $prop): string
+    {
+        $d = $cd->propertyMeta[$prop]->declaringClass ?? '';
+        return $d === '' ? $cd->name : $d;
+    }
+
     private function setPropType(\Compile\Mir\ClassDef $cd, string $prop, Type $t): bool
     {
         // Only a DECLARED property has a slot to type. An undeclared one lives
@@ -105,6 +112,11 @@ trait InferScans
         // SIGSEGV on `return $this->data['visible']`.
         if (!\in_array($prop, $cd->propertyNames, true)) { return false; }
         $cur = $cd->propertyTypes[$prop] ?? null;
+        if ($cur !== null && $cur->isArray() && $t->isArray() && ($cur->element->kind ?? Type::KIND_UNKNOWN) !== Type::KIND_UNKNOWN
+            && \Compile\Native\NativeLib::$linked && isset(\Compile\Native\NativeLib::$classes[$this->propDeclarer($cd, $prop)])) {
+            // a linked library's code reads the slot by the element type its `.sig` states: the program's stores do not change it
+            $t = $t->key !== null ? Type::assoc($t->key, $cur->element) : Type::vec($cur->element);
+        }
         if ($cur !== null && $cur->exactString() === $t->exactString()) { return false; }
         $cd->propertyTypes[$prop] = $t;
         $this->retypedProps[$prop] = true;
@@ -639,6 +651,10 @@ trait InferScans
                     . ' — the slot is ' . (string)$cd->propertyWidth($prop) . ' bytes and a '
                     . 'reference needs a full word to hold its cell'
                 );
+            }
+            if ($cd->propertyTypes[$prop]->kind !== Type::KIND_CELL) {
+                $decl = $cd->propertyMeta[$prop]->declaringClass ?? '';
+                $module->refRetypedProps[($decl !== '' ? $decl : $cls) . '::' . $prop] = $cd->propertyTypes[$prop];
             }
             $this->setPropType($cd, $prop, Type::cell());
         }
@@ -1426,7 +1442,8 @@ trait InferScans
             // types: narrowed to its static callers' shape it throws or crashes on any other. php resolves a
             // string callable by name, so a name spelled as a literal anywhere keeps the declared (erased) params: its
             // candidates stay in the scan but are forced to a conflict below, so a body-usage guess is withdrawn too.
-            $dynNamed = isset($this->dynNameLiterals($module)[\strtolower($fn->name)]);
+            // A library's own function is called by programs this scan does not see: its call sites here are not all of them.
+            $dynNamed = isset($this->dynNameLiterals($module)[\strtolower($fn->name)]) || self::exportedFn($module, $fn);
             $idx = 0;
             foreach ($fn->params as $p) {
                 // A prelude BY-REF array param must not be refined here — the
@@ -1979,8 +1996,12 @@ trait InferScans
         $this->rescanTouched = [];
         $this->rescanProps = [];
         $cand = [];                      // "fn#idx" → true
+        // A native library's caller is a program nobody has seen: its keys are the program's.
+        /** @var array<string, bool> $open */
+        $open = [];
         foreach ($module->functions as $fn) {
             if ($fn->isExtern || $fn->isPrelude) { continue; }
+            $exported = \Compile\Native\NativeLib::$building && isset(\Compile\Native\NativeLib::$bodies[$fn->name]);
             $idx = 0;
             foreach ($fn->params as $p) {
                 $i = $idx;
@@ -1993,6 +2014,7 @@ trait InferScans
                 $k = $p->type->key;
                 if ($k !== null && $k->kind === Type::KIND_CELL) { continue; }
                 $cand[$fn->name . '#' . (string)$i] = true;
+                if ($exported) { $open['a|' . $fn->name . '#' . (string)$i] = true; }
             }
         }
         // The same question for a PROPERTY declared `@var T[]`: the slot the
@@ -2037,6 +2059,7 @@ trait InferScans
                 throw new \RuntimeException('MIR.infer: MANTICORE_SCAN_VERIFY: scanDocListKeyPromote replay differs from the walk:' . $bad);
             }
         }
+        $factsByFn[] = $open;
         return $this->reduceDocListKeyPromote($module, $factsByFn, $cand, $propCand);
     }
 
@@ -2196,6 +2219,12 @@ trait InferScans
         }
     }
 
+    /** A function a library exports: neither a class's, a `$mono$` clone nor a closure (those keep this module's call sites). */
+    private static function exportedFn(Module $module, FunctionDef $fn): bool
+    {
+        return $module->isLibraryModule && !\str_contains($fn->name, '$') && (!\str_contains($fn->name, '__') || (\Compile\Native\PrebuiltStdlib::$building && isset(\Compile\Native\NativeLib::$bodies[$fn->name]))) && \Manticore\Sig::isExported($module, $fn);
+    }
+
     /**
      * Refine an UNTYPED by-ref param (`&$p` with no type hint → cell) to the
      * concrete type every call site passes. Only pointer-carrying types
@@ -2207,6 +2236,7 @@ trait InferScans
     {
         $cand = [];                      // "fn#idx" → true
         foreach ($module->functions as $fn) {
+            if (self::exportedFn($module, $fn)) { continue; }
             foreach ($this->extractRefParamCands($fn) as $ck => $unusedC) { $cand[$ck] = true; }
         }
         if (\count($cand) === 0) { return false; }
@@ -3974,6 +4004,14 @@ trait InferScans
     private function buildForeignElemMap(Module $module, array $tokFacts): array
     {
         $map = [];
+        foreach (\Compile\Native\NativeLib::$from === [] ? [] : $module->functions as $fn) {
+            // a native library's body is not to be seen here: anything, where it was compiled for an array of cells
+            foreach (isset(\Compile\Native\NativeLib::$from[$fn->name]) ? $fn->params : [] as $i => $p) {
+                if ($p->byRef && !$p->variadic && $p->type->isArray() && ($p->type->element->kind ?? '') === Type::KIND_CELL) {
+                    $map[$fn->name . '#' . (string)$i] = ['k:' . Type::KIND_CELL => true];
+                }
+            }
+        }
         $guard = 0;
         $changed = true;
         while ($changed && $guard < 4) {
@@ -5406,7 +5444,8 @@ trait InferScans
             if ($p->name !== $name) { continue; }
             if ($p->variadic || !$this->isTypedElemArray($this->paramArrivalType($fn, $i))) { return false; }
             if ($p->byRef) {
-                if ($fn->isPrelude) { return false; }
+                // (an adapter keeps the element a native library was compiled for: the callee it names is cloned for it)
+                if ($fn->isPrelude || \Compile\Native\NativeLib::declared($fn->name)) { return false; }
                 $this->retypeByRefParamElems($fn, $name);
             }
             return true;

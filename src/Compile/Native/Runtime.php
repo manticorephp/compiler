@@ -476,7 +476,7 @@ final class Runtime
         } elseif (NbufRuntime::owns($name)) {
             (new NbufRuntime())->gen($b, $name);
         } elseif (RefRuntime::owns($name)) {
-            (new RefRuntime())->gen($b, $name);
+            (new RefRuntime($this))->gen($b, $name);
         } else {
             if ($this->arrays === null) {
                 $this->arrays = new ArrayRuntime($this);
@@ -750,15 +750,21 @@ final class Runtime
     /** NBE_CHECK: if (`$a` cond `$c`) print `$msg` and trap. */
     public function checkIf(LirBuilder $b, string $cond, int $a, int $c, string $msg): void
     {
-        $sym = 'nrt_chk_' . \substr(\md5($msg), 0, 10);
-        $this->data[$sym] = $msg . "\0";
         $bad = $b->block();
         $ok = $b->block();
         $b->cbr($cond, $a, $c, false, $bad, $ok);
         $b->at($bad);
+        $this->checkFail($b, $msg);
+        $b->at($ok);
+    }
+
+    /** NBE_CHECK: print `$msg` and trap. */
+    public function checkFail(LirBuilder $b, string $msg): void
+    {
+        $sym = 'nrt_chk_' . \substr(\md5($msg), 0, 10);
+        $this->data[$sym] = $msg . "\0";
         $b->call(self::CHECK_FAIL, [$b->adr($sym)], false);
         $b->trap();
-        $b->at($ok);
     }
 
     /**
@@ -1300,7 +1306,7 @@ final class Runtime
                 $notRef = $b->block();
                 $b->cbr('eq', $t0, $b->k(0xFFF0 | MemoryAbi::CELL_TAG_REF), false, $isRef, $notRef);
                 $b->at($isRef);
-                $b->mov($raw, $b->ld($b->op('and', $raw, $b->k(MemoryAbi::CELL_PAYLOAD_MASK)), MemoryAbi::REF_VALUE_OFFSET));
+                $b->mov($raw, RefRuntime::load($b, $b->op('and', $raw, $b->k(MemoryAbi::CELL_PAYLOAD_MASK))));
                 $b->at($notRef);
                 $tag = $b->f->newVreg();
                 $b->emit(new LirOp('lsri', $tag, [$raw], MemoryAbi::CELL_TAG_SHIFT));

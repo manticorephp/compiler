@@ -1,0 +1,20 @@
+<?php
+namespace L;
+class A {
+ protected static function who(string $x = 'd'): string { return 'A' . $x; }
+ public static function byName(string $n): string { return static::$n('n'); }
+ public function onObject(string $n): string { return static::$n('o'); }
+ public static function fcc(): \Closure { return static::who(...); }
+ public function fccThis(): \Closure { return static::who(...); }
+ public static function selfFcc(): \Closure { return self::who(...); }
+ protected static function bump(int &$n, array &$a = []): void { $n++; $a[] = static::class; }
+ public static function refs(): string { $n = 1; $a = []; static::bump($n, $a); static::bump(a: $a, n: $n); return $n . \implode(',', $a); }
+ public function refsThis(): string { $n = 5; static::bump($n); return (string)$n; }
+}
+---
+<?php
+class B extends L\A { protected static function who(string $x = 'd'): string { return 'B' . $x; } }
+foreach (['L\A', 'B'] as $c) { echo $c::byName('who'), (new $c)->onObject('who'), $c::fcc()('f'), (new $c)->fccThis()('t'), $c::selfFcc()('s'), ' ', $c::refs(), (new $c)->refsThis(), "\n"; }
+---
+AnAoAfAtAs 3L\A,L\A6
+BnBoBfBtAs 3B,B6

@@ -341,7 +341,7 @@ trait LowerCells
     private function nullObjGuard(int $v, string $msg): void
     {
         $sym = 'nrt_chk_' . \substr(\md5($msg), 0, 10);
-        $this->rt->data[$sym] = $msg . "\0";
+        $this->data[$sym] = $msg . "\0";
         $bad = $this->f->newBlock();
         $ok = $this->f->newBlock();
         $this->emit(new LirOp('cbr', -1, [$v], 0, true, '', 'eq', $bad->id, $ok->id));
@@ -580,7 +580,7 @@ trait LowerCells
         $done = $this->f->newBlock();
         $this->refTest($w, $ref, $done);
         $this->start($ref);
-        $this->emit(new LirOp('ld', $d, [$this->refBoxOf($w)], 0));
+        $this->boxLoad($this->refBoxOf($w), 'c', $d);
         $this->start($done);
         return $d;
     }
@@ -627,8 +627,8 @@ trait LowerCells
         $this->start($ref);
         $bx = $this->refBoxOf($old);
         $this->trefCheck($bx, $w);
-        $ov = $this->cellMark($this->ldw($bx, 0));
-        $this->emit(new LirOp('st', -1, [$w, $bx], 0));
+        $ov = $this->cellMark($this->boxLoad($bx, 'c'));
+        $this->boxStore($bx, $w, 'c');
         $this->cellDrop($ov);
         $this->emit(new LirOp('mov', $next, [$a]));
         $this->br($join);
@@ -1149,11 +1149,18 @@ trait LowerCells
      */
     private function floatIncDec(IncDec $n): int
     {
-        if ($n->type->kind !== Type::KIND_FLOAT || ($this->localKind[$n->name] ?? '') !== 'f' || $this->isRef($n->name)) {
+        if ($n->type->kind !== Type::KIND_FLOAT || ($this->localKind[$n->name] ?? '') !== 'f') {
             return -1;
         }
-        $l = $this->local($n->name);
         $op = $n->op === '+' ? 'fadd' : 'fsub';
+        if ($this->isRef($n->name)) {
+            $old = $this->refLoad($n->name);
+            $d = $this->f->newFvreg();
+            $this->emit(new LirOp($op, $d, [$old, $this->fconst(1.0)]));
+            $this->refPut($n->name, $d);
+            return $n->prefix ? $d : $old;
+        }
+        $l = $this->local($n->name);
         if ($n->prefix) {
             $this->emit(new LirOp($op, $l, [$l, $this->fconst(1.0)]));
             return $l;
@@ -1595,6 +1602,8 @@ trait LowerCells
         } else {
             if ($this->looseObj) {
                 $this->br($ok);
+            } elseif (NativeLib::$building) {
+                $this->importIsA((string)$t->class, $c, $ok, $bad);
             } else {
                 $cid = $this->ldw($this->ldw($p, MemoryAbi::OBJECT_DESCRIPTOR_OFFSET), MemoryAbi::DESCRIPTOR_CLASS_ID_OFFSET);
                 $this->cidIn($cid, $this->ct->idsOf((string)$t->class), $ok, $bad, [(string)$t->class]);
@@ -2538,6 +2547,9 @@ trait LowerCells
         $key = $append ? -1 : $this->expr($n->index);
         $w = $this->cellElemWord($n->value);
         $this->raiseUsed['Error'] = true;
+        // held until the base is read: {@see trefInit} may throw there
+        $held = \count($this->tmpV);
+        $this->pushTmp($w, 'c');
         $join = null;
         $vkS = self::kind(self::under($n->value)->type);
         if (!$append && ($kk === 'i' || $kk === 'c') && $base instanceof LoadLocal && !$this->isRef($base->name) && ($vkS === 's' || $vkS === 'c')) {
@@ -2569,6 +2581,22 @@ trait LowerCells
             $this->start($arrB);
         }
         $a = $this->call(CellRuntime::SEP, [$this->cellBaseRead($base)], 'i');
+        $this->truncTmp($held);
+        if (Program::$tref !== []) {
+            // the store below may raise a typed source's TypeError: the separated base goes back first (0: null base)
+            $moved = $this->f->newBlock();
+            $kept = $this->f->newBlock();
+            $this->emit(new LirOp('cbr', -1, [$a], 0, true, '', 'eq', $kept->id, $moved->id));
+            $this->start($moved);
+            if (!($base instanceof \Compile\Mir\ArrayAccess_)) {
+                $this->cellBaseWrite($base, $this->boxPayload($a, MemoryAbi::CELL_TAG_ARRAY));
+            } elseif ($this->chainOpen !== null) {
+                // the walk stays open for the write after the store
+                $this->boxStore($this->nestSlot, $this->boxPayload($a, MemoryAbi::CELL_TAG_ARRAY), 'c');
+            }
+            $this->br($kept);
+            $this->start($kept);
+        }
         if ($append) {
             $next = $this->call(ArrayRuntime::APPEND, [$a, $w], 'i');
         } else {
@@ -2605,7 +2633,7 @@ trait LowerCells
                     if (!\in_array($prop, $this->ct->classes[$k]->propertyNames, true)) {
                         return 0;
                     }
-                    $st = $this->slotType($k, $prop);
+                    $st = $this->plainType($k, $prop);
                     $sk = self::kind($st);
                     if ($sk === 'a' || $sk === 'c' || $sk === 'o') {
                         $this->unsetStmt(new \Compile\Mir\Unset_([new \Compile\Mir\ArrayAccess_(new \Compile\Mir\PropertyAccess_($recv, $prop, $st), $t->index, $t->type)], Type::void()));
@@ -2691,7 +2719,7 @@ trait LowerCells
         $kk = $this->keyKind($t->index);
         $key = $this->expr($t->index);
         $this->raiseUsed['Error'] = true;
-        $a = $this->call(CellRuntime::SEP, [$this->cellBaseRead($base)], 'i');
+        $a = $this->call(CellRuntime::SEP, [$this->cellBaseRead($base, false)], 'i');
         $go = $this->f->newBlock();
         $done = $this->f->newBlock();
         $this->emit(new LirOp('cbr', -1, [$a], 0, true, '', 'eq', $done->id, $go->id));
@@ -2839,10 +2867,7 @@ trait LowerCells
         $o = $this->bagRecv($base->object, 'store');
         $this->late[self::BAG_GET] = true;
         $this->late[self::BAG_SET] = true;
-        $cur = $this->orNull($this->call(self::BAG_GET, [$o, $this->lit($base->property)], 'i'));
-        $this->cellRetain($cur);
-        $this->call(self::BAG_SET, [$o, $this->lit($base->property), $this->cellConst(MemoryAbi::CELL_NULL)], '');
-        $this->checkExc($this->stmtLive);
+        $cur = $this->bagTake($o, $this->lit($base->property));
         $tn = "\0bagel" . (string)$this->nCellRecv++;
         $this->localKind[$tn] = 'c';
         $this->ownLocals[$tn] = true;
@@ -2884,10 +2909,7 @@ trait LowerCells
     {
         $this->late[self::BAG_GET] = true;
         $this->late[self::BAG_SET] = true;
-        $cur = $this->orNull($this->call(self::BAG_GET, [$o, $name], 'i'));
-        $this->cellRetain($cur);
-        $this->call(self::BAG_SET, [$o, $name, $this->cellConst(MemoryAbi::CELL_NULL)], '');
-        $this->checkExc($this->stmtLive);
+        $cur = $this->bagTake($o, $name);
         $tn = "\0bagel" . (string)$this->nCellRecv++;
         $this->localKind[$tn] = 'c';
         $this->ownLocals[$tn] = true;
@@ -2931,7 +2953,7 @@ trait LowerCells
             return;
         }
         if ($base instanceof \Compile\Mir\PropertyAccess_ && $base->object instanceof LoadLocal
-            && self::kind($this->slotType($this->objClass($base->object), $base->property)) === 'c') {
+            && self::kind($this->refSlotType($this->objClass($base->object), $base->property)) === 'c') {
             return;
         }
         if ($base instanceof \Compile\Mir\StaticProp_ && $this->staticKind($base->type, $base->global) === 'c' && !isset($this->globalBinding[$base->global])) {
@@ -2946,26 +2968,44 @@ trait LowerCells
         $this->reject("element write through a cell base (not an owned local)" . ($base instanceof LoadLocal ? " [" . \json_encode([$this->genPhase, \array_keys($this->fd->ownGenParams), $base->name, $this->isRef($base->name)]) . "]" : ""), $base->kind);
     }
 
-    /** The cell {@see cellBaseCheck} accepted (its count moves to the separated array). */
-    private function cellBaseRead(Node $base): int
+    /**
+     * The cell {@see cellBaseCheck} accepted (its count moves to the separated array). `$init`: the write turns a null into
+     * an array ({@see trefInit}); an unset creates nothing.
+     */
+    private function cellBaseRead(Node $base, bool $init = true): int
     {
         if ($base instanceof LoadLocal && $this->isRef($base->name)) {
-            return $this->ldw($this->boxAt($base->name), 0);
+            $box = $this->boxAt($base->name);
+            if ($init) {
+                $this->trefInit($box);
+            }
+            return $this->boxLoad($box, 'c');
         }
         if ($base instanceof LoadLocal) {
             return $this->local($base->name);
         }
         if ($base instanceof \Compile\Mir\ArrayAccess_) {
-            $this->nestSlot = $this->elemBox($base, $base, true);
-            return $this->cellMark($this->ldw($this->nestSlot, 0));
+            $this->nestSlot = $this->elemBox($base, $base, true, $init);
+            if ($init) {
+                $this->trefInit($this->nestSlot);
+            }
+            return $this->cellMark($this->boxLoad($this->nestSlot, 'c'));
         }
         if ($base instanceof \Compile\Mir\StaticProp_) {
-            return $this->ldw($this->cellStaticSlot($base), 0);
+            return $this->boxLoad($this->cellStaticSlot($base), 'c');
         }
         if (!($base instanceof \Compile\Mir\PropertyAccess_)) {
             throw new \LogicException('native: cell base ' . $base->kind);
         }
-        return $this->ldw($this->cellPropSlot($base), 0);
+        $c = $this->objClass($base->object);
+        if ($this->isBindable($c, $base->property)) {
+            return $this->boundArrayCell($c, $base->property, $this->expr($base->object));
+        }
+        $slot = $this->cellPropSlot($base);
+        if ($init) {
+            $this->trefInit($slot);
+        }
+        return $this->boxLoad($slot, 'c');
     }
 
     /** The element slot of a nested cell base {@see cellBaseRead} opened. */
@@ -2974,16 +3014,9 @@ trait LowerCells
     /** The cell property slot an element write through `$p` reads and writes back (a REF slot: its box's value word). */
     private function cellPropSlot(\Compile\Mir\PropertyAccess_ $p): int
     {
-        $a = $this->f->newVreg();
-        $this->emit(new LirOp('addi', $a, [$this->expr($p->object)], $this->slotOf($this->objClass($p->object), $p->property), true));
+        $a = $this->plainAddr($this->expr($p->object), $this->slotOf($this->objClass($p->object), $p->property));
         if (Program::$refCells) {
-            $w = $this->ldw($a, 0);
-            $ref = $this->f->newBlock();
-            $go = $this->f->newBlock();
-            $this->refTest($w, $ref, $go);
-            $this->start($ref);
-            $this->emit(new LirOp('mov', $a, [$this->refBoxOf($w)]));
-            $this->start($go);
+            $this->derefSlot($a);
         }
         return $a;
     }
@@ -2999,7 +3032,7 @@ trait LowerCells
             $go = $this->f->newBlock();
             $this->refTest($w, $ref, $go);
             $this->start($ref);
-            $this->emit(new LirOp('mov', $a, [$this->refBoxOf($w)]));
+            $this->emit(new LirOp('mov', $a, [$this->boxValueAt($this->refBoxOf($w), 'c')]));
             $this->start($go);
         }
         return $a;
@@ -3008,7 +3041,7 @@ trait LowerCells
     private function cellBaseWrite(Node $base, int $cell): void
     {
         if ($base instanceof LoadLocal && $this->isRef($base->name)) {
-            $this->emit(new LirOp('st', -1, [$cell, $this->boxAt($base->name)], 0));
+            $this->boxStore($this->boxAt($base->name), $cell, 'c');
             return;
         }
         if ($base instanceof LoadLocal) {
@@ -3016,7 +3049,7 @@ trait LowerCells
             return;
         }
         if ($base instanceof \Compile\Mir\ArrayAccess_ && $this->chainOpen !== null) {
-            $this->emit(new LirOp('st', -1, [$cell, $this->nestSlot], 0));
+            $this->boxStore($this->nestSlot, $cell, 'c');
             $st = $this->chainOpen;
             $this->chainOpen = null;
             $this->elemChainClose($st);
@@ -3027,13 +3060,18 @@ trait LowerCells
             return;
         }
         if ($base instanceof \Compile\Mir\StaticProp_) {
-            $this->emit(new LirOp('st', -1, [$cell, $this->cellStaticSlot($base)], 0));
+            $this->boxStore($this->cellStaticSlot($base), $cell, 'c');
             return;
         }
         if (!($base instanceof \Compile\Mir\PropertyAccess_)) {
             throw new \LogicException('native: cell base ' . $base->kind);
         }
-        $this->emit(new LirOp('st', -1, [$cell, $this->cellPropSlot($base)], 0));
+        $c = $this->objClass($base->object);
+        if ($this->isBindable($c, $base->property)) {
+            $this->boundArrayPut($c, $base->property, $this->expr($base->object), $cell);
+            return;
+        }
+        $this->boxStore($this->cellPropSlot($base), $cell, 'c');
     }
 
     /** `isset($cell)`: 1 unless the cell is null. */
@@ -3371,7 +3409,8 @@ trait LowerCells
 
     /**
      * Class `$c`'s compare layout for {@see ocmpWalk}: `{n}` then per property in declaration order
-     * `{slot offset, CellRuntime kind, box (0 none / 1 array / 2 object), init-map word offset (0 = none), init bit}`.
+     * `{slot offset, CellRuntime kind, box (0 none / 1 array / 2 object; of a bindable slot | byte offset of its bound word
+     * << 8), init-map word offset (0 = none), init bit}`.
      * Identical layouts share one symbol.
      */
     private function ocmpTable(string $c): string
@@ -3379,7 +3418,7 @@ trait LowerCells
         $cd = $this->ct->classes[$c];
         $t = \pack('P', \count($cd->propertyNames));
         foreach ($cd->propertyNames as $prop) {
-            $pt = $this->slotType($c, $prop);
+            $pt = $this->plainType($c, $prop);
             $pk = self::kind($pt);
             $kind = match ($pk) {
                 'f' => CellRuntime::K_FLOAT,
@@ -3391,7 +3430,10 @@ trait LowerCells
             $bit = $cd->initMapBit($prop);
             $io = $bit >= 0 ? $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS) : 0;
             $mk = $bit >= 0 ? 1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS) : 0;
-            $t .= \pack('P5', $this->slotOf($c, $prop), $kind, $box, $io, $mk);
+            if ($this->isBindable($c, $prop)) {
+                $box |= $cd->boundMapAt($bit) << 8;
+            }
+            $t .= \pack('P5', $this->plainOf($c, $prop), $kind, $box, $io, $mk);
         }
         $sym = 'nrt_ocp_' . \substr(\sha1($t), 0, 16);
         $this->data[$sym] = $t;
@@ -3438,6 +3480,24 @@ trait LowerCells
         $kind = $b->ld($row, 8);
         $box = $b->ld($row, 16);
         $io = $b->ld($row, 24);
+        $bx = $by = -1;
+        if (Program::$bindable !== []) {
+            // a bound slot holds a value whatever its init bit, as a cell
+            $bw = $b->f->newVreg();
+            $b->emit(new LirOp('lsri', $bw, [$box], 8));
+            $bx = $b->k(0);
+            $by = $b->k(0);
+            $bs = $b->block();
+            $nb = $b->block();
+            $b->cbr('eq', $bw, 0, true, $nb, $bs);
+            $b->at($bs);
+            $bm = $b->ld($row, 32);
+            $b->op('and', $b->ld($b->op('add', $x, $bw), 0), $bm, $bx);
+            $b->op('and', $b->ld($b->op('add', $y, $bw), 0), $bm, $by);
+            $b->br($nb);
+            $b->at($nb);
+            $box = $b->op('and', $box, $b->k(255));
+        }
         $chk = $b->block();
         $init = $b->block();
         $b->cbr('eq', $io, 0, true, $chk, $init);
@@ -3445,6 +3505,10 @@ trait LowerCells
         $mk = $b->ld($row, 32);
         $ix = $b->op('and', $b->ld($b->op('add', $x, $io), 0), $mk);
         $iy = $b->op('and', $b->ld($b->op('add', $y, $io), 0), $mk);
+        if ($bx >= 0) {
+            $ix = $b->op('orr', $ix, $bx);
+            $iy = $b->op('orr', $iy, $by);
+        }
         $both = $b->block();
         $one = $b->block();
         $set = $b->block();
@@ -3458,12 +3522,12 @@ trait LowerCells
         $b->at($set);
         $b->br($chk);
         $b->at($chk);
-        $ax = $this->ocmpBox($b, $b->ld($b->op('add', $x, $off), 0), $box);
-        $ay = $this->ocmpBox($b, $b->ld($b->op('add', $y, $off), 0), $box);
+        [$ax, $kx] = $this->ocmpSide($b, $x, $off, $box, $kind, $bx);
+        [$ay, $ky] = $this->ocmpSide($b, $y, $off, $box, $kind, $by);
         $k4 = $b->f->newVreg();
-        $b->emit(new LirOp('lsli', $k4, [$kind], 4));
+        $b->emit(new LirOp('lsli', $k4, [$kx], 4));
         $k8 = $b->f->newVreg();
-        $b->emit(new LirOp('lsli', $k8, [$kind], 8));
+        $b->emit(new LirOp('lsli', $k8, [$ky], 8));
         $m = $b->op('orr', $k4, $k8);
         $isO = $b->block();
         $isE = $b->block();
@@ -3489,6 +3553,53 @@ trait LowerCells
         $b->at($done);
         $b->ret($same);
         $b->at($miss);
+    }
+
+    /**
+     * Object `$o`'s side of an {@see ocmpWalk} row: [operand, kind]. `$bound` (-1: no slot of the program is bindable) nonzero
+     * says the slot holds a cell.
+     * @return int[]
+     */
+    private function ocmpSide(LirBuilder $b, int $o, int $off, int $box, int $kind, int $bound): array
+    {
+        $w = $b->ld($b->op('add', $o, $off), 0);
+        if ($bound < 0) {
+            return [$this->ocmpDeref($b, $this->ocmpBox($b, $w, $box), $kind), $kind];
+        }
+        $d = $b->f->newVreg();
+        $k = $b->f->newVreg();
+        $b->mov($d, $w);
+        $b->mov($k, $b->k(CellRuntime::K_CELL));
+        $raw = $b->block();
+        $done = $b->block();
+        $b->cbr('eq', $bound, 0, true, $raw, $done);
+        $b->at($raw);
+        $b->mov($d, $this->ocmpBox($b, $w, $box));
+        $b->mov($k, $kind);
+        $b->br($done);
+        $b->at($done);
+        return [$this->ocmpDeref($b, $d, $k), $k];
+    }
+
+    /** Operand `$w` of run-time kind `$kind`: a cell slot a reference is taken to counts by the value in its box. */
+    private function ocmpDeref(LirBuilder $b, int $w, int $kind): int
+    {
+        if (!Program::$refCells) {
+            return $w;
+        }
+        $d = $b->f->newVreg();
+        $b->mov($d, $w);
+        $cell = $b->block();
+        $ref = $b->block();
+        $done = $b->block();
+        $b->cbr('eq', $kind, CellRuntime::K_CELL, true, $cell, $done);
+        $b->at($cell);
+        RefRuntime::isRef($b, $w, $ref, $done);
+        $b->at($ref);
+        $b->mov($d, RefRuntime::load($b, RefRuntime::boxOf($b, $w)));
+        $b->br($done);
+        $b->at($done);
+        return $d;
     }
 
     /** Slot word `$w` as a cell operand by run-time `$box` ({@see ocmpTable}); a null object slot is the null cell. */
@@ -3526,7 +3637,16 @@ trait LowerCells
     {
         [$ax, $kind] = $this->propOperand($b, $wx, $pt, $pk);
         [$ay] = $this->propOperand($b, $wy, $pt, $pk);
-        $m = $b->k(($kind << 4) | ($kind << 8));
+        if ($pk === 'c' && Program::$refCells) {
+            $ax = $this->ocmpDeref($b, $ax, $b->k($kind));
+            $ay = $this->ocmpDeref($b, $ay, $b->k($kind));
+        }
+        $this->ocmpPair($b, $ax, $ay, $b->k(($kind << 4) | ($kind << 8)), $mode);
+    }
+
+    /** Operands `$ax` / `$ay` of kinds `$m` compared; a difference returns. */
+    private function ocmpPair(LirBuilder $b, int $ax, int $ay, int $m, int $mode): void
+    {
         $isO = $b->block();
         $isE = $b->block();
         $next = $b->block();
@@ -3573,10 +3693,48 @@ trait LowerCells
     private function ocmpKeyed(LirBuilder $b, int $x, int $y, string $cx, string $cy, int $mode, int $same): void
     {
         foreach ($this->cmpKeys($cx) as $pn) {
+            if ($this->isBindable($cx, $pn) || $this->isBindable($cy, $pn)) {
+                [$ax, $kx] = $this->keyOperand($b, $x, $cx, $pn);
+                [$ay, $ky] = $this->keyOperand($b, $y, $cy, $pn);
+                $k4 = $b->f->newVreg();
+                $b->emit(new LirOp('lsli', $k4, [$kx], 4));
+                $k8 = $b->f->newVreg();
+                $b->emit(new LirOp('lsli', $k8, [$ky], 8));
+                $this->ocmpPair($b, $ax, $ay, $b->op('orr', $k4, $k8), $mode);
+                continue;
+            }
             $pt = $this->slotType($cx, $pn);
             $this->ocmpProp($b, $b->ld($x, $this->slotOf($cx, $pn)), $b->ld($y, $this->slotOf($cy, $pn)), $pt, self::kind($pt), $mode);
         }
         $b->ret($same);
+    }
+
+    /**
+     * Slot `$c::$prop` of object `$o`, bindable or not, as an operand: [word, its kind in a vreg].
+     * @return int[]
+     */
+    private function keyOperand(LirBuilder $b, int $o, string $c, string $prop): array
+    {
+        $w = $b->ld($o, $this->plainOf($c, $prop));
+        $pt = $this->plainType($c, $prop);
+        $d = $b->f->newVreg();
+        $k = $b->f->newVreg();
+        $b->mov($d, $w);
+        $b->mov($k, $b->k(CellRuntime::K_CELL));
+        $raw = $b->block();
+        $done = $b->block();
+        if ($this->isBindable($c, $prop)) {
+            $b->cbr('eq', $this->boundBit($b, $o, $c, $prop), 0, true, $raw, $done);
+        } else {
+            $b->br($raw);
+        }
+        $b->at($raw);
+        [$rw, $rk] = $this->propOperand($b, $w, $pt, self::kind($pt));
+        $b->mov($d, $rw);
+        $b->mov($k, $b->k($rk));
+        $b->br($done);
+        $b->at($done);
+        return [$this->ocmpDeref($b, $d, $k), $k];
     }
 
     /**

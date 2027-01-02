@@ -1,0 +1,64 @@
+hello-big-world#1
+a_b#2 -
+Array
+(
+    [One] => 2
+    [Three] => 1
+    [Two] => 1
+)
+1, 2|a+b|3
+3.5 x, 2, 3.5, 1
+integer 1
+double 1.5
+string str
+boolean 1
+null
+array of 2, first integer 3
+countable 42
+throwable gone
+object <n>
+arr v none
+[7/2]3
+[7/0]zero (Division by zero)
+[7/x]
+ratio failed < InvalidArgumentException not a number: x 7 errors.php:21
+got v
+LogicNoKey caught: no q at line 19
+100,0,1,4,9
+mean: 02.33
+mean....
+array(3) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+  [2]=>
+  int(4)
+}
+2024-02-29
+object <last>
+1/2AxA 1/2x
+~one
+1
+alive
+~two
+2
+from dtor
+[[1,2],"x"]
+two<one
+Array
+(
+    [b] => 5
+    [c] => 3
+)
+eq0eqID0ne-1~e
+~e
+eq0eq0
+{"a":{"j":1},"b":[1.5,null,true]}null!s31NULL102.5A
+Malformed UTF-8 characters, possibly incorrectly encoded
+bad q 17
+1/2AxA
+1/2x
+flat
+in
+~three

@@ -1331,7 +1331,7 @@ trait LowerArrays
                 && \in_array(self::kind($t->type), ['s', 'o'], true) && ($this->localKind[$t->name] ?? '') === self::kind($t->type)) {
                 // a string / object local (a static / global one through its box): set unless it holds null (0, or the
                 // null string `unset` leaves)
-                $v = $this->isRef($t->name) ? $this->ldw($this->boxAt($t->name), 0) : $this->locals[$t->name];
+                $v = $this->isRef($t->name) ? $this->boxLoad($this->boxAt($t->name), self::kind($t->type)) : $this->locals[$t->name];
                 $h = $this->f->newVreg();
                 $this->emit(new LirOp('cset', $h, [$v], 0, true, '', 'ne'));
                 if (self::kind($t->type) === 's') {
@@ -1360,7 +1360,13 @@ trait LowerArrays
                     $h = $this->kInt(1);
                     if ($this->nullStatic($t->name)) {
                         $h = $this->f->newVreg();
-                        $this->emit(new LirOp('cset', $h, [$this->ldw($this->boxAt($t->name), 0)], 0, true, '', 'ne'));
+                        $w = $this->boxLoad($this->boxAt($t->name), $this->localKind[$t->name]);
+                        if ($this->localKind[$t->name] === 'f') {
+                            $fv = $w;
+                            $w = $this->f->newVreg();
+                            $this->emit(new LirOp('fbits', $w, [$fv]));
+                        }
+                        $this->emit(new LirOp('cset', $h, [$w], 0, true, '', 'ne'));
                     }
                     if (isset($this->unboundFlag[$t->name])) {
                         $b2 = $this->f->newVreg();
@@ -1461,7 +1467,7 @@ trait LowerArrays
     /** `$o->p` over an undeclared name the class answers through __isset: `??` asks it before reading. */
     private function asksIsset(Node $l): bool
     {
-        return $l instanceof \Compile\Mir\PropertyAccess_ && self::kind($l->object->type) === 'o' && self::pureRecv($l->object)
+        return $l instanceof \Compile\Mir\PropertyAccess_ && self::kind($l->object->type) === 'o' && self::pureRecv($l->object) && !$this->openProp($l->object, $l->property)
             && $this->magicFn($l->object->type, $l->property, '__isset') !== '';
     }
     private function coalesceViaCell(NullCoalesce_ $n, string $fk): int
@@ -2007,6 +2013,9 @@ trait LowerArrays
     private function separated(Node $base): int
     {
         if ($base instanceof LoadLocal) {
+            if ($this->isRef($base->name) && ($this->localKind[$base->name] ?? '') === 'c' && self::kind($base->type) === 'a' && self::typedElems($base->type)) {
+                $this->refTypedArr($base->name, $base->type);
+            }
             $l = $this->arrBase($base);
             $this->cowInline($l);
             if ($this->isRef($base->name)) {
@@ -2052,6 +2061,34 @@ trait LowerArrays
         return $cur;
     }
 
+    /**
+     * Before a write through cell reference `$name` typed `$t`: a cell-element buffer in its box (the property was written as a
+     * cell) gives way to its converted copy, the box's own. A read holds such a copy for the statement only.
+     */
+    private function refTypedArr(string $name, Type $t): void
+    {
+        $c = $this->refLoad($name);
+        $arr = $this->f->newBlock();
+        $some = $this->f->newBlock();
+        $conv = $this->f->newBlock();
+        $done = $this->f->newBlock();
+        $this->emit(new LirOp('cbr', -1, [$this->aluK('asri', $c, MemoryAbi::CELL_TAG_SHIFT)], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_ARRAY) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $arr->id, $done->id));
+        $this->start($arr);
+        $p = $this->aluK('andi', $c, MemoryAbi::CELL_PAYLOAD_MASK);
+        $this->emit(new LirOp('cbr', -1, [$p], 0, true, '', 'eq', $done->id, $some->id));
+        $this->start($some);
+        $h = $this->aluK('andi', $this->ldw($p, MemoryAbi::ARRAY_FLAGS_OFFSET), MemoryAbi::ARRAY_ELEM_HINT_MASK);
+        $this->emit(new LirOp('cbr', -1, [$h], MemoryAbi::ARRAY_ELEM_HINT_CELL, true, '', 'eq', $conv->id, $done->id));
+        $this->start($conv);
+        $this->raiseUsed['TypeError'] = true;
+        $a = $this->typedConv($p, $t, $this->convPre($t), $this->lit(' given'));
+        $this->checkExc($this->stmtLive);
+        $this->refPutArr($name, $a);
+        $this->arrRelease($p);
+        $this->br($done);
+        $this->start($done);
+    }
+
     /** Put the (possibly moved) buffer `$a` back where `$base` names it — a raw slot set, no count moves. */
     private function writeBack(Node $base, int $a): void
     {
@@ -2075,7 +2112,8 @@ trait LowerArrays
         }
         if ($base instanceof \Compile\Mir\StaticProp_ && $this->staticKind($base->type, $base->global) === 'c' && !isset($this->globalBinding[$base->global])) {
             // an untyped static's array (separated: `end(static::$stack)`) boxed back into its cell slot
-            $this->emit(new LirOp('st', -1, [$this->boxPayload($a, MemoryAbi::CELL_TAG_ARRAY), $this->staticSlot($base->global, 'c')], 0));
+            $av = $this->boxPayload($a, MemoryAbi::CELL_TAG_ARRAY);
+            $this->boxStore($this->staticSlot($base->global, 'c'), $av, 'c');
             return;
         }
         if (!($base instanceof ArrayAccess_)) {
@@ -2097,7 +2135,12 @@ trait LowerArrays
             $join = $this->f->newBlock();
             $this->refTest($old, $ref, $plain);
             $this->start($ref);
-            $this->emit(new LirOp('st', -1, [$this->boxPayload($a, MemoryAbi::CELL_TAG_ARRAY), $this->refBoxOf($old)], 0));
+            $held = \count($this->tmpV);
+            $this->pushTmp($a, 'a');
+            $this->trefInit($this->refBoxOf($old));
+            $this->truncTmp($held);
+            $av = $this->boxPayload($a, MemoryAbi::CELL_TAG_ARRAY);
+            $this->boxStore($this->refBoxOf($old), $av, 'c');
             $this->br($join);
             $this->start($plain);
             $np = $this->call($this->keyed($kk, ArrayRuntime::SET, ArrayRuntime::SET_S, ArrayRuntime::SET_C), [$parent, $this->expr($base->index),
@@ -2189,6 +2232,9 @@ trait LowerArrays
     private function storeElement(StoreElement $n): int
     {
         $base = $n->array;
+        if (NativeLib::$building && ($d = $this->openChain($base, $n)) !== null) {
+            return $d;
+        }
         // a nested write's computed key (`$a[$p . 'x'][] = v`): the write-back reads each level's key again, so the
         // keys are evaluated once, outermost first as php does, into synthetic locals
         /** @var ArrayAccess_[] $chain */
@@ -2316,7 +2362,7 @@ trait LowerArrays
         if ($base instanceof \Compile\Mir\PropertyAccess_ && self::kind($base->object->type) === 'o' && self::kind($base->type) !== 'c'
             && $this->ct->has($c = \ltrim($base->object->type->class ?? '', '\\')) && !$this->ct->isInterface($c)
             && $this->ct->classes[$c]->propertyOffset($base->property) >= 0) {
-            $sk = self::kind($st = $this->slotType($c, $base->property));
+            $sk = self::kind($st = $this->plainType($c, $base->property));
             if (($sk === 'i' || $sk === 'f') && self::enumOf($st) === null && $st->class !== 'Ffi\\Ptr') {
                 // an arm of `$this->$p[$k] = v` over an int / float property: php's Error, the value already evaluated
                 $r = $this->expr($n->value);
@@ -2361,8 +2407,6 @@ trait LowerArrays
         if ($base instanceof ArrayAccess_) {
             $this->pureKey($base->index);
         }
-        $late = self::rootIsRef($base, $this->rp);
-        $a = $late ? -1 : $this->separated($base);
         $append = $n->index->kind === Node::KIND_NULL_CONST;
         $kk = $append ? '' : $this->keyKind($n->index);
         $key = $append ? -1 : $this->expr($n->index);
@@ -2382,9 +2426,8 @@ trait LowerArrays
             $this->arrRelease($w);
             $w = $t;
         }
-        if ($late) {
-            $a = $this->separated($base);
-        }
+        // after the key and the value: code they run may replace or share the array
+        $a = $this->separated($base);
         $w0 = $w;
         $hintV = -1;
         $end = null;
@@ -2667,7 +2710,7 @@ trait LowerArrays
         }
         $c = \ltrim($base->object->type->class ?? '', '\\');
         if (!$this->ct->has($c) || $this->ct->isInterface($c) || $this->ct->classes[$c]->propertyOffset($base->property) < 0
-            || self::kind($this->slotType($c, $base->property)) !== 'c') {
+            || self::kind($this->plainType($c, $base->property)) !== 'c') {
             return null;
         }
         $pa = clone $base;
@@ -2712,6 +2755,9 @@ trait LowerArrays
                 $this->dynPropUnset($t);
                 continue;
             }
+            if (NativeLib::$building && $t instanceof ArrayAccess_ && $this->openChain($t, null) !== null) {
+                continue;
+            }
             if ($t instanceof ArrayAccess_ && ($pa = $this->cellSlotView($t->array)) !== null) {
                 $t = clone $t;
                 $t->array = $pa;
@@ -2737,9 +2783,10 @@ trait LowerArrays
             if ($t->array instanceof ArrayAccess_) {
                 $this->pureKey($t->array->index);
             }
-            $a = $this->separated($t->array);
             $kk = $this->keyKind($t->index);
             $key = $this->expr($t->index);
+            // after the key: code it runs may replace or share the array
+            $a = $this->separated($t->array);
             $dropF = $this->slotDropFlavor($t->array->type);
             $drop = $dropF !== '';
             $hintF = $dropF === 'hint' ? $this->bufFlags($a) : -1;
@@ -3003,10 +3050,10 @@ trait LowerArrays
         $e = $this->f->newVreg();
         $this->emit(new LirOp('mul', $e, [$i, $stride]));
         $this->emit(new LirOp('add', $e, [$e, $base]));
-        if (Program::$check && $this->rt !== null) {
+        if (Program::$check) {
             // NBE_CHECK: the cached bound must still hold against the live length
             $sym = 'nrt_chk_oob';
-            $this->rt->data[$sym] = "foreach element index past the array's live length\0";
+            $this->data[$sym] = "foreach element index past the array's live length\0";
             $liveLen = $this->call(ArrayRuntime::LIVE_LEN, [$arr], 'i');
             $bad = $this->f->newBlock();
             $ok = $this->f->newBlock();
@@ -3020,6 +3067,9 @@ trait LowerArrays
         }
         if ($byRef) {
             $this->emit(new LirOp('mov', $this->refAddr[$fe->valueVar], [$e]));
+            if (isset($this->scopedBox[$fe->valueVar])) {
+                $this->emit(new LirOp('const', $this->scopedBox[$fe->valueVar], [], 0));
+            }
             if ($vk === 'c' && Program::$refCells) {
                 // an element that is a REF cell: `$v` addresses its box's value word
                 $w = $this->ldw($e, 0);
@@ -3027,7 +3077,11 @@ trait LowerArrays
                 $go = $this->f->newBlock();
                 $this->refTest($w, $ref, $go);
                 $this->start($ref);
-                $this->emit(new LirOp('mov', $this->refAddr[$fe->valueVar], [$this->refBoxOf($w)]));
+                $b = $this->refBoxOf($w);
+                $this->emit(new LirOp('mov', $this->refAddr[$fe->valueVar], [$this->boxValueAt($b, 'c')]));
+                if (isset($this->scopedBox[$fe->valueVar])) {
+                    $this->emit(new LirOp('mov', $this->scopedBox[$fe->valueVar], [$b]));
+                }
                 $this->start($go);
             }
         } else {
@@ -3257,7 +3311,7 @@ trait LowerArrays
         $this->cellRetain($v);
         $this->br($own);
         $this->start($own);
-        $old = $this->cellMark($this->ldw($this->boxAt($name), 0));
+        $old = $this->cellMark($this->boxLoad($this->boxAt($name), 'c'));
         $this->refPut($name, $v);
         $this->cellDrop($old);
     }
@@ -3289,15 +3343,6 @@ trait LowerArrays
             }
         }
         return false;
-    }
-
-    /** The local an element lvalue chain is rooted at is a reference (A) name. */
-    private static function rootIsRef(Node $n, RefPlan $rp): bool
-    {
-        while ($n instanceof ArrayAccess_) {
-            $n = $n->array;
-        }
-        return $n instanceof LoadLocal && $rp->isA($n->name);
     }
 
     private static function rootIs(Node $n, string $name): bool

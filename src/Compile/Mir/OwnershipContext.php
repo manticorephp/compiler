@@ -67,7 +67,7 @@ final class OwnershipContext
         $c->byRefMethodNames = $module->byRefMethodNames;
         $c->byRefBodiless = $module->byRefBodiless;
         $c->interfaceAncestors = $module->interfaceAncestors;
-        $c->borrowingBuiltins = AliasOwn::borrowingBuiltins(); $c->isLibrary = $module->isLibraryModule;
+        $c->borrowingBuiltins = AliasOwn::borrowingBuiltins(); $c->isLibrary = $module->isLibraryModule && !\Compile\Native\NativeLib::$building;
         return $c;
     }
 }

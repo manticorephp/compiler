@@ -1,0 +1,8 @@
+<?php
+namespace L;
+function f(mixed $o): int { $x = 1; $o->inc($x); return $x; }
+---
+<?php
+class I { public function inc(int &$x) { $x = 5; } } echo L\f(new I);
+---
+refused: takes it by reference

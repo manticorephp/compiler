@@ -91,6 +91,9 @@ final class MemoryAbi
      */
     public const VERSION = 28;
 
+    /** Class ids ({@see \Compile\Mir\ClassDef::stableId}) are below this; from here up: closures, the exit and generator-kill markers. */
+    public const CLASS_ID_LIMIT = 1000000000000037;
+
     // ─── rc self-routing tag (obj/vec only) ───────────────────────
 
     /**

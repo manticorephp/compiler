@@ -526,10 +526,7 @@ trait LowerBuiltins
             return $this->peekNarrow($p, 4, true);
         }
         if (($name === '__mir_stdin' || $name === '__mir_stdout' || $name === '__mir_stderr') && $argc === 0) {
-            if (!isset($this->ptrData[StdRuntime::STDIO_PTRS])) {
-                $this->ptrData[StdRuntime::STDIO_PTRS] = \str_repeat("\0", 24);
-                $this->relocs[StdRuntime::STDIO_PTRS] = \array_combine([0, 8, 16], Target::stdioSyms());
-            }
+            $this->stdioData();
             return $this->call(StdRuntime::STDIO, [$this->kInt(['__mir_stdin' => 0, '__mir_stdout' => 1, '__mir_stderr' => 2][$name])], 'i');
         }
         if (($name === 'print' || $name === '__mir_out_write_str') && $argc === 1) {
@@ -674,6 +671,7 @@ trait LowerBuiltins
             }
             return $this->invokeResult($n, $fd->returnType, $this->userCall($this->synth($fn, $a, $fd->returnType, $n)));
         }
+
         if (($name === 'is_a' || $name === 'is_subclass_of') && $argc === 3 && $a[2] instanceof BoolConst && $a[2]->value
             && self::kind($a[0]->type) === 's' && self::kind($a[1]->type) === 's') {
             // a class-name subject: the registry walks the parents and interfaces ({@see ReflData})
@@ -1252,6 +1250,9 @@ trait LowerBuiltins
      */
     private function instanceOfCell(Instanceof_ $n): int
     {
+        if (NativeLib::$building) {
+            return $this->importInstanceOf($n);
+        }
         $ids = $this->instanceIds($n->class);
         $c = $this->cellOf($n->operand);
         $own = $this->cellOwned($n->operand);
@@ -1341,11 +1342,16 @@ trait LowerBuiltins
             $sj = $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$t], MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_OBJ) >> MemoryAbi::CELL_TAG_SHIFT, true, '', 'eq', $ob->id, $ab->id));
             $this->start($ob);
-            $this->late[self::CARR] = true;
-            $this->late[self::OVIEW] = true;
-            $view = $this->call(self::CARR, [$c], 'i');
-            $this->emit(new LirOp('mov', $arr, [$this->call(ArrayRuntime::NAME_KEYS, [$view], 'i')]));
-            $this->br($sj);
+            if (NativeLib::$building) {
+                // (every object walked its iterator: {@see importIter})
+                $this->emit(new LirOp('trap'));
+            } else {
+                $this->late[self::CARR] = true;
+                $this->late[self::OVIEW] = true;
+                $view = $this->call(self::CARR, [$c], 'i');
+                $this->emit(new LirOp('mov', $arr, [$this->call(ArrayRuntime::NAME_KEYS, [$view], 'i')]));
+                $this->br($sj);
+            }
             $this->start($ab);
             // null or another scalar: php's warning text as the TypeError (warnings-are-exceptions)
             $this->emit(new LirOp('mov', $arr, [$this->cellArrayOr($c, 'foreach() argument must be of type array|object')]));
@@ -1812,15 +1818,7 @@ trait LowerBuiltins
     {
         $name = $n->function;
         $base = $n->args[0];
-        // array_pop / array_shift evaluate nothing past the (pure-keyed) base, so `separated` walks the reference's
-        // current array (a static's `array_pop($data[$h])`); array_unshift's values could rebind it first
-        if (self::rootIsRef($base, $this->rp) && !($base instanceof \Compile\Mir\LoadLocal) && $name === 'array_unshift') {
-            $this->reject('builtin ' . $name . ' on an element of a reference', '');
-        }
-        $a = $this->separated($base);
         if ($name === 'array_unshift') {
-            $fl = $this->f->newVreg();
-            $cnt = $this->call(ArrayRuntime::COUNT, [$a], 'i');
             $nw = $this->call(ArrayRuntime::ALLOC, [$this->kInt(0), $this->kInt(0)], 'i');
             $slot = self::elemKind($base->type);
             $hint = -1;
@@ -1850,6 +1848,9 @@ trait LowerBuiltins
                 $w = $this->slotWord($v, $slot);
                 $this->emit(new LirOp('call', $nw, [$nw, $w], 0, false, ArrayRuntime::APPEND));
             }
+            // after the values: code they run may replace or share the array; ponytail: one that binds the slot to
+            // another reference has that one written, php the array it held (#1179)
+            $a = $this->separated($base);
             if ($hint === MemoryAbi::ARRAY_ELEM_HINT_CELL) {
                 // a typed buffer the front end widened to cells (`$a` of a vec[int] clone stored as vec[cell]): its
                 // words become cells before they join the cell values (the separated buffer is ours)
@@ -1861,9 +1862,9 @@ trait LowerBuiltins
             }
             $this->arrRelease($a);
             $this->writeBack($base, $nw);
-            unset($cnt, $fl);
             return $this->call(ArrayRuntime::COUNT, [$nw], 'i');
         }
+        $a = $this->separated($base);
         // the result: a cell (php's mixed), the element's own class, or nothing (a statement)
         $rk = self::kind($n->type);
         $ek = self::elemKind($base->type);
@@ -1926,7 +1927,7 @@ trait LowerBuiltins
                 $this->start($cell);
                 $this->refTest($w, $ref, $go);
                 $this->start($ref);
-                $v = $this->cellMark($this->ldw($this->refBoxOf($w), 0));
+                $v = $this->cellMark($this->boxLoad($this->refBoxOf($w), 'c'));
                 $this->cellRetain($v);
                 $this->call(RefRuntime::REL . '_c', [$this->refBoxOf($w)], '');
                 $this->emit(new LirOp('mov', $w, [$v]));
@@ -2088,8 +2089,8 @@ trait LowerBuiltins
         }
         if ($name === '__mc_sort_strs_raw' && \count($a) === 3 && self::kind($a[0]->type) === 'a' && $a[2] instanceof \Compile\Mir\IntConst) {
             // sort() / rsort() of a raw-string list under SORT_STRING [| SORT_FLAG_CASE] (ArrayRuntime::SORT_STR / RSORT_STR)
-            $arr = $this->separated($a[0]);
-            return $this->call($a[2]->value === 0 ? ArrayRuntime::SORT_STR : ArrayRuntime::RSORT_STR, [$arr, $this->intVal($a[1])], 'i');
+            $fold = $this->intVal($a[1]);
+            return $this->call($a[2]->value === 0 ? ArrayRuntime::SORT_STR : ArrayRuntime::RSORT_STR, [$this->separated($a[0]), $fold], 'i');
         }
         if (!\str_starts_with($name, 'peek_') && !\str_starts_with($name, 'poke_')) {
             return -1;
@@ -2295,6 +2296,17 @@ trait LowerBuiltins
         return 'nrt_cc_' . self::symbol($name);
     }
 
+    /** What {@see StdRuntime::STDIO} reads: the C library's three streams. */
+    private function stdioData(): void
+    {
+        if (NativeLib::$building) {
+            NativeLib::$uses['stdio'] = true;
+        } elseif (!isset($this->ptrData[StdRuntime::STDIO_PTRS])) {
+            $this->ptrData[StdRuntime::STDIO_PTRS] = \str_repeat("\0", 24);
+            $this->relocs[StdRuntime::STDIO_PTRS] = \array_combine([0, 8, 16], Target::stdioSyms());
+        }
+    }
+
     /**
      * One trampoline per fn_to_ptr target: keep C's x28 / r15, run the PHP body with the register clear unless an
      * earlier callback of the same C call threw (C keeps calling: a qsort comparator after a throw answers 0 without
@@ -2448,6 +2460,9 @@ trait LowerBuiltins
         if (Lower::$ccTargets !== [] && $this->rt !== null) {
             // a C callback that threw parked its exception (fnToPtr's trampoline): delivered when C returns
             $this->rt->bss[self::CC_EXC] = 8;
+            if (NativeLib::$building) {
+                NativeLib::$uses['ccexc'] = true;
+            }
             $cw = $this->symAdr(self::CC_EXC);
             $ce = $this->f->newVreg();
             $this->emit(new LirOp('ld', $ce, [$cw], 0));
@@ -2692,8 +2707,8 @@ trait LowerBuiltins
         $pc = '';
         if ($pa !== null) {
             $pc = $this->objClass($pa->object);
-            $this->slotOf($pc, $pa->property);
-            if (self::kind($this->slotType($pc, $pa->property)) !== 's') {
+            $this->plainOf($pc, $pa->property);
+            if (self::kind($this->plainType($pc, $pa->property)) !== 's') {
                 $this->reject('string offset write', $base->type->toString());
             }
         }
@@ -2718,7 +2733,20 @@ trait LowerBuiltins
             $this->readonlyGuard($pc, $pa->property, $po);
             $r = $this->call(StdRuntime::STR_SET, [$this->expr($pa), $i, $c], 's');
             $this->offsetRaise($r, 'eq', $i, 'Illegal string offset ');
-            $this->emit(new LirOp('st', -1, [$r, $po], $this->slotOf($pc, $pa->property)));
+            $off = $this->plainOf($pc, $pa->property);
+            $put = function () use ($r, $po, $off): int {
+                $this->emit(new LirOp('st', -1, [$r, $po], $off));
+                return -1;
+            };
+            if (!$this->isBindable($pc, $pa->property)) {
+                $put();
+            } else {
+                $this->slotArms($pc, $pa->property, $po, $put, function () use ($r, $po, $off): int {
+                    $sv = $this->boxPayload($r, MemoryAbi::CELL_TAG_PTR);
+                    $this->boxStore($this->boundAddr($po, $off), $sv, 'c');
+                    return -1;
+                }, null, '');
+            }
             $res = $this->f->newVreg();
             $this->emit(new LirOp('mov', $res, [$v]));
             if ($this->freshStr($n->value)) {

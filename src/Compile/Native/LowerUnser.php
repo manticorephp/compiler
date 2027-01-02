@@ -370,11 +370,21 @@ trait LowerUnser
         $err = $this->f->newBlock();
         $this->emit(new LirOp('cbr', -1, [$this->aluK('andi', $fl, self::UK_BAG)], 0, true, '', 'ne', $bag->id, $err->id));
         $this->start($bag);
+        if (Program::$tref !== [] && !isset($this->callees[self::TREF_ASSIGN])) {
+            // no check to run here: a bound property goes to `$code`, as a declared slot holding a REF does
+            $this->late[self::BAG_GET] = true;
+            $plain = $this->f->newBlock();
+            $this->refTest($this->call(self::BAG_GET, [$o, $k], 'i'), $code, $plain);
+            $this->start($plain);
+        }
         $w = $this->cellMark($this->f->newVreg());
         $this->emit(new LirOp('mov', $w, [$v]));
         $this->cellRetain($w);
         $this->late[self::BAGSLOT] = true;
         $this->late[self::BAG_SET] = true;
+        if (isset($this->callees[self::TREF_ASSIGN])) {
+            $this->bagTrefCheck($o, $k, $w);
+        }
         $this->call(self::BAG_SET, [$o, $k, $w], '');
         $this->checkExc($this->stmtLive);
         $this->br($done);
@@ -417,6 +427,7 @@ trait LowerUnser
     private function unserArm(int $uc, int $o, int $row, int $cw, int $sfx, int $v, \Compile\Native\LirBlock $code, bool $strict = true): void
     {
         $sa = $this->alu('add', $o, $this->ldw($row, 16));
+        $this->addrBox[$sa] = self::PLAIN;
         $mark = \count($this->tmpV);
         if ($uc === self::UC_CELL) {
             if (Program::$refCells && Program::$tref !== [] && !isset($this->callees[self::TREF_ASSIGN])) {
@@ -442,16 +453,19 @@ trait LowerUnser
             $this->truncTmp($mark);
             if (Program::$refCells) {
                 $w0 = $this->ldw($sa, 0);
+                $box = $this->addrBox[$sa] = $this->kInt(0);
                 $ref = $this->f->newBlock();
                 $st = $this->f->newBlock();
                 $this->refTest($w0, $ref, $st);
                 $this->start($ref);
-                $this->emit(new LirOp('mov', $sa, [$this->refBoxOf($w0)]));
-                $this->trefCheck($sa, $w);
+                $bx = $this->refBoxOf($w0);
+                $this->emit(new LirOp('mov', $box, [$bx]));
+                $this->emit(new LirOp('mov', $sa, [$bx]));
+                $this->trefCheck($bx, $w);
                 $this->start($st);
             }
-            $old = $this->cellMark($this->ldw($sa, 0));
-            $this->emit(new LirOp('st', -1, [$w, $sa], 0));
+            $old = $this->cellMark($this->boxLoad($sa, 'c'));
+            $this->boxStore($sa, $w, 'c');
             $this->unserInitMark($o, $row);
             $this->cellDrop($old);
             return;

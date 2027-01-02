@@ -184,7 +184,7 @@ final class JsonRuntime
             $plain = $b->block();
             RefRuntime::isRef($b, $c, $ref, $plain);
             $b->at($ref);
-            $b->mov($c, $b->ld(RefRuntime::boxOf($b, $c), 0));
+            $b->mov($c, RefRuntime::load($b, RefRuntime::boxOf($b, $c)));
             $b->at($plain);
         }
         $tagged = $b->block();

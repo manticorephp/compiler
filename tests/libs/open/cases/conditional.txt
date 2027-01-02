@@ -1,0 +1,56 @@
+<?php
+namespace N;
+
+function has(): bool { return \mt_rand(0, 0) === 0; }
+
+if (has()) {
+    /** Conditional. */
+    class P
+    {
+        public function v(): int { return 7; }
+        public function twice(): int { return $this->v() * 2; }
+    }
+
+    function helper(int $x = 1): int { return $x + 10; }
+}
+
+if (!\function_exists('strlen')) {
+    class Q { public function v(): string { return "debug"; } }
+    function dead(): void {}
+} else {
+    class Q { public function v(): string { return "release"; } }
+}
+
+if (\function_exists('strlen')) {
+    final class F { public const K = 'k'; public static int $n = 3; }
+}
+
+if (\PHP_INT_SIZE < 0) {
+    class Gone {}
+}
+
+function setup(): void
+{
+    class Late { public function v(): string { return "late"; } }
+    function lateFn(): string { return "lateFn"; }
+}
+
+function mk(): P { return new P(); }
+---
+<?php
+N\setup();
+echo N\mk()->v(), " ", N\mk()->twice(), " ", N\helper(), " ", N\helper(5), "\n";
+echo (new N\Q())->v(), " ", N\F::K, N\F::$n, "\n";
+echo (new N\Late())->v(), " ", N\lateFn(), "\n";
+var_dump(class_exists('N\Gone'), function_exists('N\dead'), class_exists('N\Q'), new N\P() instanceof N\P);
+class Mine extends N\P { public function v(): int { return 20; } }
+echo (new Mine())->twice(), "\n";
+---
+7 14 11 15
+release k3
+late lateFn
+bool(false)
+bool(false)
+bool(true)
+bool(true)
+40

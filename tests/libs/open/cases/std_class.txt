@@ -1,0 +1,8 @@
+<?php
+namespace L;
+function f(): object { $o = new \stdClass; $o->y = [1]; $o->y[] = 2; unset($o->y); $p = (object)["k" => 1]; return $p; }
+---
+<?php
+echo L\f()->k;
+---
+1

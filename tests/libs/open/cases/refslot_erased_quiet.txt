@@ -1,0 +1,28 @@
+<?php
+namespace L;
+class Q { public int $n = 1; public float $f = 1.5; public ?string $s = 'a'; public array $a = [1]; public ?Q $next = null; }
+function q(mixed $o): string { return ($o->n ?? 'd') . ',' . ($o->s ?? 'd') . ',' . (int)isset($o->n) . (int)isset($o->s); }
+function w(mixed $o, mixed $v): void { $o->n = $v; $o->s = 'w' . $v; $o->f = $v; $o->a[] = $v; $o->a['k'] = $v; $o->next = null; }
+function un(mixed $o): void { unset($o->a[0]); unset($o->n); }
+---
+<?php
+function show(L\Q $o): void { echo L\q($o), ' ', $o->f, ' ', implode('+', $o->a), "\n"; }
+$u = new L\Q; $b = new L\Q; $n = &$b->n; $s = &$b->s; $f = &$b->f; $a = &$b->a;
+foreach ([$u, $b] as $o) {
+    show($o);
+    L\w($o, 5); show($o);
+    L\un($o); echo L\q($o), ' ', implode('+', $o->a), "\n";
+}
+echo $n, $s, $f, implode('+', $a), "\n";
+function rs(mixed $o, int &$v): void { $o->n = &$v; }
+function rb(mixed $o, string $k, mixed &$v): void { $o->$k = &$v; }
+$c = new L\Q; $x = 3; rs($c, $x); $x = 4; echo $c->n, ' '; $y = 'y'; rb($c, 's', $y); $y = 'z'; echo $c->s, "\n";
+---
+1,a,11 1.5 1
+5,w5,11 5 1+5+5
+d,w5,01 5+5
+1,a,11 1.5 1
+5,w5,11 5 1+5+5
+d,w5,01 5+5
+5w555+5
+4 z

@@ -1,0 +1,19 @@
+<?php
+namespace L;
+class P { public function __construct(protected int $a = 1) {} public function m(int $x = 5): int { return $x; } }
+enum S: string { case A = "a"; }
+const Q = 1; function lf(int $z): int { return $z; }
+---
+<?php
+class T extends L\P {} $r = new ReflectionClass("L\\P"); var_dump($r->isInternal(), $r->isUserDefined()); $m = $r->getMethod("m"); var_dump($m->isInternal(), $m->getParameters()[0]->getDefaultValue(), (new ReflectionFunction("L\\lf"))->isInternal(), in_array("l\\lf", get_defined_functions()["user"])); try { (new L\P)->m("x"); } catch (TypeError $e) { echo $e->getMessage(), "\n"; } try { L\lf("x"); } catch (TypeError $e) { echo $e->getMessage(), "\n"; } var_dump(L\S::from("a")); try { L\S::from("b"); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+---
+bool(false)
+bool(true)
+bool(false)
+int(5)
+bool(false)
+bool(true)
+L\P::m(): Argument #1 ($x) must be of type int, string given, called in app/main.php on line 2
+L\lf(): Argument #1 ($z) must be of type int, string given, called in app/main.php on line 2
+enum(L\S::A)
+"b" is not a valid backing value for enum L\S

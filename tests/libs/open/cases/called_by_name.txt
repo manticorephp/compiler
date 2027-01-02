@@ -1,0 +1,8 @@
+<?php
+namespace L;
+function up(string $s): string { return "<$s>"; } class M { public function __invoke($x) { return $x + 1; } public static function st($x) { return $x * 2; } }
+---
+<?php
+echo implode(",", array_map("L\\up", ["a", "b"])), implode(",", array_map(["L\\M", "st"], [4])), implode(",", array_map(new L\M, [4])), call_user_func("L\\M::st", 5); $f = "L\\up"; echo $f("z"), function_exists("L\\up") ? "e" : "n", class_exists("L\\M") ? "e" : "n"; $m = "st"; echo L\M::$m(3), (new L\M)->$m(4); $k = "L\\M"; echo (new $k)(1); $r = new ReflectionMethod("L\\M", "st"); echo $r->getNumberOfParameters(), $r->isStatic() ? "S" : "";
+---
+<a>,<b>8510<z>ee6821S

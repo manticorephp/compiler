@@ -1,0 +1,8 @@
+<?php
+namespace L;
+class I { private array $items = [1, 2]; public function sum(): int { $s = 0; foreach ($this->items as $i) { $s += $i; } return $s; } public function put(int $i): void { $this->items[] = $i; } }
+---
+<?php
+class J extends L\I { public array $items = ['a', 'b']; public function first(): mixed { return $this->items[0]; } } $j = new J; $j->put(4); echo $j->sum(), $j->first(), "\n";
+---
+7a

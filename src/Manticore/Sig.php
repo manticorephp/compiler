@@ -74,9 +74,10 @@ final class Sig
      * @param string[] $libs  native library names ('c' already dropped)
      * @param string[] $weak  C symbols declared extern_weak
      * @param array<string, int> $dynf  function => exported dynamic-call thunk shapes
+     * @param string $more  further keys, `,"key":…` ({@see \Compile\Native\NativeLib::sigKeys})
      */
     public static function emitModule(Module $module, array $libs = [],
-                                      array $weak = [], array $dynf = []): string
+                                      array $weak = [], array $dynf = [], string $more = ''): string
     {
         /** @var string[] $dynfList */
         $dynfList = [];
@@ -90,15 +91,21 @@ final class Sig
         $first = true;
         foreach ($module->functions as $fn) {
             if (!self::isExported($module, $fn)) { continue; }
+            if (\Compile\Native\PrebuiltStdlib::$building) {
+                // (a program decodes the few it calls)
+                \Compile\Native\PrebuiltStdlib::$entries[\Compile\Native\NativeLib::$bodies[$fn->name] ?? $fn->name] = self::emitFunction($fn);
+                continue;
+            }
             if (!$first) { $out = $out . ","; }
             $first = false;
             $out = $out . self::emitFunction($fn);
         }
-        $out = $out . "],\"classes\":[" . self::emitTypes($module)
+        // (a native library publishes its classes as source, {@see \Compile\Native\LibSource})
+        $out = $out . "],\"classes\":[" . (\Compile\Native\NativeLib::$building ? '' : self::emitTypes($module))
             . "],\"constants\":[" . self::emitGlobalConsts($module)
             . "],\"libs\":[" . self::jsonStrList($libs)
             . "],\"weak\":[" . self::jsonStrList($weak)
-            . "],\"dynf\":[" . self::jsonStrList($dynfList) . "]}\n";
+            . "],\"dynf\":[" . self::jsonStrList($dynfList) . "]" . $more . "}\n";
         return $out;
     }
 
@@ -141,6 +148,7 @@ final class Sig
         $out = '';
         $first = true;
         foreach ($module->typeDecls as $tname => $tdecl) {
+            if (self::internal('c:', (string)$tname)) { continue; }
             $body = self::emitType($module, $fnByName, $tname, $tdecl);
             if ($body === '') { continue; }
             if (!$first) { $out = $out . ','; }
@@ -579,7 +587,7 @@ final class Sig
         $first = true;
         foreach ($module->globalConstValues as $cname => $node) {
             $v = self::encodeValue($node);
-            if ($v === '') { continue; }
+            if ($v === '' || self::internal('k:', (string)$cname)) { continue; }
             if (!$first) { $out = $out . ','; }
             $first = false;
             $out = $out . "{\"n\":" . self::jsonStr((string)$cname) . ",\"v\":" . $v . "}";
@@ -699,6 +707,25 @@ final class Sig
         return $any ? $val : 0;
     }
 
+    /** A class / constant the native front end took from the stdlib's sources, not one the module declares. */
+    private static function internal(string $kind, string $name): bool
+    {
+        return isset(\Compile\Native\StdlibSource::$internal[$kind . \strtolower(\ltrim($name, '\\'))]);
+    }
+
+    /**
+     * `,"key":["…",…]` per list: additive keys for {@see emitModule}'s `$more`.
+     * @param array<string, string[]> $lists
+     */
+    public static function stringLists(array $lists): string
+    {
+        $out = '';
+        foreach ($lists as $k => $l) {
+            $out .= ',' . self::jsonStr((string)$k) . ':[' . self::jsonStrList($l) . ']';
+        }
+        return $out;
+    }
+
     /** A JSON list body (no brackets) of quoted strings. @param string[] $names */
     private static function jsonStrList(array $names): string
     {
@@ -752,7 +779,7 @@ final class Sig
     }
 
     /** @return string[]|null */
-    private static function strListFromJson(string $json, string $key): ?array
+    public static function strListFromJson(string $json, string $key): ?array
     {
         $data = self::decoded($json);
         if (!\is_array($data)) { return null; }
@@ -765,8 +792,11 @@ final class Sig
     }
 
     /** A function is exported iff it has a real body and is a public symbol. */
-    private static function isExported(Module $module, FunctionDef $fn): bool
+    public static function isExported(Module $module, FunctionDef $fn): bool
     {
+        // (a native library compiles the stdlib from source: not the library's own, nor are the trampolines of its classes;
+        // a clone for argument types is called by the library alone)
+        if (\Compile\Native\NativeLib::internal($fn->name) || (\Compile\Native\NativeLib::$building && !\Compile\Native\NativeLib::publishes($fn->name))) { return false; }
         if ($fn->name === '__main') { return false; }
         if ($fn->isPrelude) { return false; }
         if ($fn->isExtern) { return false; }
@@ -791,16 +821,27 @@ final class Sig
         return self::encodeType($fn->returnType);
     }
 
+    /** A pack crosses as its element's type, what `int ...$ns` spells. */
+    private static function encodeParam(\Compile\Mir\Param $p): string
+    {
+        $t = $p->variadic && $p->type->element !== null ? $p->type->element : $p->type;
+        // (a type keeps no null: the declaration's `?string` / `?C` must reach the importer, which rejects null for a bare one)
+        return ($p->nullHinted && ($t->kind === Type::KIND_STRING || $t->kind === Type::KIND_OBJ) ? '?' : '') . self::encodeType($t);
+    }
+
     private static function emitFunction(FunctionDef $fn): string
     {
-        $out = "{\"name\":" . self::jsonStr($fn->name)
-            . ",\"symbol\":" . self::jsonStr('manticore_' . self::mangle($fn->name))
+        // a method of a native library's class: a function the class's declaration calls, `$this` its first parameter
+        $body = \Compile\Native\NativeLib::$bodies[$fn->name] ?? '';
+        $name = $body === '' ? $fn->name : $body;
+        $out = "{\"name\":" . self::jsonStr($name)
+            . ",\"symbol\":" . self::jsonStr('manticore_' . self::mangle($name))
             . ",\"params\":[";
         $first = true;
         foreach ($fn->params as $p) {
             if (!$first) { $out = $out . ","; }
             $first = false;
-            $out = $out . self::emitParam($p);
+            $out = $out . self::emitParam($p, $body !== '', $fn->name);
         }
         $out = $out . "],\"ret\":" . self::jsonStr(self::encodeReturn($fn));
         if ($fn->overloadOf !== "") { $out = $out . ",\"overload\":" . self::jsonStr($fn->overloadOf); }
@@ -810,16 +851,23 @@ final class Sig
     /** One parameter of a lowered signature — shared by the function and the
      *  method emitters so a method's calling convention can never drift from a
      *  free function's. */
-    private static function emitParam(\Compile\Mir\Param $p): string
+    private static function emitParam(\Compile\Mir\Param $p, bool $body = false, string $fn = ''): string
     {
-        $out = "{\"name\":" . self::jsonStr($p->name)
-            . ",\"type\":" . self::jsonStr(self::encodeType($p->type))
+        $out = "{\"name\":" . self::jsonStr($body && $p->name === 'this' ? 'self' : $p->name)
+            . ",\"type\":" . self::jsonStr(self::encodeParam($p))
             . ",\"byref\":" . ($p->byRef || $p->refPack ? "true" : "false")
             . ",\"refout\":" . ($p->refOut ? "true" : "false")
             . ",\"cellarg\":" . ($p->cellArg ? "true" : "false")
             . ",\"variadic\":" . ($p->variadic ? "true" : "false");
-        $def = self::encodeDefault($p->default);
+        $def = $body ? '' : self::encodeDefault($p->default);
         if ($def !== "") { $out = $out . ",\"default\":" . $def; }
+        $val = $p->default === null || $body ? $def : self::encodeValue($p->default);
+        if ($val !== '' && $val !== $def) {
+            // an array, under a key of its own: `default` is null for it, all a compiler before this key can read
+            $out = $out . ",\"defarr\":" . $val;
+        } elseif ($val === '' && $p->default !== null && !$body && \Compile\Native\NativeLib::$building) {
+            throw new \RuntimeException('function ' . $fn . ': a native library cannot hold a default of parameter $' . $p->name . ' that is no literal yet');
+        }
         if ($p->nullRejectHint !== "") { $out = $out . ",\"nonnull\":" . self::jsonStr($p->nullRejectHint); }
         return $out . "}";
     }
@@ -863,6 +911,16 @@ final class Sig
                 return 'array<mixed,' . $elemHint . '>';
             }
             return $elemHint . '[]';
+        }
+        if ($k === Type::KIND_UNION) {
+            /** @var string[] $arms */
+            $arms = [];
+            foreach ($t->atoms ?? [] as $a) {
+                $h = self::encodeType($a);
+                if ($h === '') { return ''; }
+                $arms[] = $h;
+            }
+            return \implode('|', $arms);
         }
         return '';
     }
@@ -1316,6 +1374,7 @@ final class Sig
         // param `array` would make isset/index use the NaN-boxed bits as a
         // pointer and fault. `mixed` lets the cell-base unbox paths apply.
         if (!isset($p["default"])) { return null; }
+        if (isset($p["defarr"])) { return self::decodeValue($p["defarr"], $span); }
         $d = $p["default"];
         if (!\is_array($d)) { return null; }
         $k = (string)$d["k"];

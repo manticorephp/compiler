@@ -19,8 +19,8 @@ final class EhVerify
      */
     public static function leaves(array $fns): array
     {
-        /** @var array<string, bool> $leaves */
-        $leaves = [];
+        // (a library's imports, a program's library functions: in another object)
+        $leaves = NativeLib::$leaving;
         foreach ($fns as $f) {
             $leaves[$f->symbol] = false;
         }

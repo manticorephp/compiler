@@ -273,7 +273,7 @@ final class Routes
         if ($t->kind === TokenKind::Ampersand && ($nk === TokenKind::Variable || ($nk === TokenKind::Identifier && $i > 0 && $toks[$i - 1]->kind === TokenKind::Keyword && \strtolower($toks[$i - 1]->lexeme) === 'function'))) {
             // `function &f()`: a by-ref return of a property slot hands out a typed property's box too
             // a reference (`&$o->p`, `= &$x`, a by-ref param): typed-property references' checks (prelude/native/refs.php)
-            return ['__nat_tref_assign', '__nat_tref_bind', '__nat_tref_prop', '__nat_tref_step', self::STR_BITOP];
+            return ['__nat_tref_assign', '__nat_tref_bind', '__nat_tref_prop', '__nat_tref_step', '__nat_tref_init', self::STR_BITOP];
         }
         if ($t->kind === TokenKind::Ampersand) {
             return [self::STR_BITOP];

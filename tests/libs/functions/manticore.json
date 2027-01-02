@@ -1,0 +1,9 @@
+{
+    "libraries": [
+        {"name": "text", "src": "lib", "output": ".work/text.o"},
+        {"name": "other", "src": "lib2", "output": ".work/other.o"}
+    ],
+    "applications": [
+        {"name": "app", "src": "app", "entry": "app/main.php", "output": ".work/app", "libraries": ["text", "other"]}
+    ]
+}

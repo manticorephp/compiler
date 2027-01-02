@@ -69,7 +69,18 @@ trait LowerCellObjects
         $cd = $this->ct->classes[$k];
         // only a class the program can make (a `new` the walk reached, a Throwable a raise makes)
         return !$cd->isAbstract && !$cd->isStruct && !$cd->isExternClass
-            && (isset(self::$newClasses[$k]) || $this->ct->isA($k, 'Throwable') || self::enumNamed($k) !== null);
+            && ($this->isMade($k) || self::enumNamed($k) !== null);
+    }
+
+    /** Can an object of class `$c` itself exist: the program makes one, or a raise does (`$c` is a Throwable)? */
+    private function isMade(string $c): bool
+    {
+        if (ClassTable::$open) {
+            // (a final class of a library may be made by the program alone)
+            ClassTable::closed('the class of an object of unknown type here (whether a ' . $c . ' is ever made)', $c);
+            return true;
+        }
+        return isset(self::$newClasses[$c]) || $this->ct->isA($c, 'Throwable');
     }
 
     /**
@@ -173,6 +184,7 @@ trait LowerCellObjects
      */
     private function cidSwitch(array $groups, int $cid, string $name, callable $arm, string $rk, int $d, LirBlock $join, ?LirBlock $default = null): void
     {
+        $this->closedWorld('an operation on an object of any class');
         \uasort($groups, static fn(array $a, array $b): int => \count($a) <=> \count($b));
         $last = $default === null ? \count($groups) - 1 : \count($groups);
         $j = 0;
@@ -443,6 +455,9 @@ trait LowerCellObjects
      */
     private function cellMethodCall(MethodCall_ $n, string $base = ''): int
     {
+        if (NativeLib::$building) {
+            return $this->importMethod($n);
+        }
         // the site's class: a cell, or the one class every target answers (the front end typed it so); void → a dropped cell
         $want = self::kind($n->type);
         $rk = $want === '' ? 'c' : $want;
@@ -1027,7 +1042,7 @@ trait LowerCellObjects
         // `??` / isset over a typed slot that may be uninitialized (never assigned, or unset): not set, no Error
         $bit = $cd->initMapBit($p);
         $o = $this->expr($recv);
-        $w = $this->ldw($o, $cd->initMapOffset + 8 * \intdiv($bit, MemoryAbi::INIT_MAP_WORD_BITS));
+        $w = $this->initedWord($k, $p, $o);
         $t = $this->aluK('andi', $w, 1 << ($bit % MemoryAbi::INIT_MAP_WORD_BITS));
         $d = $this->cellJoinVreg('c');
         $unset = $this->f->newBlock();
@@ -1072,7 +1087,7 @@ trait LowerCellObjects
             return $r;
         }
         $hook = $this->hookFn(Type::obj($k), $p, 'get');
-        $pt = $hook !== '' ? $this->callee($hook)->returnType : $this->slotType($k, $p);
+        $pt = $hook !== '' ? $this->callee($hook)->returnType : $this->plainType($k, $p);
         $pa = new PropertyAccess_($recv, $p, $pt);
         [$v, $raw] = $this->boxNode($pa);
         if ($fresh) {
@@ -1214,7 +1229,7 @@ trait LowerCellObjects
             $this->visErr($g, $p, $cid);
             return $this->cellZero($rk);
         }
-        if ($n->value instanceof \Compile\Mir\RefCell_ && \str_starts_with($g, 'slot:') && self::kind($this->slotType($k, $p)) !== 'c') {
+        if ($n->value instanceof \Compile\Mir\RefCell_ && \str_starts_with($g, 'slot:') && self::kind($this->plainType($k, $p)) !== 'c' && !$this->isBindable($k, $p)) {
             // `$o->$name = &$v` into a typed slot no static `= &` made a cell (the name is a run-time string): the value is stored,
             // not the reference (the REF cell would be read as a plain value). ponytail: no aliasing; a by-name tref set would need every typed slot a cell.
             $n = clone $n;
@@ -1222,7 +1237,9 @@ trait LowerCellObjects
         }
         if (\str_starts_with($g, 'slot:') && $this->hookFn(Type::obj($k), $p, 'set') === '') {
             $nt = $this->nullableScalarSlot($k, $p, $n->value);
-            if ($nt !== null || $this->needsCoerce($this->slotType($k, $p), $n->value)) {
+            // (a reference stored into a bindable slot binds it, {@see storeProperty}: nothing to coerce)
+            $ref = $n->value instanceof \Compile\Mir\RefCell_ && $this->isBindable($k, $p);
+            if (!$ref && ($nt !== null || $this->needsCoerce($this->plainType($k, $p), $n->value))) {
                 // php refuses a readonly write before it looks at the value's type
                 $this->readonlyGuard($k, $p, $this->expr($recv));
                 if ($nt !== null) {
@@ -1243,7 +1260,7 @@ trait LowerCellObjects
         $r = $this->storeProperty($sp);
         if ($rk === 'c' && !isset($this->f->cellVregs[$r])) {
             // the typed slot's value of a cell-typed write: boxed (borrowed, as the slot holds it)
-            $bx = $this->boxTyped($r, $this->slotType($k, $p));
+            $bx = $this->boxTyped($r, $this->plainType($k, $p));
             if ($bx !== null && isset($this->f->cellVregs[$bx[0]])) {
                 return $bx[0];
             }
@@ -1292,11 +1309,11 @@ trait LowerCellObjects
                 $this->raiseClassMsg($cid, 'Indirect modification of property ', '::$' . $p . ' is not supported here');
                 return $this->cellZero($rk);
             }
-            if (!\in_array(self::kind($this->slotType($k, $p)), ['a', 'c'], true)) {
+            if (!\in_array(self::kind($this->plainType($k, $p)), ['a', 'c'], true)) {
                 $this->raiseClassMsg($cid, 'Cannot use a scalar value as an array in ', '::$' . $p);
                 return $this->cellZero($rk);
             }
-            $cur = new PropertyAccess_($recv, $p, $this->slotType($k, $p));
+            $cur = new PropertyAccess_($recv, $p, $this->plainType($k, $p));
             foreach ($levels as $l) {
                 $cl = clone $l;
                 $cl->array = $cur;
@@ -1349,13 +1366,13 @@ trait LowerCellObjects
                 $this->raiseClassMsg($cid, 'Indirect modification of property ', '::$' . $p . ' is not supported here');
                 return $this->cellZero($rk);
             }
-            if (!\in_array(self::kind($this->slotType($k, $p)), ['a', 'c'], true)) {
+            if (!\in_array(self::kind($this->plainType($k, $p)), ['a', 'c'], true)) {
                 // the arm's class keeps a scalar / object / string under this name: no array to write an element into
                 $this->raiseClassMsg($cid, 'Cannot use a scalar value as an array in ', '::$' . $p);
                 return $this->cellZero($rk);
             }
             $se = clone $n;
-            $se->array = new PropertyAccess_($recv, $p, $this->slotType($k, $p));
+            $se->array = new PropertyAccess_($recv, $p, $this->plainType($k, $p));
             // the front end boxed the value for a cell slot it could not see; the typed write boxes again if it must
             $se->value = self::under($n->value);
             $r = $this->storeElement($se);
@@ -1400,7 +1417,7 @@ trait LowerCellObjects
     private function nullableScalarSlot(string $k, string $p, Node $v): ?Type
     {
         $meta = $this->ct->classes[$k]->propertyMeta[$p] ?? null;
-        if ($meta === null || $v instanceof \Compile\Mir\RefCell_ || self::kind($this->slotType($k, $p)) !== 'c') {
+        if ($meta === null || $v instanceof \Compile\Mir\RefCell_ || self::kind($this->plainType($k, $p)) !== 'c') {
             return null;
         }
         $t = match (\str_replace(['?', '|null', 'null|'], '', \strtolower($meta->typeHint))) {
@@ -1470,7 +1487,7 @@ trait LowerCellObjects
     private function coercedStore(string $k, Node $recv, StoreProperty $n): void
     {
         $p = $n->property;
-        $pt = $this->slotType($k, $p);
+        $pt = $this->plainType($k, $p);
         $pk = self::kind($pt);
         $cd = $this->ct->classes[$k];
         $meta = $cd->propertyMeta[$p] ?? null;
@@ -1685,6 +1702,9 @@ trait LowerCellObjects
         if ($n->array->type->isGenerator() || self::enumOf($n->array->type) !== null) {
             return false;
         }
+        if (NativeLib::$building) {
+            return true;
+        }
         foreach ($this->ct->concreteOf($n->array->type) ?? [] as $c) {
             if ($this->ct->isA($c, 'Traversable')) {
                 return true;
@@ -1696,6 +1716,9 @@ trait LowerCellObjects
     /** Does any class of the program implement `$iface`? */
     private function anyClassIs(string $iface): bool
     {
+        if (NativeLib::$building) {
+            return true;
+        }
         foreach ($this->ct->classes as $k => $_) {
             if ($this->cellArmClass((string)$k) && $this->ct->isA((string)$k, $iface)) {
                 return true;
@@ -1825,6 +1848,9 @@ trait LowerCellObjects
         if ($h !== '') {
             $r = $this->cellShareCall($h, $c, $n->line, [IntConst::asWritten($n->index)]);
             return $m === 'offsetGet' ? $this->holdCellResult($r) : $r;
+        }
+        if (NativeLib::$building) {
+            return $this->importOffset(new LoadLocal($this->bindCellRecv($c), Type::cell()), $m, $n->index, null, Type::cell());
         }
         return $this->cellObjSwitch($c, $rk, fn(string $k): string => $this->aaKey($k, $m),
             function (string $k, Node $recv, int $cid) use ($n, $m, $rk): int {
@@ -1989,6 +2015,10 @@ trait LowerCellObjects
             $this->cellShareCall($h, $c, $n->line, $ix === null ? [$value] : [IntConst::asWritten($ix), $value]);
             return;
         }
+        if (NativeLib::$building) {
+            $this->importOffset(new LoadLocal($this->bindCellRecv($c), Type::cell()), 'offsetSet', $ix, $value, Type::void());
+            return;
+        }
         $this->cellObjSwitch($c, '', fn(string $k): string => $this->aaKey($k, 'offsetSet'),
             function (string $k, Node $recv, int $cid) use ($ix, $value): int {
                 if (!$this->ct->isA($k, 'ArrayAccess')) {
@@ -2023,12 +2053,16 @@ trait LowerCellObjects
      */
     private function cellForeachObj(Foreach_ $fe, int $c, ?LirBlock $plain = null): void
     {
-        if (isset($this->callees[Routes::TRAV_ITER])) {
+        if (NativeLib::$building || isset($this->callees[Routes::TRAV_ITER])) {
             // one run-time unwrap (an Iterator is its own; an IteratorAggregate's getIterator() until an Iterator; null: not
             // Traversable) and ONE loop body over the Iterator protocol, where the arms of a class switch lowered it per
             // kind (iterator, aggregate, unwrapping aggregate): the body no longer depends on the program's classes
-            $iter = $this->call(self::symbol(Routes::TRAV_ITER), [$c], 'o');
-            $this->checkExc($fe->ownLive);
+            if (NativeLib::$building) {
+                $iter = $this->importIter($fe, $c);
+            } else {
+                $iter = $this->call(self::symbol(Routes::TRAV_ITER), [$c], 'o');
+                $this->checkExc($fe->ownLive);
+            }
             $go = $this->f->newBlock();
             $no = $plain ?? $this->f->newBlock();
             $this->emit(new LirOp('cbr', -1, [$iter], 0, true, '', 'eq', $no->id, $go->id));

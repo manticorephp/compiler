@@ -1,0 +1,22 @@
+<?php
+namespace L;
+class A {
+ public static int $n = 1; public static array $list = []; private static string $secret = 's';
+ public static function m(string $x = 'd'): string { return 'A' . $x; }
+ protected static function who(string $x): string { return static::class . $x; }
+ public static function peek(string $c): string { return $c::$secret; }
+ public static function byExpr(string $e): string { return static::{$e . ''}('e') . static::{'who'}('l'); }
+ public static function fwd(string ...$a): string { return forward_static_call([A::class, 'who'], 'f') . forward_static_call_array([self::class, 'who'], ['g']) . forward_static_call('L\\A::who', 'h'); }
+ public function fwdThis(): string { return forward_static_call([A::class, 'who'], 't'); }
+}
+function get(string $c): int { return $c::$n; }
+function set(object $o, int $v): string { $o::$n = $v; $o::$n += 2; $o::$n++; $o::$list[] = $v; $o::$list['k'] = $o::$n; return $o::$n . \count($o::$list) . (isset($o::$list['k']) ? 'y' : 'n'); }
+function call(string $c, string $e): string { return $c::{$e}('c') . $c::{'m'}(); }
+---
+<?php
+class B extends L\A { }
+echo L\get('B'), L\set(new B, 4), ' ', L\get('L\A'), json_encode(B::$list), ' ', L\call('B', 'm'), L\A::peek('B'), "\n";
+echo B::byExpr('who'), ' ', B::fwd(), (new B)->fwdThis(), ' ', L\A::fwd(), "\n";
+---
+172y 7{"0":4,"k":7} AcAds
+BeBl BfBgBhBt L\AfL\AgL\Ah

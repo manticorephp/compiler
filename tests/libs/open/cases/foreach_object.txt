@@ -1,0 +1,8 @@
+<?php
+namespace L;
+class C { public int $a = 1; protected $b = 2; private $c = 3; public function m(int $x = 1): string { return "m$x"; } public static function s(string $x = "d"): string { return "s$x"; }  public function w(): string { $s = ''; foreach ($this as $k => $v) { $s .= "$k=$v,"; } return $s; } } function w(object $o): string { $s = ''; foreach ($o as $k => $v) { $s .= "$k=$v,"; } return $s; }
+---
+<?php
+class D extends L\C { private $z = 9; public $y = 8; protected $q = 7; } echo (new L\C)->w(), " ", (new D)->w(), " ", L\w(new D), L\w((object)["p" => 1]);
+---
+a=1,b=2,c=3, a=1,b=2,c=3,y=8,q=7, a=1,y=8,p=1,

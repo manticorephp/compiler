@@ -630,7 +630,7 @@ trait LowerCellShare
     {
         // (a rebound closure's `$this->m()` comes with every member visible: {@see reboundCall})
         $rb = $n->object instanceof LoadLocal && $n->object->name === 'this' && isset(self::$rebound[$this->fd->name]);
-        if ($this->inCellHelper || ($this->anyVis && !$rb) || $this->fd->isPrelude || StdlibSource::owns($this->fn)) {
+        if ($this->inCellHelper || ($this->anyVis && !$rb) || $this->fd->isPrelude || (StdlibSource::owns($this->fn) && !\str_starts_with($this->fn, NativeLib::PREFIX))) {
             return null;
         }
         [$scope, $pre] = self::dynScope($this->fd, $this->ct->classes);
@@ -648,6 +648,9 @@ trait LowerCellShare
     /** Do the five Iterator protocol calls of a cell `foreach` have shared helpers here? */
     private function cellIterShared(): bool
     {
+        if (NativeLib::$building) {
+            return false;
+        }
         foreach (self::cellIterCalls() as $mc) {
             if ($this->cellShareMeth($mc) === null) {
                 return false;

@@ -1,0 +1,3 @@
+init 5 Typed property G::$s must not be accessed before initialization
+4 init 5 46
+raw set w init 5w

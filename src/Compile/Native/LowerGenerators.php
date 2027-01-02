@@ -656,6 +656,7 @@ trait LowerGenerators
         $this->emit(new LirOp('st', -1, [$v, $g], self::gw(self::G_CUR)));
         $this->cellDrop($this->cellMark($ok));
         $this->cellDrop($this->cellMark($oc));
+        $this->refSuspend();
         $k = \count($this->genResume);
         $this->emit(new LirOp('st', -1, [$this->kInt($k), $g], self::gw(self::G_STATE)));
         $this->genSuspendOf[$this->cur->id] = $k;
@@ -663,6 +664,7 @@ trait LowerGenerators
         $r = $this->f->newBlock();
         $this->genResume[] = $r->id;
         $this->start($r);
+        $this->refResume();
         $live = $y->ownLive;
         foreach ([$y->key, $y->value] as $kv) {
             $d = $kv instanceof LoadLocal ? $this->genYfDrop($kv->name) : null;
@@ -857,12 +859,14 @@ trait LowerGenerators
                 }
             }
         } while ($changed);
-        /** @var array<int, bool> $slots */
+        /** @var array<int, int> $slots address vreg → its frame slot; -1: a copy of one */
         $slots = [];
         foreach ($f->blocks as $b) {
             foreach ($b->ops as $op) {
                 if ($op->op === 'fslot') {
-                    $slots[$op->dst] = true;
+                    $slots[$op->dst] = $op->imm;
+                } elseif ($op->op === 'mov' && isset($slots[$op->srcs[0]])) {
+                    $slots[$op->dst] = -1;
                 }
             }
         }
@@ -876,6 +880,8 @@ trait LowerGenerators
         }
         /** @var array<int, int[]> $liveAt resume block id → the vregs it loads */
         $liveAt = [];
+        /** @var array<int, int[]> $slotAt resume block id → the slot addresses it takes again, in the new native frame */
+        $slotAt = [];
         foreach ($this->genResume as $rid) {
             if (!isset($in[$rid])) {
                 continue;
@@ -886,7 +892,11 @@ trait LowerGenerators
                     continue;
                 }
                 if (isset($slots[$r])) {
-                    $this->reject('frame slot live across a yield', '');
+                    if ($slots[$r] < 0) {
+                        $this->reject('copied frame slot address live across a yield', '');
+                    }
+                    $slotAt[$rid][] = $r;
+                    continue;
                 }
                 if (!isset($word[$r])) {
                     $word[$r] = self::G_FRAME + $nw++;
@@ -934,6 +944,9 @@ trait LowerGenerators
         foreach ($liveAt as $rid => $vs) {
             /** @var LirOp[] $loads */
             $loads = [];
+            foreach ($slotAt[$rid] ?? [] as $r) {
+                $loads[] = new LirOp('fslot', $r, [], $slots[$r]);
+            }
             foreach ($vs as $r) {
                 $loads[] = new LirOp(isset($f->fpr[$r]) ? 'ldf' : 'ld', $r, [$g], self::gw($word[$r]));
             }

@@ -1,0 +1,23 @@
+<?php
+namespace L;
+class P { public int $n = 1; public float $f = 1.5; public bool $b = false; public ?string $s = null; public array $xs = [1]; public ?P $next = null; public int $u;
+ public function bump(): void { $this->n += 2; $this->n++; $this->f += 1; $this->s .= 'a'; $this->xs[] = $this->n; $this->b = !$this->b; }
+ public function put(mixed $v): void { try { $this->n = $v; } catch (\TypeError $e) { echo $e->getMessage(), "\n"; } echo $this->n, "\n"; }
+ public function reuse(): void { unset($this->n); echo (int)isset($this->n), "\n"; try { echo $this->n; } catch (\Error $e) { echo $e->getMessage(), "\n"; } $this->n = 5; $this->n += 2; echo $this->n, ' ', (int)isset($this->n), "\n"; }
+ public function show(): string { return json_encode([$this->n, $this->f, $this->b, $this->s, $this->xs, isset($this->next), isset($this->u), $this->next?->n ?? 9]); } }
+---
+<?php
+function run(L\P $p): void { $p->bump(); echo $p->show(), "\n"; $p->xs[0] += 10; echo $p->xs[0], "\n"; try { echo $p->u; } catch (\Error $e) { echo $e->getMessage(), "\n"; } $p->u = 4; echo $p->u; unset($p->u); echo (int)isset($p->u), "\n"; }
+run(new L\P);
+$q = new L\P; $q->put('7'); $q->put('abc'); $q->reuse();
+---
+[4,2.5,true,"a",[1,4],false,false,9]
+11
+Typed property L\P::$u must not be accessed before initialization
+40
+7
+Cannot assign string to property L\P::$n of type int
+7
+0
+Typed property L\P::$n must not be accessed before initialization
+7 1

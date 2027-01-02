@@ -1,0 +1,10 @@
+<?php
+namespace L;
+interface I { const K = 5; public static function make(): static; }
+function f(I $i): int { return $i::K; }
+---
+<?php
+class C implements L\I { public static function make(): static { return new static; } }
+echo L\f(new C);
+---
+5

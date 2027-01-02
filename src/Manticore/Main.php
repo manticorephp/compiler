@@ -2882,12 +2882,12 @@ final class CompileArgs
 
 /**
  * `compile` / `build` without `--backend` use the native backend; `--backend=llvm` selects LLVM. A library
- * (`--emit-library`) is LLVM's until the native backend compiles modules separately. The `dump-*` commands keep
+ * (`--emit-library`) is LLVM's by default until the native backend compiles modules separately. The `dump-*` commands keep
  * the LLVM front end.
  */
 function apply_default_backend(): void
 {
-    // an explicit --backend stays: `compile --emit-library` refuses native by name
+    // `compile --emit-library` alone stays LLVM: it cannot fall back once the native backend refused what it cannot hold
     if (CompileArgs::$backend === '' && !CompileArgs::$emitLibrary) {
         CompileArgs::$backend = 'native';
     }
@@ -3838,6 +3838,9 @@ function collect_extern_decls_from_dir(string $dir, array $excludes): array
  * read from the INSTALLED lib/ via the argv0-relative finders, so a user
  * manifest gets the stdlib without listing it. Mirrors {@see \Cli\Commands\CompileCommand}.
  *
+ * `$sigOnly` (a library with `--backend=native`): the front end and the `.sig`, no object; the native backend
+ * does not compile a library's code yet.
+ *
  * @param string[] $sources
  * @param string[] $linkObjs
  * @param string[] $paths
@@ -3849,7 +3852,8 @@ function build_compile_module(
     array $linkObjs,
     string $linkFlags = '',
     bool $withStdlib = false,
-    array $paths = []
+    array $paths = [],
+    bool $sigOnly = false
 ): int {
     CompileArgs::$emitLibrary = $emitLibrary;
     if ($emitLibrary) { CompileArgs::$backend = ''; }
@@ -3896,6 +3900,25 @@ function build_compile_module(
         return 65;
     }
     if (CompileArgs::$checkOnly) {
+        return 0;
+    }
+    if ($sigOnly) {
+        /** @var array<string, bool> $libs */
+        $libs = [];
+        /** @var array<string, bool> $weak */
+        $weak = [];
+        foreach ($module->functions as $fn) {
+            if ($fn->ffiSymbol === null) { continue; }
+            if ($fn->ffiLibrary !== '' && $fn->ffiLibrary !== 'c') { $libs[$fn->ffiLibrary] = true; }
+            if ($fn->ffiWeak) { $weak[$fn->ffiSymbol] = true; }
+        }
+        if (!write_file($output . ".sig", Sig::emitModule($module, \array_keys($libs), \array_keys($weak)))) {
+            dprint("build: cannot write " . $output . ".sig");
+            return 73;
+        }
+        // an object of an earlier LLVM build does not belong to this interface (its layouts may differ)
+        if (file_exists($output)) { @\unlink($output); }
+        dprint("build: wrote " . $output . ".sig only: native programs compile the stdlib from source");
         return 0;
     }
     /** @var string[] $undefTraps */
@@ -6175,6 +6198,9 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
         \Compile\Stats::step('LowerFromAst', $statT, \count($module->functions), \count($module->classes));
         if (CompileArgs::$backend === 'native') {
             \Compile\Native\Lower::nullArrayRefParams($module);
+            \Compile\Native\NativeLib::openParams($module);
+            \Compile\Native\NativeLib::unionReturns($module);
+            \Compile\Native\NativeLib::redeclaredArrays($module);
         }
         // `if (is_int($x))` reads an unboxed copy of a cell $x ({@see NarrowScalarGuards}).
         $module = (new \Compile\Mir\Passes\NarrowScalarGuards())->run($module);
@@ -6575,6 +6601,9 @@ function lower_module(array &$sources, ?\Analyze\MirDiags $collect = null, array
             $collect->lines[] = $e->getMessage();
             return null;
         }
+        if (\Compile\Native\NativeLib::$again) {
+            return null;
+        }
         if (\count($diag->items) > 0) {
             dprint($diag->render());
         }
@@ -6930,13 +6959,17 @@ function build_cache_key(
         'stdlib=' . ($withStdlib ? '1' : '0'),
         'link=' . $linkFlags,
         'opt=' . clang_opt_level() . clang_tuning_flags(),
-        'backend=' . CompileArgs::$backend,
+        'backend=' . CompileArgs::$backend . ' ' . CompileArgs::$targetOs . '-' . CompileArgs::$targetArch,
         'strip=' . (CompileArgs::$strip ? '1' : '0') . ' g=' . (CompileArgs::$debugInfo ? '1' : '0'),
         'split=' . (string)(\getenv('MANTICORE_SPLIT_JOBS') ?: ''),
         'prune=' . (string)(\getenv('MANTICORE_PRUNE_IR') ?: ''),
         'memory=' . (string)(\getenv('MANTICORE_MEMORY') ?: ''),
         'compiler=' . build_cache_file_stamp(\cstr_to_str(argv(0))),
     ];
+    $std = \Compile\Native\PrebuiltStdlib::path();
+    if ($std !== '') {
+        $parts[] = 'nstdlib=' . build_cache_file_stamp($std);
+    }
     foreach ($sources as $i => $source) {
         $path = isset($paths[$i]) ? (string)$paths[$i] : ('<source-' . (string)$i . '>');
         $parts[] = 'src:' . $path . ':' . \hash('sha256', $source);

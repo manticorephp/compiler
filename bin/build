@@ -29,15 +29,18 @@
 #                  and select it themselves.
 #   --backend=native (also --native) the native backend end to end: pass 1 is
 #                  `compile --backend=native src`, the smoke test compiles
-#                  natively, and there is no pass 2 (no clang, no LLVM IR;
-#                  lib/*.o untouched: a native program compiles the stdlib from
-#                  source). Takes none of --fast, --pgo, --verify. Run it twice
+#                  natively, and pass 2 writes only the stdlib's interface
+#                  (lib/manticore_stdlib.o.sig): no clang, no LLVM IR. A native
+#                  program compiles the stdlib from source; lib/manticore_stdlib.o
+#                  is REMOVED (it would not belong to the new .sig), so
+#                  --backend=llvm programs need a plain `bin/build` first. Takes
+#                  none of --fast, --pgo, --verify. Run it twice
 #                  from an LLVM-built bin/manticore and the second generation is
 #                  built by a native-built compiler; a third run reproduces it
 #                  byte for byte (stdlib.md §47).
 #   (no --backend) pass 1 uses the installed compiler's default backend (native
 #                  from 0.20.0, LLVM for the pinned 0.19.1); pass 2 builds
-#                  lib/*.o, which is always LLVM.
+#                  lib/*.o through LLVM (native emits no library object yet).
 #   output         target path (default bin/manticore)
 #
 # The self build goes to a temp path, is smoke-tested (compile+run a
@@ -329,7 +332,7 @@ if [[ -n "${CELLGUARD_PASS1:-}" ]]; then export MANTICORE_CELLGUARD="$CELLGUARD_
 if [[ $NATIVE -eq 1 ]]; then
     # --native: pass 1 through the native backend (no LLVM IR, no clang). The application is the manifest's `src`
     # (entry src/main.php); the native backend compiles the stdlib it needs from source, as the manifest's
-    # `"stdlib": false` asks. Pass 2 below still builds lib/*.o with the new binary's LLVM path.
+    # `"stdlib": false` asks.
     bin/manticore compile --backend=native --no-analyze -j 0 src -o "$TMP" 2>&1 | tee "$BUILD_LOG"
 else
     bin/manticore build $APPS_ONLY $OPT_FLAG $BACKEND_FLAG "$TMP_MANIFEST" 2>&1 | tee "$BUILD_LOG"
@@ -383,16 +386,12 @@ if [[ $FAST -eq 1 ]]; then
 fi
 
 if [[ $NATIVE -eq 1 ]]; then
-    # No pass 2 and no stubs refresh: a native program compiles the stdlib it needs from source (src/Runtime beside
-    # the compiler) and never links lib/*.o. lib/*.o stay what the last plain bin/build wrote; the LLVM backend of
-    # this binary reads them, so run a plain bin/build before relying on it.
-    echo "ok: $OUT (native backend end to end; lib/*.o untouched — native programs compile the stdlib from source)"
-    rm -f "$TMP.smoke.php" "$TMP.smoke"
-    exit 0
+    echo "── self-host pass 2: $OUT build --backend=native --libs-only (the stdlib's .sig, by the NEW compiler) ──"
+    "$OUT" build --backend=native --libs-only manticore.json
+else
+    echo "── self-host pass 2: $OUT build --libs-only (stdlib rebuilt by the NEW compiler, cell verifier $CELLGUARD_PASS2) ──"
+    MANTICORE_CELLGUARD="$CELLGUARD_PASS2" "$OUT" build --libs-only manticore.json
 fi
-
-echo "── self-host pass 2: $OUT build --libs-only (stdlib rebuilt by the NEW compiler, cell verifier $CELLGUARD_PASS2) ──"
-MANTICORE_CELLGUARD="$CELLGUARD_PASS2" "$OUT" build --libs-only manticore.json
 # A library's .sig is its whole reason to exist, and it can come out EMPTY
 # while every other signal stays green: the .o is full of symbols, pass 2
 # exits 0, and nothing fails until a user program calls one and clang says
@@ -408,7 +407,7 @@ if [[ ! -s "$SIG" ]] || ! grep -q '"functions":\[{' "$SIG"; then
     echo "  clang with \`use of undefined value\`. Do not ship this build." >&2
     exit 1
 fi
-echo "ok: lib/manticore_stdlib.o (built by $OUT)"
+if [[ $NATIVE -eq 1 ]]; then echo "ok: $SIG (written by $OUT; no library object)"; else echo "ok: lib/manticore_stdlib.o (built by $OUT)"; fi
 
 # The library stubs, from the NEW compiler and the NEW .sig. When they differ from
 # the copy pass 1 embedded (the stdlib's signatures changed, the generator changed,

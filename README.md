@@ -213,8 +213,8 @@ Everything else is inspection — every stage of the pipeline is dumpable:
 | `stubs <paths>` | declaration-only stubs of PHP code (`-o out.php`); [`docs/cli.md`](docs/cli.md#stubs) |
 | `version` / `help` | — |
 
-Flags: `-o <out>`, `--backend=native|llvm` (default `native`; libraries are always
-LLVM), `-O<0|1|2|3|s|z>` (clang opt level for LLVM, default `-O2`; native ignores it),
+Flags: `-o <out>`, `--backend=native|llvm` (default `native`; library objects are
+always LLVM), `-O<0|1|2|3|s|z>` (clang opt level for LLVM, default `-O2`; native ignores it),
 `--emit-library` (a standalone `.o` with no `@main`), `--memory=rc|arena|hybrid`, and
 `--prelude` / `--effects` for the `dump-*` commands. `compile` **analyzes by default** and
 prints warnings without failing the build — `--no-analyze` turns it off, `--analyze-strict`

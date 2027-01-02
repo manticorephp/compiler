@@ -1,0 +1,32 @@
+<?php
+namespace L;
+class V { public int $n = 1; public ?string $s = 'a'; public array $xs = [2]; public int $u; }
+function js(V $o): string { return json_encode($o) . serialize($o) . implode(',', array_keys(get_object_vars($o))); }
+---
+<?php
+$u = new L\V; $b = new L\V; $n = &$b->n; $s = &$b->s; $xs = &$b->xs; $n = 3;
+echo json_encode($u), json_encode($b), "\n"; echo serialize($b), "\n"; var_export([$u == $b, $u < $b, (new ReflectionProperty(L\V::class, 'n'))->getValue($b)]); echo "\n";
+foreach ($b as $k => $v) { echo $k, '=', json_encode($v), ';'; } echo "\n"; print_r(get_object_vars($b)); var_dump((array)$b === (array)$u);
+$c = unserialize(serialize($b)); $c->n = 8; echo $c->n, $n, "\n"; echo L\js($b), "\n";
+---
+{"n":1,"s":"a","xs":[2]}{"n":3,"s":"a","xs":[2]}
+O:3:"L\V":3:{s:1:"n";i:3;s:1:"s";s:1:"a";s:2:"xs";a:1:{i:0;i:2;}}
+array (
+  0 => false,
+  1 => true,
+  2 => 3,
+)
+n=3;s="a";xs=[2];
+Array
+(
+    [n] => 3
+    [s] => a
+    [xs] => Array
+        (
+            [0] => 2
+        )
+
+)
+bool(false)
+83
+{"n":3,"s":"a","xs":[2]}O:3:"L\V":3:{s:1:"n";i:3;s:1:"s";s:1:"a";s:2:"xs";a:1:{i:0;i:2;}}n,s,xs

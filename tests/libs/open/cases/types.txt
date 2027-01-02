@@ -1,0 +1,34 @@
+<?php
+namespace L;
+class T { public int $i = 0; public float $f = 0.0; public ?string $s = null; public bool $b = false; public int|string $u = 1; public array $a = []; public iterable $it = []; public ?\Closure $c = null; public $free = 'x'; public object $o; public self|null $p = null; private int $priv = 3; protected ?T $prot = null;
+ public function sum(): string { return $this->i . '|' . $this->f . '|' . ($this->s ?? '-') . '|' . ($this->b ? 't' : 'f') . '|' . $this->u . '|' . \count($this->a) . '|' . \gettype($this->free) . '|' . $this->priv; }
+ public function set(int $i, float $f, ?string $s, int|string $u, mixed $free): static { $this->i = $i; $this->f = $f; $this->s = $s; $this->u = $u; $this->free = $free; $this->b = !$this->b; $this->a[] = $free; $this->a['k']['n'] = $i; return $this; }
+ public function inc(): int { $this->i++; $this->i += 5; $this->f *= 2; $this->s .= 'app'; $this->a['c'] = ($this->a['c'] ?? 0) + 1; return $this->i--; }
+ public function un(): string { unset($this->i); try { return (string)$this->i; } catch (\Error $e) { return $e->getMessage(); } }
+ public function chain(): string { $this->prot = new T(); $this->prot->i = 9; $this->prot->prot = $this; return $this->prot->prot->prot->i . ''; }
+}
+function bad(T $t): void { $t->i = 'zz'; }
+function good(T $t): void { $t->i = '12'; $t->f = 3; $t->s = 'q'; }
+---
+<?php
+use L\T;
+class U extends T { public string $extra = 'e'; }
+$t = new T(); echo $t->sum(), ' ', $t->set(1, 2, 'x', 'uu', [1])->sum(), ' ', $t->inc(), ' ', $t->sum(), "\n";
+$u = new U(); echo $u->sum(), ' ', $u->set(4, 5.5, null, 8, null)->sum(), $u->inc(), ' ', $u->extra, "\n";
+foreach ([$t, $u] as $x) { try { L\bad($x); } catch (TypeError $e) { echo $e->getMessage(), "\n"; } L\good($x); echo $x->sum(), "\n"; }
+try { $t->f = 'nope'; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+echo $t->un(), "|", $u->un(), "|", $t->chain(), "\n"; $t->i = 1; $t->c = fn() => 'cl'; echo ($t->c)(), "\n"; $t->o = $u; echo $t->o->extra, "\n";
+foreach ($t as $k => $v) { echo $k, ' '; } echo "\n"; $c = clone $t; $c->a[] = 1; echo count($t->a), count($c->a), "\n";
+---
+0|0|-|f|1|0|string|3 1|2|x|t|uu|2|array|3 7 6|4|xapp|t|uu|3|array|3
+0|0|-|f|1|0|string|3 4|5.5|-|t|8|2|NULL|310 e
+Cannot assign string to property L\T::$i of type int
+12|3|q|t|uu|3|array|3
+Cannot assign string to property L\T::$i of type int
+12|3|q|t|8|3|NULL|3
+Cannot assign string to property L\T::$f of type float
+Typed property L\T::$i must not be accessed before initialization|Typed property L\T::$i must not be accessed before initialization|9
+cl
+e
+i f s b u a it c free o p 
+34

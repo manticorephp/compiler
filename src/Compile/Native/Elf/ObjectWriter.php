@@ -35,10 +35,12 @@ final class ObjectWriter
      * @param array<string, string> $ptrData symbol → bytes (.data.rel.ro)
      * @param array<string, string> $rwData symbol → bytes (.data)
      * @param array<string, array<int, string>> $relocs data symbol → byte offset → target symbol
+     * @param array<string, bool> $exports a library's object: functions other objects call, hidden globals under their own names
+     * @param bool $split each function and each datum in a section of its own, for `--gc-sections` to drop (no DWARF then)
      */
     public static function writeObject(string $path, array $functions, array $data, array $bss = [],
                                        array $ptrData = [], array $rwData = [], array $relocs = [],
-                                       ?Debug $dbg = null, ?Text $t = null, bool $shared = false): void
+                                       ?Debug $dbg = null, ?Text $t = null, bool $shared = false, array $exports = [], bool $split = false): void
     {
         $t ??= Text::encode($functions);
         $text = $t->bytes;
@@ -68,11 +70,14 @@ final class ObjectWriter
         $drOff = [];
         /** @var int[] $drAdd */
         $drAdd = [];
+        /** @var string[] $drIn the datum the word is in */
+        $drIn = [];
         /** @var array<int, int> $zero offset → bytes */
         $zero = [];
         foreach ($pdOff as $name => $base) {
             foreach ($relocs[$name] ?? [] as $at => $target) {
                 $drSec[] = self::DATARELRO;
+                $drIn[] = $name;
                 $drTarget[] = $target;
                 $drOff[] = $base + $at;
                 $drAdd[] = self::word($pd, $base + $at);
@@ -84,6 +89,7 @@ final class ObjectWriter
         foreach ($rwOff as $name => $base) {
             foreach ($relocs[$name] ?? [] as $at => $target) {
                 $drSec[] = self::DATA;
+                $drIn[] = $name;
                 $drTarget[] = $target;
                 $drOff[] = $base + $at;
                 $drAdd[] = self::word($rw, $base + $at);
@@ -106,20 +112,34 @@ final class ObjectWriter
             foreach ($ehRel as [$at, $to]) {
                 $extraRel[$i][] = [$at, -1, 'text', $to];
             }
-            $dw = Dwarf::build($t, $dbg);
-            foreach (['line', 'info', 'abbrev', 'str', 'line_str'] as $k) {
+            $dw = $split ? null : Dwarf::build($t, $dbg);
+            foreach ($dw === null ? [] : ['line', 'info', 'abbrev', 'str', 'line_str'] as $k) {
                 $secIdx[$k] = 6 + \count($extra);
                 $extra[] = ['.debug_' . $k, 1, $k === 'str' || $k === 'line_str' ? 0x30 : 0, $dw->sections[$k], 1];
             }
-            foreach ($dw->relocs as $k => $rows) {
+            foreach ($dw === null ? [] : $dw->relocs as $k => $rows) {
                 foreach ($rows as [$at, $size, $target, $add]) {
                     $extraRel[$secIdx[$k]][] = [$at, $size, $target, $add];
                 }
             }
         }
         $nExtra = \count($extra);
-        // section indexes: 1-5 fixed, 6.. extra, then the rela sections, then symtab / strtab / shstrtab / GNU-stack
-        $relaBase = 6 + $nExtra;
+        $fns = $t->symbols();
+        /** @var array<string, int> $secOf `$split`: symbol → its section */
+        $secOf = [];
+        foreach ($split ? [$t->off, $roOff, $pdOff, $rwOff] : [] as $offs) {
+            foreach ($offs as $name => $_) {
+                $secOf[(string)$name] = 6 + $nExtra + \count($secOf);
+            }
+        }
+        $nSplit = \count($secOf);
+        $at = $split ? \array_flip($t->off) : [];
+        foreach ($split ? $t->alias : [] as $name => $o) {
+            // (one body under two names)
+            $secOf[$name] = $secOf[(string)$at[$o]];
+        }
+        // section indexes: 1-5 fixed, 6.. extra, the split ones, then the rela sections, then symtab / strtab / shstrtab / GNU-stack
+        $relaBase = 6 + $nExtra + $nSplit;
 
         // symtab: null, section symbols, local data, local functions (with a Debug), then globals
         $strtab = "\0";
@@ -149,9 +169,8 @@ final class ObjectWriter
             $isData[$name] = true;
         }
         if (!$shared) {
-            $n = self::dataSyms($roOff, $data, $pdOff, $ptrData, $rwOff, $rwData, $bssOff, $bss, false, $strtab, $syms, $symIdx, $n);
+            $n = self::dataSyms($roOff, $data, $pdOff, $ptrData, $rwOff, $rwData, $bssOff, $bss, false, $strtab, $syms, $symIdx, $n, $secOf);
         }
-        $fns = $t->symbols();
         /** @var array<string, bool> $undef */
         $undef = [];
         foreach ($t->relocSym as $name) {
@@ -165,10 +184,10 @@ final class ObjectWriter
             }
         }
         $local = $dbg !== null && !$shared;
-        $names = $local ? $dbg->symbolNames(\array_keys($fns), $undef + ['main' => true]) : [];
+        $names = $local ? $dbg->symbolNames(\array_keys($fns), $undef + $exports + ['main' => true]) : [];
         foreach ($fns as $name => $o) {
-            if ($local && $name !== 'main') {
-                $syms[] = \pack('VCCvPP', \strlen($strtab), 0x02, 0, self::TEXT, $o, $t->size[$name]);
+            if ($local && $name !== 'main' && !isset($exports[$name])) {
+                $syms[] = \pack('VCCvPP', \strlen($strtab), 0x02, 0, $secOf[$name] ?? self::TEXT, $split ? 0 : $o, $t->size[$name]);
                 $strtab .= $names[$name] . "\0";
                 $symIdx[$name] = $n++;
             }
@@ -178,8 +197,8 @@ final class ObjectWriter
             $n = self::dataSyms($roOff, $data, $pdOff, $ptrData, $rwOff, $rwData, $bssOff, $bss, true, $strtab, $syms, $symIdx, $n);
         }
         foreach ($fns as $name => $o) {
-            if (!$local || $name === 'main') {
-                $syms[] = \pack('VCCvPP', \strlen($strtab), 0x12, $shared && $name !== 'main' ? 2 : 0, self::TEXT, $o, $t->size[$name]);
+            if (!$local || $name === 'main' || isset($exports[$name])) {
+                $syms[] = \pack('VCCvPP', \strlen($strtab), 0x12, ($shared || $exports !== []) && $name !== 'main' ? 2 : 0, $secOf[$name] ?? self::TEXT, $split ? 0 : $o, $t->size[$name]);
                 $strtab .= $name . "\0";
                 $symIdx[$name] = $n++;
             }
@@ -191,15 +210,33 @@ final class ObjectWriter
             $symIdx[$name] = $n++;
         }
 
+        /** @var array<int, string> $relaSplit `$split`: section → RELA entries */
+        $relaSplit = [];
+        /** @var string[] $inOrder the functions by offset */
+        $inOrder = $split ? \array_map(\strval(...), \array_keys($t->off)) : [];
+        $starts = $split ? \array_values($t->off) : [];
+        $cur = 0;
         $relaText = '';
         foreach ($t->relocAt as $i => $at) {
+            if ($split) {
+                while ($cur + 1 < \count($starts) && $starts[$cur + 1] <= ($at & Text::OFF_MASK)) {
+                    $cur++;
+                }
+                $sec = $secOf[$inOrder[$cur]];
+                $relaSplit[$sec] = ($relaSplit[$sec] ?? '') . Text::le64(($at & Text::OFF_MASK) - $starts[$cur]) . Text::le64(($symIdx[$t->relocSym[$i]] << 32) | Target::elfReloc(($at >> Text::TYPE_SHIFT) & Reloc::TYPE_MASK))
+                    . Text::le64(Target::elfAddend() + ($at >> Text::TYPE_SHIFT >> Reloc::ADDEND_SHIFT));
+                continue;
+            }
             $relaText .= Text::le64($at & Text::OFF_MASK) . Text::le64(($symIdx[$t->relocSym[$i]] << 32) | Target::elfReloc(($at >> Text::TYPE_SHIFT) & Reloc::TYPE_MASK)) . Text::le64(Target::elfAddend() + ($at >> Text::TYPE_SHIFT >> Reloc::ADDEND_SHIFT));
         }
         $relaPd = '';
         $relaRw = '';
         foreach ($drTarget as $i => $target) {
-            $e = Text::le64($drOff[$i]) . Text::le64(($symIdx[$target] << 32) | Target::elfAbs64()) . Text::le64($drAdd[$i]);
-            if ($drSec[$i] === self::DATARELRO) {
+            $sec = $secOf[$drIn[$i]] ?? 0;
+            $e = Text::le64($drOff[$i] - ($sec === 0 ? 0 : ($drSec[$i] === self::DATARELRO ? $pdOff : $rwOff)[$drIn[$i]])) . Text::le64(($symIdx[$target] << 32) | Target::elfAbs64()) . Text::le64($drAdd[$i]);
+            if ($sec !== 0) {
+                $relaSplit[$sec] = ($relaSplit[$sec] ?? '') . $e;
+            } elseif ($drSec[$i] === self::DATARELRO) {
                 $relaPd .= $e;
             } else {
                 $relaRw .= $e;
@@ -213,7 +250,23 @@ final class ObjectWriter
             $e = '';
             foreach ($rows as [$at, $kind, $target, $add]) {
                 $type = $kind === -1 ? (Target::$x64 ? 2 : 261) : ($kind === 8 ? Target::elfAbs64() : (Target::$x64 ? 10 : 258));
-                $e .= Text::le64($at) . Text::le64(($secSym[$target] << 32) | $type) . Text::le64($add);
+                $to = $secSym[$target];
+                if ($split) {
+                    // (an unwind entry's code address: from its function's symbol)
+                    $lo = 0;
+                    $hi = \count($starts) - 1;
+                    while ($lo < $hi) {
+                        $mid = ($lo + $hi + 1) >> 1;
+                        if ($starts[$mid] <= $add) {
+                            $lo = $mid;
+                        } else {
+                            $hi = $mid - 1;
+                        }
+                    }
+                    $to = $symIdx[$inOrder[$lo]];
+                    $add -= $starts[$lo];
+                }
+                $e .= Text::le64($at) . Text::le64(($to << 32) | $type) . Text::le64($add);
                 $zero[$at] = $kind === 8 ? 8 : 4;
             }
             $extra[$sec - 6][3] = self::zeroAt($extra[$sec - 6][3], $zero);
@@ -222,21 +275,32 @@ final class ObjectWriter
 
         /** @var array<int, array{string, int, int, string, int, int, int, int}> $all [name, type, flags, bytes, align, link, info, entsize] */
         $all = [
-            ['.text', 1, 6, $text, Target::elfTextAlign(), 0, 0, 0],
-            ['.rodata', 1, 2, $ro, 8, 0, 0, 0],
-            ['.data.rel.ro', 1, 3, $pd, 8, 0, 0, 0],
-            ['.data', 1, 3, $rw, 8, 0, 0, 0],
+            ['.text', 1, 6, $split ? '' : $text, Target::elfTextAlign(), 0, 0, 0],
+            ['.rodata', 1, 2, $split ? '' : $ro, 8, 0, 0, 0],
+            ['.data.rel.ro', 1, 3, $split ? '' : $pd, 8, 0, 0, 0],
+            ['.data', 1, 3, $split ? '' : $rw, 8, 0, 0, 0],
             ['.bss', 8, 3, '', 16, 0, 0, 0],
         ];
         foreach ($extra as [$nm, $type, $flags, $bytes, $al]) {
             $all[] = [$nm, $type, $flags, $bytes, $al, 0, 0, $flags === 0x30 ? 1 : 0];
         }
-        $symtabIdx = $relaBase + 3 + \count($relaExtra);
+        foreach ($split ? $t->off : [] as $name => $o) {
+            $all[] = ['.text.f', 1, 6, \substr($text, $o, $t->size[$name]), Target::elfTextAlign(), 0, 0, 0];
+        }
+        foreach ($split ? [['.rodata.d', 2, $roOff, $ro, $data], ['.data.rel.ro.d', 3, $pdOff, $pd, $ptrData], ['.data.d', 3, $rwOff, $rw, $rwData]] : [] as [$nm, $flags, $offs, $bytes, $blobs]) {
+            foreach ($offs as $name => $o) {
+                $all[] = [$nm, 1, $flags, \substr($bytes, $o, \strlen($blobs[$name])), 8, 0, 0, 0];
+            }
+        }
+        $symtabIdx = $relaBase + 3 + \count($relaExtra) + \count($relaSplit);
         $all[] = ['.rela.text', 4, 0x40, $relaText, 8, $symtabIdx, self::TEXT, 24];
         $all[] = ['.rela.data.rel.ro', 4, 0x40, $relaPd, 8, $symtabIdx, self::DATARELRO, 24];
         $all[] = ['.rela.data', 4, 0x40, $relaRw, 8, $symtabIdx, self::DATA, 24];
         foreach ($relaExtra as $sec => $e) {
             $all[] = ['.rela' . $extra[$sec - 6][0], 4, 0x40, $e, 8, $symtabIdx, $sec, 24];
+        }
+        foreach ($relaSplit as $sec => $e) {
+            $all[] = ['.rela' . $all[$sec - 1][0], 4, 0x40, $e, 8, $symtabIdx, $sec, 24];
         }
         $all[] = ['.symtab', 2, 0, \implode('', $syms), 8, $symtabIdx + 1, $firstGlobal, 24];
         $all[] = ['.strtab', 3, 0, $strtab, 1, 0, 0, 0];
@@ -246,7 +310,14 @@ final class ObjectWriter
         $shstr = "\0";
         /** @var int[] $nameOff */
         $nameOff = [];
+        /** @var array<string, int> $nameAt */
+        $nameAt = [];
         foreach ($all as $i => $s) {
+            if ($split && isset($nameAt[$s[0]])) {
+                $nameOff[$i] = $nameAt[$s[0]];
+                continue;
+            }
+            $nameAt[$s[0]] = \strlen($shstr);
             $nameOff[$i] = \strlen($shstr);
             $shstr .= $s[0] . "\0";
         }
@@ -273,12 +344,13 @@ final class ObjectWriter
      * @param array<string, string> $blobs
      * @param string[] $syms
      * @param array<string, int> $symIdx
+     * @param array<string, int> $secOf
      */
-    private static function localSyms(array $offs, array $blobs, int $sec, string &$strtab, array &$syms, array &$symIdx, int $n, bool $shared = false): int
+    private static function localSyms(array $offs, array $blobs, int $sec, string &$strtab, array &$syms, array &$symIdx, int $n, bool $shared, array $secOf): int
     {
         foreach ($offs as $name => $o) {
             // (shared: a hidden global object symbol under its own name)
-            $syms[] = \pack('VCCvPP', \strlen($strtab), $shared ? 0x11 : 0x01, $shared ? 2 : 0, $sec, $o, \strlen($blobs[$name]));
+            $syms[] = \pack('VCCvPP', \strlen($strtab), $shared ? 0x11 : 0x01, $shared ? 2 : 0, $secOf[$name] ?? $sec, isset($secOf[$name]) ? 0 : $o, \strlen($blobs[$name]));
             $strtab .= ($shared ? '' : 'l_') . $name . "\0";
             $symIdx[$name] = $n++;
         }
@@ -297,13 +369,14 @@ final class ObjectWriter
      * @param array<string, int> $bss
      * @param string[] $syms
      * @param array<string, int> $symIdx
+     * @param array<string, int> $secOf symbol → the section it has for itself
      */
     private static function dataSyms(array $roOff, array $data, array $pdOff, array $ptrData, array $rwOff, array $rwData, array $bssOff, array $bss,
-                                     bool $shared, string &$strtab, array &$syms, array &$symIdx, int $n): int
+                                     bool $shared, string &$strtab, array &$syms, array &$symIdx, int $n, array $secOf = []): int
     {
-        $n = self::localSyms($roOff, $data, self::RODATA, $strtab, $syms, $symIdx, $n, $shared);
-        $n = self::localSyms($pdOff, $ptrData, self::DATARELRO, $strtab, $syms, $symIdx, $n, $shared);
-        $n = self::localSyms($rwOff, $rwData, self::DATA, $strtab, $syms, $symIdx, $n, $shared);
+        $n = self::localSyms($roOff, $data, self::RODATA, $strtab, $syms, $symIdx, $n, $shared, $secOf);
+        $n = self::localSyms($pdOff, $ptrData, self::DATARELRO, $strtab, $syms, $symIdx, $n, $shared, $secOf);
+        $n = self::localSyms($rwOff, $rwData, self::DATA, $strtab, $syms, $symIdx, $n, $shared, $secOf);
         foreach ($bssOff as $name => $o) {
             $syms[] = \pack('VCCvPP', \strlen($strtab), $shared ? 0x11 : 0x01, $shared ? 2 : 0, self::BSS, $o, $bss[$name]);
             $strtab .= ($shared ? '' : 'l_') . $name . "\0";

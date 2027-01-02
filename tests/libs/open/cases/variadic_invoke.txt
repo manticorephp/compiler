@@ -1,0 +1,20 @@
+<?php
+namespace L;
+class V { public function __invoke(string $h, int ...$n): string { return $h . \implode(',', $n); }
+ public function own(): string { return $this('o', 1, 2) . $this('e'); } }
+function run(V $v): string { return $v('a') . $v('b', 3) . $v('c', 4, 5); }
+function inc(int &...$r): void { foreach ($r as &$x) { $x++; } }
+class R { public function inc(int &...$r): void { foreach ($r as &$x) { $x += 10; } } public static function st(array &...$r): void { foreach ($r as &$x) { $x[] = 1; } } }
+function own(): string { $a = 1; $b = 2; inc($a, $b); (new R)->inc($a, $b); $c = []; R::st($c); return "$a $b " . \count($c); }
+---
+<?php
+class W extends L\V { }
+echo L\run(new L\V), L\run(new W), (new W)->own(), "\n";
+echo L\own(), "\n";
+$a = 1; $b = 2; L\inc($a, $b); echo "$a $b\n"; $r = new L\R; $r->inc($a, $b); echo "$a $b\n"; $x = [0]; $y = []; L\R::st($x, $y); echo count($x), count($y), "\n";
+---
+ab3c4,5ab3c4,5o1,2e
+12 13 1
+2 3
+12 13
+21

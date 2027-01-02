@@ -275,6 +275,15 @@ trait LowerStmts
      */
     private function hoistLvalueStmt(\Parser\Ast\Expr $e): ?Node
     {
+        if ($e->kind === 'Call' && \count($e->args) > 1 && \strtolower(\ltrim($e->function, '\\')) === 'unset') {
+            // `unset($a[f()], $b[g()])`: php evaluates a target's keys after it unset the targets before it
+            $each = [];
+            foreach ($e->args as $a) {
+                $one = new \Parser\Ast\CallExpr($e->function, [$a], $e->span);
+                $each[] = $this->hoistLvalueStmt($one) ?? $this->lowerExpr($one);
+            }
+            return new Block($each, Type::void());
+        }
         // RE-ENTRANT: lowering a hoisted dim lowers any closure inside it on
         // the spot, and that body's statements come back here. Keep the
         // enclosing statement's pending temps and hand them back on exit.

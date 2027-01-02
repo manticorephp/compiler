@@ -1,0 +1,16 @@
+<?php
+namespace L;
+function f(int $i): void { $i->m(); }
+function g(string $s): void { $s->go(1); }
+function h(array $a): void { $a->m(); }
+function n(?int $i): mixed { return $i?->m(); }
+---
+<?php
+foreach ([fn() => L\f(5), fn() => L\g('x'), fn() => L\h([]), fn() => L\n(2)] as $f) { try { $f(); } catch (Error $e) { echo get_class($e), ': ', $e->getMessage(), "\n"; } }
+var_dump(L\n(null));
+---
+Error: Call to a member function m() on int
+Error: Call to a member function go() on string
+Error: Call to a member function m() on array
+Error: Call to a member function m() on int
+NULL

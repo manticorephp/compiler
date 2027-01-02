@@ -1,0 +1,34 @@
+<?php
+namespace L;
+class I { private array $items = [1, 2]; private ?string $s = 'i'; private int $n = 3; public function put(int $i): void { $this->items[] = $i; $r = &$this->items; $r[] = 1; $m = &$this->n; $m++; $t = &$this->s; $t .= '!'; }
+ public function n(): string { return json_encode([$this->items, $this->s, $this->n]); } }
+class K extends I { protected string $s = 'k'; public function k(): string { $q = &$this->s; $q .= '?'; return $this->s; } }
+---
+<?php
+class J extends L\I { public array $items = ['a']; public string $n = 'own'; }
+class M extends L\K { public int $n = 9; }
+$j = new J; $j->put(4); $j->items[] = 'c'; echo $j->n(), implode(',', $j->items), $j->n, "\n"; $r = &$j->n; $r = 'x'; echo $j->n(), $j->n, "\n";
+$m = new M; $m->put(5); echo $m->n(), $m->k(), $m->n, "\n"; $c = clone $m; $c->put(6); echo $m->n(), $c->n(), json_encode($c), "\n"; print_r($m);
+for ($i = 0; $i < 3000; $i++) { $x = new M; $x->put($i); $x->k(); } echo $x->n(), "\n"; $k = new L\K; $k->put(1); echo $k->n(), $k->k(), "\n";
+---
+[[1,2,4,1],"i!",4]a,cown
+[[1,2,4,1],"i!",4]x
+[[1,2,5,1],"i!",4]k?9
+[[1,2,5,1],"i!",4][[1,2,5,1,6,1],"i!!",5]{"n":9}
+M Object
+(
+    [items:L\I:private] => Array
+        (
+            [0] => 1
+            [1] => 2
+            [2] => 5
+            [3] => 1
+        )
+
+    [s:L\I:private] => i!
+    [n:L\I:private] => 4
+    [s:protected] => k?
+    [n] => 9
+)
+[[1,2,2999,1],"i!",4]
+[[1,2,1,1],"i!",4]k?

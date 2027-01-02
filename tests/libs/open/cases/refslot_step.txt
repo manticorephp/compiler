@@ -1,0 +1,23 @@
+<?php
+namespace L;
+class S { public int $n = 1; public float $f = 1.5; public int $u; public function run(int $k, S $o): void { $this->n += $k; $o->n -= 2; $this->n = $this->n * $k; $o->n++; $this->f -= 0.5; $o->f *= 2.0; $x = $this->n += 1; $o->n += $x; } }
+function hot(S $s, int $k): int { for ($i = 0; $i < $k; $i++) { $s->n += $i; } return $s->n; }
+---
+<?php
+$u = new L\S; $b = new L\S; $n = &$b->n; $f = &$b->f;
+foreach ([[$u, $u], [$b, $b], [$u, $b], [$b, $u]] as [$p, $q]) { $p->run(3, $q); echo $p->n, ' ', $q->n, ' ', $p->f, ' ', $q->f, "\n"; }
+echo L\hot($u, 1000), ' ', L\hot($b, 1000), ' ', $n, ' ', $f, "\n";
+function up(L\S $s, int $k): int { $s->n += $k; $s->n--; return $s->n *= 2; } echo up($u, 5), ' ', up($b, 5), ' ', $n, "\n";
+foreach ([$u, $b] as $s) { $s->n = PHP_INT_MAX - 1; $s->n += 1; echo $s->n, "\n"; }
+$s = new L\S; try { $s->u += 1; } catch (Error $e) { echo $e->getMessage(), "\n"; } $s->u = 4; $s->u += 3; unset($s->n); try { $s->n++; } catch (Error $e) { echo $e->getMessage(), $s->u, "\n"; }
+---
+16 16 2 2
+16 16 2 2
+58 73 1.5 4
+229 286 3.5 3
+499786 499729 499729 3.5
+999580 999466 999466
+9223372036854775807
+9223372036854775807
+Typed property L\S::$u must not be accessed before initialization
+Typed property L\S::$n must not be accessed before initialization7

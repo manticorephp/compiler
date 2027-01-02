@@ -1,0 +1,66 @@
+<?php
+namespace L;
+class E { public int $n = 1; public ?string $s = 'a'; }
+function rd(mixed $o, string $k): mixed { return $o->$k; }
+function wr(mixed $o, string $k, mixed $v): void { $o->$k = $v; }
+function rn(mixed $o): int { $o->n += 1; return $o->n; }
+interface H {}
+class A implements H { public mixed $m = 0; public array $a = [1]; public array $g = [[1]]; public ?string $s = null; public int $n = 1; }
+class B implements H { public int $m = 0; public array $a = [2]; public array $g = [[1]]; public ?string $s = 'b'; public int $n = 2; }
+class N { public int $m = 0; public ?array $a = [3]; public ?string $s = null; public int $n = 3; }
+abstract class Base {}
+class C extends Base { public mixed $m = 0; public array $a = [4]; public array $g = [[1]]; }
+class D extends Base { public int $m = 0; public array $a = [5]; public array $g = [[1]]; }
+---
+<?php
+$u = new L\E; $b = new L\E; $r = &$b->n;
+foreach ([$u, $b] as $o) { echo L\rn($o), L\rd($o, 'n'), ' '; L\wr($o, 'n', '7'); echo $o->n, L\rd($o, 's'), (int)isset($o->n), "\n"; try { L\wr($o, 'n', 'x'); } catch (TypeError $e) { echo $e->getMessage(), "\n"; } }
+echo $r, "\n";
+class X implements L\H { public int $p0 = 0; public int $p1 = 0; public int $p2 = 0; public int $p3 = 0; public int $m = 0; public array $a = [6, 'x']; public array $g = [[1]]; }
+class Y extends L\Base { public int $m = 0; public array $a = [8, 'y']; public array $g = [[1]]; }
+function push(L\H $o, int $v): void { $o->a[] = $v; $o->a[0] = $v + 1; }
+function pushB(L\Base $o, int $v): void { $o->a[] = $v; $o->a[0] = $v + 1; }
+function deep(L\H $o, int $v): void { $o->g[0][] = $v; }
+function ref(mixed $o): void { $r = &$o->a[0]; $r = 10; }
+function nest(mixed $o): void { $o->a['x']['y'] = 7; }
+function ops(mixed $o): void { $o->s ??= 'z'; $o->s .= '!'; $o->n++; ++$o->n; }
+function dyn(mixed $o, string $k): string { $r = (int)isset($o->$k) . ($o->$k ?? 'd'); unset($o->$k); return $r . (int)isset($o->$k) . ($o->$k ?? 'd'); }
+function j(array $a): string { return json_encode($a); }
+foreach ([false, true] as $bind) {
+    $os = [new L\A, new L\B, new X, new L\C, new L\D, new Y];
+    $keep = [];
+    if ($bind) { foreach ($os as $o) { if (!($o instanceof X) && !($o instanceof Y)) { $keep[] = &$o->a; unset($r); $r = &$o->a; $keep[] = $r; $keep[] = &$o->g; } } }
+    foreach ($os as $i => $o) { if ($i < 3) { push($o, 20); deep($o, 21); } else { pushB($o, 30); } echo json_encode($o->g); echo j($o->a); ref($o); echo j($o->a); nest($o); echo j($o->a), $o instanceof X ? $o->p0 + $o->p1 + $o->p2 + $o->p3 : 0, "\n"; }
+    $n = new L\N; if ($bind) { $q = &$n->a; }
+    ref($n); echo j($n->a), "\n";
+    foreach ([new L\A, new L\B, new L\N] as $o) {
+        if ($bind) { unset($s, $c); $s = &$o->s; $c = &$o->n; }
+        ops($o); echo $o->s, $o->n, ' ', dyn($o, 's'), ' ', dyn($o, 'n'), "\n";
+    }
+}
+---
+22 7a1
+Cannot assign string to property L\E::$n of type int
+22 7a1
+Cannot assign string to property L\E::$n of type int
+7
+[[1,21]][21,20][10,20]{"0":10,"1":20,"x":{"y":7}}0
+[[1,21]][21,20][10,20]{"0":10,"1":20,"x":{"y":7}}0
+[[1,21]][21,"x",20][10,"x",20]{"0":10,"1":"x","2":20,"x":{"y":7}}0
+[[1]][31,30][10,30]{"0":10,"1":30,"x":{"y":7}}0
+[[1]][31,30][10,30]{"0":10,"1":30,"x":{"y":7}}0
+[[1]][31,"y",30][10,"y",30]{"0":10,"1":"y","2":30,"x":{"y":7}}0
+[10]
+z!3 1z!0d 130d
+b!4 1b!0d 140d
+z!5 1z!0d 150d
+[[1,21]][21,20][10,20]{"0":10,"1":20,"x":{"y":7}}0
+[[1,21]][21,20][10,20]{"0":10,"1":20,"x":{"y":7}}0
+[[1,21]][21,"x",20][10,"x",20]{"0":10,"1":"x","2":20,"x":{"y":7}}0
+[[1]][31,30][10,30]{"0":10,"1":30,"x":{"y":7}}0
+[[1]][31,30][10,30]{"0":10,"1":30,"x":{"y":7}}0
+[[1]][31,"y",30][10,"y",30]{"0":10,"1":"y","2":30,"x":{"y":7}}0
+[10]
+z!3 1z!0d 130d
+b!4 1b!0d 140d
+z!5 1z!0d 150d

@@ -1,0 +1,8 @@
+<?php
+namespace L;
+class A { public static function who(string $x): string { return 'A' . $x; } public static function go(): string { return forward_static_call([self::class, 'who'], '1') . forward_static_call_array([A::class, 'who'], ['2']) . forward_static_call('L\\A::who', '3'); } }
+---
+<?php
+echo L\A::go(), "\n";
+---
+A1A2A3

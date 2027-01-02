@@ -896,7 +896,7 @@ final class ArrayRuntime
         $bx = RefRuntime::boxOf($b, $w);
         $b->cbr('eq', $b->ld($bx, MemoryAbi::REF_RC_OFFSET), 1, true, $solo, $keep);
         $b->at($solo);
-        $v = $b->ld($bx, MemoryAbi::REF_VALUE_OFFSET);
+        $v = RefRuntime::load($b, $bx);
         $b->call(CellRuntime::RETAIN, [$v], false);
         $b->ret($v);
         $b->at($keep);
@@ -2366,7 +2366,7 @@ final class ArrayRuntime
                 $plain = $b->block();
                 RefRuntime::isRef($b, $w0, $ref, $plain);
                 $b->at($ref);
-                $b->mov($w, $b->ld(RefRuntime::boxOf($b, $w0), 0));
+                $b->mov($w, RefRuntime::load($b, RefRuntime::boxOf($b, $w0)));
                 $b->at($plain);
             }
             $tg = self::andk($b, self::lsr($b, $w, MemoryAbi::CELL_TAG_SHIFT), MemoryAbi::CELL_TAG_MASK);
@@ -2519,7 +2519,7 @@ final class ArrayRuntime
                 $plain = $b->block();
                 RefRuntime::isRef($b, $w0, $ref, $plain);
                 $b->at($ref);
-                $b->mov($w, $b->ld(RefRuntime::boxOf($b, $w0), 0));
+                $b->mov($w, RefRuntime::load($b, RefRuntime::boxOf($b, $w0)));
                 $b->at($plain);
             }
             $bad = $b->block();
@@ -2705,7 +2705,7 @@ final class ArrayRuntime
             $plain = $b->block();
             RefRuntime::isRef($b, $w, $ref, $plain);
             $b->at($ref);
-            $b->mov($w, $b->ld(RefRuntime::boxOf($b, $w), 0));
+            $b->mov($w, RefRuntime::load($b, RefRuntime::boxOf($b, $w)));
             $b->br($plain);
             $b->at($plain);
         }
@@ -3014,7 +3014,7 @@ final class ArrayRuntime
             $b->at($chk);
             RefRuntime::isRef($b, $w, $ref, $go);
             $b->at($ref);
-            $b->mov($ow, $b->ld(RefRuntime::boxOf($b, $w), 0));
+            $b->mov($ow, RefRuntime::load($b, RefRuntime::boxOf($b, $w)));
             $b->at($go);
         }
         $map = [MemoryAbi::ARRAY_ELEM_HINT_INT => CellRuntime::K_INT, MemoryAbi::ARRAY_ELEM_HINT_FLOAT => CellRuntime::K_FLOAT,

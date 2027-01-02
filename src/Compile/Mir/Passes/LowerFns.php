@@ -150,7 +150,7 @@ trait LowerFns
             $params[] = $fp;
         }
         // A synthesized parameter-default factory lowers in its declaring class's scope.
-        $this->currentLowerClass = $this->synthFnScope[$decl->name] ?? '';
+        $this->currentLowerClass = $this->synthFnScope[$decl->name] ?? \Compile\Native\NativeLib::$scope[$decl->name] ?? '';
         $this->currentTypeParams = [];
         $this->currentLowerFn = $decl->name;
         if ($decl->span->file !== '') { $this->module->loweringFile = $decl->span->file; }
@@ -333,6 +333,7 @@ trait LowerFns
             // is how fputcsv's element-consuming `$fields` reaches the caller.
             $fnp->cellArg = $this->paramCellArg($p) || isset($cellArgNames[$p->name]);
             $fnp->nullRejectHint = $p->nullRejectHint;
+            $fnp->nullHinted = $this->isNullableHint($p->typeHint);
             $params[] = $fnp;
         }
         $ext = new FunctionDef(

@@ -57,7 +57,7 @@ trait LowerBags
         $perFn = [];
         $sites = 0;
         foreach ($fns as $fd) {
-            if ($fd->isExtern || StdlibSource::owns($fd->name)) {
+            if ($fd->isExtern || (StdlibSource::owns($fd->name) && !\str_starts_with($fd->name, NativeLib::PREFIX))) {
                 continue;
             }
             [$scope, $pre] = self::dynScope($fd, $classes);
@@ -90,7 +90,8 @@ trait LowerBags
                         $lists[] = $arm->body;
                     }
                 }
-                foreach ($lists as $list) {
+                // (a library's site is one call of an adapter: nothing to share)
+                foreach (NativeLib::$building ? [] : $lists as $list) {
                     foreach ($list as $s) {
                         $unset = $s instanceof \Compile\Mir\Unset_;
                         if ($unset ? !self::dynUnsetEligible($s, $fd) : (!($s instanceof \Compile\Mir\StoreDynProp_) || !self::dynOutEligible($s, $fd))) {
@@ -203,6 +204,10 @@ trait LowerBags
     private static function dynScope(\Compile\Mir\FunctionDef $fd, array $classes): array
     {
         $n = $fd->name;
+        if (\str_starts_with($n, NativeLib::PREFIX)) {
+            // (a library's adapter that acts in no class is a plain function)
+            return isset(NativeLib::$scope[$n]) ? ['', ''] : ['m:', '__ndyn'];
+        }
         if (\str_starts_with($n, '__closure_')) {
             if (!\ctype_digit(\substr($n, 10))) {
                 return ['', ''];
@@ -337,15 +342,98 @@ trait LowerBags
         return $d;
     }
 
+    /**
+     * The value under bag key `$name` of `$o` (owned, the null cell when absent), about to be written into and put back:
+     * taken out, the slot left null so the write separates nothing. A property bound by reference answers its box's value
+     * after php's auto-init check and keeps it there (every holder of the box sees it while the write runs).
+     * ponytail: so a write through a bound property copies the array; write in the box if that shows up.
+     */
+    private function bagTake(int $o, int $name): int
+    {
+        $w = $this->call(self::BAG_GET, [$o, $name], 'i');
+        if (Program::$tref !== []) {
+            $ref = $this->f->newBlock();
+            $go = $this->f->newBlock();
+            $this->refTest($w, $ref, $go);
+            $this->start($ref);
+            $this->trefInit($this->refBoxOf($w));
+            $this->br($go);
+            $this->start($go);
+        }
+        $cur = $this->cellElemRead($this->orNull($w));
+        $this->cellRetain($cur);
+        $go = null;
+        if (Program::$refCells) {
+            $take = $this->f->newBlock();
+            $go = $this->f->newBlock();
+            $this->refTest($w, $go, $take);
+            $this->start($take);
+        }
+        $this->call(self::BAG_SET, [$o, $name, $this->cellConst(MemoryAbi::CELL_NULL)], '');
+        $this->checkExc($this->stmtLive);
+        if ($go !== null) {
+            $this->br($go);
+            $this->start($go);
+        }
+        return $cur;
+    }
+
+    /**
+     * A store of owned cell `$v` (the caller's own vreg, {@see trefCopy}) under bag key `$name` of `$o`, before
+     * {@see BAG_SET} writes through a bound property's box: the box's type sources check it. A REF `$v` is a new binding.
+     */
+    private function bagTrefCheck(int $o, int $name, int $v): void
+    {
+        if (Program::$tref === []) {
+            return;
+        }
+        $this->late[self::BAG_GET] = true;
+        $val = $this->f->newBlock();
+        $ref = $this->f->newBlock();
+        $go = $this->f->newBlock();
+        $this->refTest($v, $go, $val);
+        $this->start($val);
+        $w = $this->call(self::BAG_GET, [$o, $name], 'i');
+        $this->refTest($w, $ref, $go);
+        $this->start($ref);
+        $this->trefCheck($this->refBoxOf($w), $v);
+        $this->br($go);
+        $this->start($go);
+    }
+
+    /**
+     * `$o->{$name} = $value` (`$c`: its {@see cellElemWord}) into the bag: the word to store, checked ({@see bagTrefCheck}), and the assignment's result
+     * word. A statically typed result keeps the word as given: a coercion changed its kind.
+     * @return int[]
+     */
+    private function bagStoreWord(int $o, int $name, Node $value, int $c): array
+    {
+        if (Program::$tref === []) {
+            return [$c, $c];
+        }
+        $v = $this->trefCopy($c);
+        $under = self::under($value);
+        $res = $v;
+        if (!\in_array(self::kind($under->type), ['c', ''], true) && $under->kind !== Node::KIND_NULL_CONST) {
+            $this->cellRetain($v);
+            $this->holdCellResult($c);
+            $res = $c;
+        }
+        $this->bagTrefCheck($o, $name, $v);
+        return [$v, $res];
+    }
+
     /** `$o->p = v` of a bag class: the value's owned cell moves into the bag (the old one dropped after). */
     private function bagStore(StoreProperty $n): int
     {
         $o = $this->bagRecv($n->object, 'store');
-        $v = $this->cellElemWord($n->value);
+        $c = $this->cellElemWord($n->value);
+        $name = $this->lit($n->property);
+        [$v, $res] = $this->bagStoreWord($o, $name, $n->value, $c);
         $this->late[self::BAG_SET] = true;
-        $this->call(self::BAG_SET, [$o, $this->lit($n->property), $v], '');
+        $this->call(self::BAG_SET, [$o, $name, $v], '');
         $this->checkExc($this->stmtLive);
-        return $this->assignResult($n->value, $v);
+        return $this->assignResult($n->value, $res);
     }
 
     /** `isset($o->p)` of a bag class: present and not null. */
@@ -411,6 +499,9 @@ trait LowerBags
         if (!$this->ct->has('stdClass')) {
             $this->reject('cast to object', '');
         }
+        if (NativeLib::$building) {
+            return $this->importCall('ob', '', [$op], [], Type::obj('stdClass'), $op);
+        }
         $a = $this->expr($op);
         if (!$this->freshArr($op)) {
             $this->call(ArrayRuntime::RETAIN, [$a], '');
@@ -431,6 +522,9 @@ trait LowerBags
     {
         if (!$this->ct->has('stdClass')) {
             $this->reject('cast to object', '');
+        }
+        if (NativeLib::$building) {
+            return $this->importCall('ob', '', [$op], [], Type::cell(), $op);
         }
         $c = $this->cellOf($op);
         $own = $this->cellOwned($op);
@@ -687,6 +781,9 @@ trait LowerBags
      */
     private function dynPropRead(\Compile\Mir\DynProp_ $n): int
     {
+        if (NativeLib::$building) {
+            return $this->held($this->importCall($this->quietProp ? 'dq' : 'dg', '', [$n->object, $n->name], [], Type::cell(), $n, $this->scopeClass()), Type::cell());
+        }
         if (self::kind($n->type) !== 'c') {
             $this->rejectNode($n);
         }
@@ -1009,6 +1106,10 @@ trait LowerBags
      */
     private function dynPropUnset(\Compile\Mir\DynProp_ $t): void
     {
+        if (NativeLib::$building) {
+            $this->importCall('du', '', [$t->object, $t->name], [], Type::void(), $t, $this->scopeClass());
+            return;
+        }
         $mark = \count($this->tmpV);
         [$c, $owned, $base] = $this->dynRecv($t->object, 'Attempt to modify property on ');
         [$nm, $nmFresh] = $this->dynName($t->name);
@@ -1098,6 +1199,9 @@ trait LowerBags
 
     private function dynPropIsset(\Compile\Mir\DynProp_ $t): int
     {
+        if (NativeLib::$building) {
+            return $this->importCall('dx', '', [$t->object, $t->name], [], Type::bool_(), $t, $this->scopeClass());
+        }
         if (self::throwsRecv($t->object)) {
             $this->expr($t->object);
             return $this->kInt(0);
@@ -1305,6 +1409,13 @@ trait LowerBags
      */
     private function dynPropStore(\Compile\Mir\StoreDynProp_ $n): int
     {
+        if (NativeLib::$building) {
+            if ($n->value instanceof \Compile\Mir\RefCell_) {
+                $this->libraryRefuse($this->fn, 'a reference stored into a property named at run time');
+            }
+            $t = self::kind($n->type) === '' ? Type::cell() : $n->type;
+            return $this->held($this->importCall('ds', '', [$n->object, $n->name, self::under($n->value)], [], $t, $n, $this->scopeClass()), $t);
+        }
         if (self::throwsRecv($n->object)) {
             $this->expr($n->object);
             return $this->kInt(0);
@@ -1403,12 +1514,14 @@ trait LowerBags
                     $this->start($this->f->newBlock());
                     return $this->cellZero($rk);
                 }
-                $v = $this->cellElemWord($n->value);
+                $c = $this->cellElemWord($n->value);
+                $o = $this->expr($recv);
+                [$v, $res] = $this->bagStoreWord($o, $nm, $n->value, $c);
                 $this->late[self::BAGSLOT] = true;
                 $this->late[self::BAG_SET] = true;
-                $this->call(self::BAG_SET, [$this->expr($recv), $nm, $v], '');
+                $this->call(self::BAG_SET, [$o, $nm, $v], '');
                 $this->checkExc($this->stmtLive);
-                $r = $this->assignResult($n->value, $v);
+                $r = $this->assignResult($n->value, $res);
                 return ($rk === 'f') !== $this->isFloatVreg($r) ? $this->cellZero($rk) : $r;
             };
             $missKey = function (string $k): string {
@@ -1787,8 +1900,8 @@ trait LowerBags
             $b->cbr('eq', $tg, MemoryAbi::cellHeader(MemoryAbi::CELL_TAG_REF) >> MemoryAbi::CELL_TAG_SHIFT, true, $thru, $plain);
             $b->at($thru);
             $box = $b->op('and', $old, $b->k(MemoryAbi::CELL_PAYLOAD_MASK));
-            $ov = $b->ld($box, 0);
-            $b->st($v, $box, 0);
+            $ov = RefRuntime::load($b, $box);
+            RefRuntime::store($b, $v, $box);
             $this->dropB($b, $ov);
             $b->ret();
             $b->at($plain);

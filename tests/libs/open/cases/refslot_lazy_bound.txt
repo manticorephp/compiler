@@ -1,0 +1,62 @@
+<?php
+namespace L;
+class Z {
+    public int $n = 1; public ?string $s = 'a'; /** @var int[] */ public array $ids = [1]; public array $xs = [1]; /** @var array<string, int[]> */ public array $m = ['a' => [1]];
+    public function n(): int { return $this->n; }
+}
+---
+<?php
+use L\Z;
+$rc = new ReflectionClass(Z::class);
+$mk = fn() => $rc->newLazyGhost(function (Z $o) { echo 'init '; $o->n = 5; });
+// the initializer binds, then throws: the second run starts from the reference
+class Box { public mixed $v = 40; }
+$b = new Box; $k = 0;
+$g = $rc->newLazyGhost(function (Z $o) use ($b, &$k) { echo "run "; $o->n = &$b->v; if (++$k < 3) { throw new Exception("t$k"); } $b->v++; });
+for ($i = 0; $i < 3; $i++) { try { $rc->initializeLazyObject($g); echo $g->s, $g->n, ' ', $g->n(), "\n"; } catch (Exception $e) { echo $e->getMessage(), "\n"; } }
+$b->v = 50; echo $g->n, $g->n(), "\n"; $g->n = 51; echo $b->v, "\n";
+$k = 0; $g = $rc->newLazyGhost(function (Z $o) use ($b, &$k) { if (!$k++) { $o->n = &$b->v; throw new Exception('first'); } $o->n = 6; });
+for ($i = 0; $i < 2; $i++) { try { $rc->initializeLazyObject($g); echo $g->n, $g->n(), "\n"; } catch (Exception $e) { echo $e->getMessage(), "\n"; } }
+unset($g);
+// an element write into a pending ghost starts the initializer
+$g = $mk(); $g->ids[] = 7; echo json_encode($g->ids), $g->n, json_encode($g), "\n";
+function ids(Z $g): void { $g->ids[] = 7; } function ms(Z $g): void { $g->m['a'][] = 7; } function xs(Z $g): void { $g->xs['k'] = 'v'; } function ix(Z $g, mixed $v): void { $g->ids[] = $v; }
+$g = $mk(); ids($g); echo json_encode($g), "\n"; $g = $mk(); ms($g); echo json_encode($g), "\n"; $g = $mk(); xs($g); echo json_encode($g), "\n"; $g = $mk(); ix($g, 'q'); echo json_encode($g), "\n";
+$g = $mk(); $g->xs[] = 'q'; echo json_encode($g->xs), $g->n, "\n";
+$g = $mk(); $g->m['a'][] = 7; $g->m['b']['c'] = 8; echo json_encode($g->m), $g->n, "\n";
+$g = $mk(); $r = &$g->m['a']; $r[] = 9; echo json_encode($g->m), $g->n, "\n";
+$g = $mk(); $r2 = &$g->ids[0]; $r2 = 9; echo json_encode($g->ids), $g->n, "\n";
+$g = $mk(); unset($g->ids[0]); echo json_encode($g->ids), $g->n, "\n";
+$g = $mk(); array_unshift($g->ids, 3); array_push($g->xs, 4); sort($g->ids); echo json_encode($g->ids), json_encode($g->xs), $g->n, "\n";
+$g = $mk(); $g->n += 2; echo $g->n, "\n"; $g = $mk(); $g->n++; echo $g->n, "\n"; $g = $mk(); $g->s .= 'z'; echo $g->s, $g->n, "\n";
+$dyn = 'ids'; $g = $mk(); $g->$dyn[] = 4; echo json_encode($g->ids), $g->n, "\n"; class E { public array $xs = [2]; } foreach ([$mk(), new E] as $o) { $o->xs[] = 1; echo json_encode($o->xs), "\n"; }
+// a slot given raw, then bound, starts nothing: read, write, isset, by name
+$p = $rc->getProperty('n');
+$raw = function () use ($mk, $p) { $g = $mk(); $p->setRawValueWithoutLazyInitialization($g, 3); return $g; };
+$g = $raw(); $h = &$g->n; $g->n = 4; echo $h, isset($g->n) ? 'set' : 'unset', $g->n, $g->n(), $g->n ?? 'no'; $g->n++; $g->n += 2; echo $h; $nm = 'n'; $g->$nm = 9; echo $g->$nm, isset($g->$nm) ? 'set' : 'unset', $h; $h2 = &$g->n; $h2 = 1; echo $h, '|', $g->s, $g->n, "\n";
+---
+run t1
+run t2
+run a41 41
+5050
+51
+first
+66
+init [1,7]5{"n":5,"s":"a","ids":[1,7],"xs":[1],"m":{"a":[1]}}
+init {"n":5,"s":"a","ids":[1,7],"xs":[1],"m":{"a":[1]}}
+init {"n":5,"s":"a","ids":[1],"xs":[1],"m":{"a":[1,7]}}
+init {"n":5,"s":"a","ids":[1],"xs":{"0":1,"k":"v"},"m":{"a":[1]}}
+init {"n":5,"s":"a","ids":[1,"q"],"xs":[1],"m":{"a":[1]}}
+init [1,"q"]5
+init {"a":[1,7],"b":{"c":8}}5
+init {"a":[1,9]}5
+init [9]5
+init []5
+init [1,3][1,4]5
+init 7
+init 6
+init az5
+init [1,4]5
+init [1,1]
+[2,1]
+4set44479set91|init a5

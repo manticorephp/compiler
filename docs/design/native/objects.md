@@ -1034,3 +1034,34 @@ XFAIL, 0 XPASS, 3 skip.
 Gates (tree 99fad8a7d, spike/native-backend e4ba4923b has nothing newer): `bin/build` to a generation byte-identical to
 the one before it; `tests/native` 353 / 353 plain, `--linux`, `NBE_EH_ASSERT=1`, `NBE_CHECK=1`, 334 / 334
 `--arch x86_64` (OpenSSL cases skipped); `tests/parser` 123 / 123.
+
+## Bindable slots (2026-12-30, libraries and programs linking one)
+
+A library cannot know which of its properties a program takes a reference to, and a slot kept as a cell for it costs 2 to 10
+times a raw one. So a typed slot of a library's class (`Program::$bindable`: int, float, bool, string, array, object, `?string`, `?C`)
+decides per object. Two bits of one number (`ClassDef::initMapBit`), the init words first, the bound words after them (`boundMapAt`):
+
+| init | bound | the slot holds |
+|---|---|---|
+| 1 | 0 | the raw value |
+| 0 | 1 | a cell, as a rule a REF cell: the slot of any property a reference is taken to (`Program::$tref`) |
+| 0 | 0 | no value: uninitialized, unset, or a pending lazy ghost's |
+
+**Invariant: bound implies the init bit is clear.** The hot path is the init test an access makes anyway, and a reader that
+forgot the bound bit sees "uninitialized", not a pointer as an int. Whoever asks whether the slot has a value tests both
+(`initedWord`).
+
+- `slotArms` (`readArms` for an access that reads first) emits the arms: raw, bound, no value. Call it after all user code, which
+  may bind the slot. `bindSlot` moves the raw value into a cell and swaps the bits; nothing swaps them back except `unset`, which
+  clears both.
+- The raw arm falls through, the others are laid out cold. `$o->n += $i` on an int / float slot (`slotStep`: the right side is a
+  constant or a local) tests the init bit once for the read and the write. ponytail: the test itself stays in the loop.
+- In the lowering `slotType` / `slotOf` of a bindable slot need a mode (`inSlotMode`: `set`, `raw`, `box`); without one they throw
+  "accessed outside a slot mode", so a new access path fails the build. `plainType` / `plainOf` are for a site that has its own arms.
+  `propertyOffset` bypasses this.
+- `NBE_CHECK=1` traps on a set bound bit in a raw arm.
+- Drop, clone, the cycle collector's rows, the `(array)` views and the object compare test the bit per slot. The class tables
+  that data-driven helpers read (`__nat_unser_store`, the property table, the inline caches, json's fast rows) leave
+  bindable slots to code. ponytail: so `json_encode` of a library's object takes the general path.
+- A by-reference argument binds the slot, `sort($o->xs)` too (ponytail: nothing unbinds it after the call); `array_push`
+  writes in place (`LowerRefs::IN_PLACE`).

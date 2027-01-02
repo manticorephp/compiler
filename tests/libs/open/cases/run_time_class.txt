@@ -1,0 +1,25 @@
+<?php
+namespace L;
+interface Shape { const SIDES = 0; public static function make(int $n): string; }
+class Base { const KIND = 'base'; private const SECRET = 's';
+ public static function hi(string $a = 'd'): string { return static::class . $a; }
+ public function own(object $o): string { return $o::KIND . $o::hi('o') . self::peek(self::class); }
+ private static function hidden(): string { return 'h'; }
+ public static function peek(string $c): string { return $c::SECRET . $c::hidden(); } }
+function call(string $c, int $n): string { return $c::make($n); }
+function sides($s): int { return $s::SIDES; }
+function hi(object $o, string $m): string { $f = $o::hi(...); return $f('f') . $o::$m('m') . $o::hi(a: 'n'); }
+function each(array $cs): string { $r = ''; foreach ($cs as $k => $c) { $r .= $cs[$k]::make(1) . $c::SIDES; } return $r; }
+---
+<?php
+class Sq implements L\Shape { const SIDES = 4; public static function make(int $n): string { return "sq$n"; } }
+class Sub extends L\Base { const KIND = 'sub'; }
+echo L\call('Sq', 2), L\sides(new Sq), L\sides('Sq'), L\each(['Sq']), "\n";
+echo L\hi(new Sub, 'hi'), "\n", (new Sub)->own(new Sub), "\n", L\Base::peek('L\\Base'), "\n";
+try { L\call('Nope', 1); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+---
+sq244sq14
+SubfSubmSubn
+subSubosh
+sh
+Class "Nope" not found

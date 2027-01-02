@@ -114,7 +114,7 @@ trait LowerClasses
                 $p->default !== null,
                 $p->byRef,
                 $p->variadic,
-                $p->promoted,
+                $p->promoted !== '' || !isset(\Compile\Native\NativeLib::$promoted[$declaringClass . '::' . $p->name]) || $m->name !== '__construct' ? $p->promoted : 'public',
                 $this->attrNames($p->attributes),
                 $p->docComment ?? '',
             );
@@ -1610,6 +1610,7 @@ trait LowerClasses
             // body must see itself as `static`. Queue per-descendant copies.
             if ($this->sawStaticUse) {
                 $this->lsbPending[] = new LsbPending($decl, $m, $cd, $defaultStores);
+                $mfn->lsbFamily = true;
             }
         }
         // A `#[TypeDef]` is constructed through exactly ONE function — its

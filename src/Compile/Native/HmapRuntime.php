@@ -131,7 +131,7 @@ final class HmapRuntime
         $t = $b->op('and', self::un($b, 'lsri', $c, MemoryAbi::CELL_TAG_SHIFT), $b->k(MemoryAbi::CELL_TAG_MASK));
         $b->cbr('eq', $t, MemoryAbi::CELL_TAG_REF, true, $rf, $done);
         $b->at($rf);
-        $b->mov($v, $b->ld($b->op('and', $c, $b->k(self::PM)), MemoryAbi::REF_VALUE_OFFSET));
+        $b->mov($v, RefRuntime::load($b, $b->op('and', $c, $b->k(self::PM))));
         $b->at($done);
         return $v;
     }

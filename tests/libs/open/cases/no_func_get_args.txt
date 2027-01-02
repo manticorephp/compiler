@@ -1,0 +1,8 @@
+<?php
+namespace L;
+function f(): int { return \count(\func_get_args()); }
+---
+<?php
+echo L\f(1, 2);
+---
+refused: func_get_args()

@@ -282,6 +282,8 @@ final class LowerFromAst implements Pass
 
     /** Set true while lowering a method body when `static::`/`new static` is seen. */
     private bool $sawStaticUse = false;
+    /** The next `C::m()` lowered is a `forward_static_call`: it keeps the called class ({@see forwardStaticCall}). */
+    private bool $forwardNext = false;
     /** Lowering a per-descendant late-static-binding copy ({@see emitLsbSpecializations}) */
     private bool $inLsbCopy = false;
     /** The body being lowered read the late-static scope (`static`, a forwarding call, `$this->m(...)`): set, never cleared, per closure */
@@ -973,6 +975,8 @@ final class LowerFromAst implements Pass
         // (below), so without its name here a `?\stdClass $o` property lowered to
         // an erased slot that never released the object it was overwritten over.
         $this->knownClassNames['stdClass'] = true;
+        /** @var array<string, bool> $libClasses the classes of a native library declared so far: its own declaration comes first */
+        $libClasses = [];
         $sIdx = -1;
         foreach ($stmts as $stmt) {
             $sIdx = $sIdx + 1;
@@ -985,8 +989,10 @@ final class LowerFromAst implements Pass
                 // holds its constructor and its class descriptor, and the local
                 // declaration hashes to the SAME class id with a DIFFERENT
                 // layout. That is a wrong-layout free, not a wrong answer.
-                if ($sIdx >= $userStart
-                        && isset($this->externClassNames[$this->classDeclName($cdecl)])) {
+                $cdName = $this->classDeclName($cdecl);
+                $again = isset($libClasses[$cdName]);
+                if (\Compile\Native\NativeLib::$linked && isset(\Compile\Native\NativeLib::$classes[$cdName])) { $libClasses[$cdName] = true; }
+                if ($again || ($sIdx >= $userStart && isset($this->externClassNames[$cdName]))) {
                     $this->lowerFail('decl.error',
                         $this->classDeclName($cdecl)
                         . ' is declared here and also exported by a linked library'
@@ -1006,13 +1012,7 @@ final class LowerFromAst implements Pass
                 // so a library's internal trait keeps working and only an
                 // attempt to `use` one across the boundary fails, with the
                 // ordinary unknown-trait error. {@see Module::$typeDecls}
-                if (($this->emitLibrary
-                            || ($this->exportRuntimeTypes && $this->isPublicRuntimeType($this->classDeclName($cdecl))))
-                        && $sIdx >= $preludeCount
-                        && ($cdecl->kind ?? 'class') !== 'trait'
-                        && !isset($this->externClassNames[$this->classDeclName($cdecl)])) {
-                    $module->typeDecls[$this->classDeclName($cdecl)] = $cdecl;
-                }
+                if ($sIdx >= $preludeCount) { $this->noteTypeDecl($module, $cdecl); }
                 if (($cdecl->kind ?? 'class') === 'class') {
                     // `$stmt->decl` is statically unknown here, so reading
                     // `$cdecl->name` directly resolves to the wrong field
@@ -1335,9 +1335,16 @@ final class LowerFromAst implements Pass
         if ($preludeCount < \count($stmts)) {
             $head = \array_slice($stmts, 0, $preludeCount);
             $this->foldingTopDecls = true;
-            $tail = $this->flattenConstantIfs(\array_slice($stmts, $preludeCount));
+            $written = \array_slice($stmts, $preludeCount);
+            $tail = $this->flattenConstantIfs($written);
             $this->foldingTopDecls = false;
-            $tail = \array_merge($tail, $this->hoistNestedDecls($tail));
+            $hoisted = $this->hoistNestedDecls($tail);
+            // a conditional class is a library's export as any other
+            foreach ($hoisted as $h) {
+                if ($h->kind === 'Class') { $this->noteTypeDecl($module, $this->classStmtDecl($h)); }
+            }
+            $tail = \array_merge($tail, $hoisted);
+            if (\Compile\Native\NativeLib::$building) { $this->requireNested($written, $tail); }
             $stmts = \array_merge($head, $tail);
             // Every hoisted class's DECL is registered by now; give them their
             // ClassDefs before anything lowers a method body against one.
@@ -2538,7 +2545,10 @@ final class LowerFromAst implements Pass
     private function collectKnownFnNames(): array
     {
         $cand = [];
-        foreach ($this->fnDecls as $n => $ignored) { $cand[$this->bareName($n)] = true; }
+        foreach ($this->fnDecls as $n => $ignored) {
+            $cand[$this->bareName($n)] = true;
+            $cand[$n] = true;
+        }
         foreach ($this->fnAliasByBare as $n => $ignored) { $cand[$n] = true; }
         foreach (self::RESOLVED_FNS as $n => $ignored) { $cand[$n] = true; }
         // The codegen builtins come from Analyze\Builtins rather than from
@@ -2552,7 +2562,7 @@ final class LowerFromAst implements Pass
         foreach ($cand as $n => $ignored) {
             if ($n === '') { continue; }
             if (\strncmp($n, '__mir_', 6) === 0 || \strncmp($n, '__mc_', 5) === 0
-                || \strncmp($n, 'manticore_', 10) === 0) { continue; }
+                || \strncmp($n, 'manticore_', 10) === 0 || \strncmp($n, 'Runtime\\', 8) === 0) { continue; }
             if (!$this->functionIsKnown($n)) { continue; }
             $out[] = $n;
         }
@@ -2571,12 +2581,15 @@ final class LowerFromAst implements Pass
         $internal = [];
         foreach ($this->collectKnownFnNames() as $fname) {
             $lc = \strtolower($fname);
-            if (isset($this->userFnNames[$lc])) { continue; }
+            if (isset($this->userFnNames[$lc]) || \str_contains($lc, '\\')) { continue; }
             $internal[$lc] = true;
         }
         $iq = [];
         foreach ($internal as $lc => $_) { $iq[] = var_export((string)$lc, true); }
         $uq = [];
+        foreach (\Compile\Native\NativeLib::$linked ? \Compile\Native\NativeLib::$abi : [] as $lc => $_) {
+            if (!\str_contains((string)$lc, '__mclib_')) { $uq[] = var_export(\strtolower((string)$lc), true); }
+        }
         foreach ($this->userFnNames as $lc => $_) { $uq[] = var_export((string)$lc, true); }
         return "/** @return array<string, string[]> */\nfunction __mc_defined_functions(): array\n{\n"
             . "    return ['internal' => [" . \implode(', ', $iq) . "], 'user' => [" . \implode(', ', $uq) . "]];\n}\n";
@@ -2679,8 +2692,16 @@ final class LowerFromAst implements Pass
         // A name built at run time (`$cls . '::' . $c`) cannot be spelled
         // ahead: admit every public class constant the program declares.
         foreach ($this->classDecls as $cd) {
-            foreach ($cd->consts as $cc) {
-                if ($cc->visibility === 'public' || $cc->visibility === '') { $names[\ltrim($cd->name, '\\') . '::' . $cc->name] = true; }
+            // (what it inherits is its constant too: `C::K` of a parent's or an interface's)
+            $from = [$cd];
+            for ($i = 0; $i < \count($from); $i = $i + 1) {
+                foreach ($from[$i]->consts as $cc) {
+                    if ($cc->visibility === 'public' || $cc->visibility === '') { $names[\ltrim($cd->name, '\\') . '::' . $cc->name] = true; }
+                }
+                foreach ([...$from[$i]->extends, ...$from[$i]->implements] as $up) {
+                    $ud = $this->classDecls[\ltrim($up, '\\')] ?? null;
+                    if ($ud !== null) { $from[] = $ud; }
+                }
             }
         }
         // An enum CASE is a class constant to `constant()` / `defined()`
@@ -3208,6 +3229,7 @@ final class LowerFromAst implements Pass
     /** php's serialize() of `[doc-or-false, line, end-line]` (end 0 = the start). */
     private static function serDoc(?string $doc, int $line, int $end = 0): string
     {
+        $doc = \Compile\Native\LibSource::written($doc);
         return 'a:3:{i:0;' . ($doc === null ? 'b:0;' : self::serStr($doc)) . 'i:1;i:' . (string)$line
             . ';i:2;i:' . (string)($end > 0 ? $end : $line) . ';}';
     }
@@ -3889,6 +3911,7 @@ final class LowerFromAst implements Pass
                     $sub, $owner . '__' . $p->method->name . '__lsb' . $sub, $p->lexicalClass,
                 );
                 $this->inLsbCopy = false;
+                $spec->lsbFamily = true;
                 $module->addFunction($spec);
                 $lsep = $p->method->isStatic ? '::' : '->';
                 $module->methodDisplay[$owner . '__' . $p->method->name . '__lsb' . $sub] =
@@ -5244,6 +5267,57 @@ final class LowerFromAst implements Pass
     }
 
     /** Resolve self/static/parent + leading slashes to a concrete class name. */
+    /**
+     * `forward_static_call('C::m', …)` / `([C::class, 'm'], …)` from a method: `C::m(…)` that keeps the called class when it
+     * is a `C`, as `parent::m()` does. Null for a callable only run time knows.
+     * ponytail: those are plain `call_user_func`; forwarding them needs the callee's copy picked at run time.
+     */
+    private function forwardStaticCall(\Parser\Ast\Expr $expr, bool $array): ?Node
+    {
+        $cb = $expr->args[0];
+        $class = '';
+        $method = '';
+        if ($cb->kind === 'StringLiteral') {
+            $parts = \explode('::', $this->stringLitValue($cb));
+            if (\count($parts) === 2) { $class = $parts[0]; $method = $parts[1]; }
+        } elseif ($cb->kind === 'ArrayLit' && \count($els = $this->arrayLitElements($cb)) === 2) {
+            $c = $this->elemValue($els[0]);
+            $m = $this->elemValue($els[1]);
+            if ($m->kind === 'StringLiteral') {
+                $method = $this->stringLitValue($m);
+                if ($c->kind === 'StringLiteral') { $class = $this->stringLitValue($c); }
+                if ($c->kind === 'StaticAccess' && \strtolower($c->name) === 'class') { $class = $c->class; }
+            }
+        }
+        $args = \array_slice($expr->args, 1);
+        if ($array) {
+            if (\count($args) !== 1) { return null; }
+            // (a literal list is its arguments; a by-reference element is the plain call's to bind)
+            $list = [];
+            $keyed = $args[0]->kind !== 'ArrayLit';
+            foreach ($keyed ? [] : $this->arrayLitElements($args[0]) as $el) {
+                if ($el->byRef) { return null; }
+                $keyed = $keyed || $el->key !== null;
+                $list[] = $this->elemValue($el);
+            }
+            $args = $keyed ? [new \Parser\Ast\Spread($args[0], $expr->span)] : $list;
+        }
+        $low = \strtolower($class);
+        if ($class === '' || $method === '' || $this->currentLowerClass === '') { return null; }
+        if ($low !== 'self' && $low !== 'static' && $low !== 'parent') { $class = \ltrim($class, '\\'); }
+        $scope = $this->currentStaticClass !== '' ? $this->currentStaticClass : $this->currentLowerClass;
+        if ($low !== 'self' && $low !== 'static' && $low !== 'parent' && $this->lowerClassIsA($scope, $class)) {
+            $this->forwardNext = true;
+            $this->sawStaticUse = true;
+            $this->readStaticScope = true;
+            // (an override between them forwards: the callee's copy for `$scope` is needed)
+            for ($c = $scope; $c !== '' && \strcasecmp($c, $class) !== 0; $c = (string)($this->classTable[$c]->parent ?? '')) {
+                $this->forwardsToParent[$c . '::' . \strtolower($method)] = true;
+            }
+        }
+        return $this->lowerExpr(\Parser\Ast\Expr::staticCall($class, $method, $args, $expr->span));
+    }
+
     private function resolveStaticClass(string $class): string
     {
         $low = \strtolower($class);
@@ -6752,12 +6826,50 @@ final class LowerFromAst implements Pass
      */
     private function substDynStaticBase(\Parser\Ast\Expr $target, string $class, string $prop): \Parser\Ast\Expr
     {
-        if ($target->kind === 'DynamicStaticProp') {
+        if ($target->kind === 'DynamicStaticProp' || $target->kind === 'DynamicStaticAccess') {
             return \Parser\Ast\Expr::staticAccess($class, '$' . $prop, $target->span);
         }
         $aa = $this->asArrayAccess($target);
         $base = $this->substDynStaticBase($this->arrayAccessBase($aa), $class, $prop);
         return \Parser\Ast\Expr::arrayAccess($base, $this->arrayAccessIndex($aa), $target->span);
+    }
+
+    /**
+     * The `$x::$p` an element write `$x::$p[…]` goes into, else null. (A native library's stays as written: the program
+     * that links it answers it, {@see lowerDynStaticAccess}.)
+     */
+    private function dynStaticElem(\Parser\Ast\Expr $target): ?\Parser\Ast\DynamicStaticAccess
+    {
+        if ($target->kind !== 'ArrayAccess' || \Compile\Native\NativeLib::$building) { return null; }
+        while ($target->kind === 'ArrayAccess') { $target = $this->arrayAccessBase($this->asArrayAccess($target)); }
+        return $target instanceof \Parser\Ast\DynamicStaticAccess && \str_starts_with($target->name, '$') ? $target : null;
+    }
+
+    /** An element write (`$value`) or unset (null) of `$x::$p[…]`: one arm per class declaring `$p`, as {@see storeDynStaticProp}. */
+    private function dynStaticElemChain(\Parser\Ast\DynamicStaticAccess $e, \Parser\Ast\Expr $target, ?Node $value): Node
+    {
+        $span = $e->span;
+        $prop = \substr($e->name, 1);
+        $id = (string)$this->destrCounter;
+        $this->destrCounter = $this->destrCounter + 1;
+        $cls = '__dynec' . $id;
+        $val = '__dynev' . $id;
+        $chain = new Block([], Type::void());
+        foreach ($this->classTable as $cname => $cd) {
+            if ($this->staticPropRef($cname, $e->name) === null) { continue; }
+            $t = $this->substDynStaticBase($target, $cname, $prop);
+            $arm = $value === null
+                ? $this->lowerExpr(\Parser\Ast\Expr::call('unset', [$t], $span))
+                : $this->storeToTarget($t, new LoadLocal($val, $value->type));
+            $chain = new Block([new If_(
+                new Cmp(new LoadLocal($cls, Type::string_()), new StringConst($cname, Type::string_()), '==='),
+                new Block([$arm], Type::void()),
+                $chain,
+            )], Type::void());
+        }
+        $name = new StoreLocal($cls, $this->lowerExpr($this->dynClassName($e->receiver, $span)), Type::string_());
+        if ($value === null) { return new Block([$name, $chain], Type::void()); }
+        return new Block([new StoreLocal($val, $value, $value->type), $name, $chain, new LoadLocal($val, $value->type)], $value->type);
     }
 
     private function asArrayAccess(\Parser\Ast\Expr $e): \Parser\Ast\ArrayAccess
@@ -7592,6 +7704,42 @@ final class LowerFromAst implements Pass
     private function asCallExpr(\Parser\Ast\CallExpr $e): \Parser\Ast\CallExpr { return $e; }
 
     /**
+     * A native library publishes its declarations off its source ({@see \Compile\Native\LibSource}), which cannot tell a
+     * live nested one from a dead one: name those this pass took from inside a block, and be run again if they are news.
+     *
+     * @param \Parser\Ast\Stmt[] $written the statements as the source has them
+     * @param \Parser\Ast\Stmt[] $now
+     */
+    private function requireNested(array $written, array $now): void
+    {
+        /** @var array<string, bool> $top */
+        $top = [];
+        foreach ($written as $s) { $top[$s->span->file . ':' . (string)$s->span->line . ':' . $this->nestedDeclKey($s)] = true; }
+        $news = false;
+        foreach ($now as $s) {
+            $key = $this->nestedDeclKey($s);
+            if ($key === '' || isset($top[$s->span->file . ':' . (string)$s->span->line . ':' . $key])) { continue; }
+            $at = $s->span->file . "\t" . \strtolower(\ltrim(\substr($key, 2), '\\'));
+            $news = $news || !isset(\Compile\Native\NativeLib::$nested[$at][$s->span->line]);
+            \Compile\Native\NativeLib::$nested[$at][$s->span->line] = true;
+        }
+        if ($news) {
+            \Compile\Native\NativeLib::$again = true;
+            throw new \RuntimeException('it declares something inside a function or a condition');
+        }
+    }
+
+    private function noteTypeDecl(Module $module, \Parser\Ast\ClassDecl $cdecl): void
+    {
+        $name = $this->classDeclName($cdecl);
+        if (($this->emitLibrary || ($this->exportRuntimeTypes && $this->isPublicRuntimeType($name)))
+                && ($cdecl->kind ?? 'class') !== 'trait'
+                && !isset($this->externClassNames[$name])) {
+            $module->typeDecls[$name] = $cdecl;
+        }
+    }
+
+    /**
      * Register a declaration hoisted out of a folded `if`, so later code
      * resolves it exactly as it would a top-level one.
      *
@@ -7920,7 +8068,7 @@ final class LowerFromAst implements Pass
                 return $this->guardOf($this->declaresMethod($cn, $method));
             }
             $known = isset($this->knownClassNames[$cn]) || isset($this->traitTable[$cn]);
-            return $known ? self::GUARD_UNKNOWN : self::GUARD_FALSE;
+            return $known ? self::GUARD_UNKNOWN : $this->absentGuard();
         }
         // An unqualified builtin call inside a namespace resolves to
         // `Ns\class_exists` in the AST (PHP falls back to the global at
@@ -7943,7 +8091,7 @@ final class LowerFromAst implements Pass
                 $cn = $this->guardClassArgName($a0);
                 if ($cn === null) { return self::GUARD_UNKNOWN; }
                 if (!$this->foldingTopDecls && $this->lazyFnDoneKey($cn) !== '') { return self::GUARD_UNKNOWN; }
-                return $this->guardOf($this->functionIsKnown($cn));
+                return $this->functionIsKnown($cn) ? self::GUARD_TRUE : $this->absentGuard();
             }
             // `defined('NAME')` — whole-program AOT knows every constant, so an
             // unknown name is definitively false (mirrors the expression fold in
@@ -7952,7 +8100,7 @@ final class LowerFromAst implements Pass
             if ($fn === 'defined' && $a0->kind === 'StringLiteral') {
                 $nm = $this->constBareName($this->stringLitValue($a0));
                 if (isset($this->runtimeConstants[$nm])) { return self::GUARD_UNKNOWN; }
-                return $this->guardOf($this->predefinedConstant($nm) !== null || isset($this->userConstants[$nm]));
+                return $this->predefinedConstant($nm) !== null || isset($this->userConstants[$nm]) ? self::GUARD_TRUE : $this->absentGuard();
             }
             // `class_exists(X)` / interface_ / trait_ / enum_exists guarding an
             // optional-dependency branch. An absent name is definitively false.
@@ -7977,7 +8125,7 @@ final class LowerFromAst implements Pass
                     return $this->guardOf($matches);
                 }
                 $known = isset($this->knownClassNames[$cn]);
-                return $known ? self::GUARD_UNKNOWN : self::GUARD_FALSE;
+                return $known ? self::GUARD_UNKNOWN : $this->absentGuard();
             }
             // `extension_loaded('X')`. A whole-program build has a FIXED set of
             // built-in extensions — nothing can be dlopen'd later — so the answer
@@ -7991,6 +8139,12 @@ final class LowerFromAst implements Pass
             }
         }
         return self::GUARD_UNKNOWN;
+    }
+
+    /** What an `…_exists('X')` guard says of a name nothing declares: no — but in a native library's body, where the program linking it may have it. */
+    private function absentGuard(): int
+    {
+        return \Compile\Native\NativeLib::$building && !$this->foldingTopDecls ? self::GUARD_UNKNOWN : self::GUARD_FALSE;
     }
 
     /**
@@ -8821,6 +8975,10 @@ final class LowerFromAst implements Pass
         $recv = $e->receiver;
         $nm = $e->name;
         $span = $e->span;
+        // (a native library's: the program knows the classes, and answers it as a property of the name)
+        if (\Compile\Native\NativeLib::$building && \str_starts_with($nm, '$')) {
+            return new PropertyAccess_($this->lowerExpr($recv), '::' . \substr($nm, 1), Type::cell());
+        }
         $names = [];
         foreach ($this->classTable as $cname => $cd) {
             // Probe without staticPropRef: it records a reachability reference to the class it is asked about.
@@ -8855,6 +9013,9 @@ final class LowerFromAst implements Pass
         $recv = $e->receiver;
         $nm = $e->name;
         $span = $e->span;
+        if (\Compile\Native\NativeLib::$building) {
+            return new StoreProperty($this->lowerExpr($recv), '::' . \ltrim($nm, '$'), $value, $value->type);
+        }
         $names = [];
         foreach ($this->classTable as $cname => $cd) {
             if ($this->staticPropRef($cname, $nm) !== null) { $names[] = $cname; }
@@ -10336,6 +10497,8 @@ final class LowerFromAst implements Pass
         if (\Parser\Ast\Expr::isPartial($expr->args)) { return $this->lowerPartialStatic($expr); }
         $class = $expr->class;
         $low = \strtolower($class);
+        $forward = $this->forwardNext;
+        $this->forwardNext = false;
         // Dispatch target vs. late-static scope. `static::` dispatches to the
         // called class; `self::`/`parent::` dispatch lexically but FORWARD the
         // called class so a downstream `static::` stays bound to it; an
@@ -10354,7 +10517,7 @@ final class LowerFromAst implements Pass
             // `parent::createFromFormat()` while its own `createFromFormat` is a different body, and
             // the parent body still runs with `static` bound to the subclass.
             $this->forwardsToParent[$this->currentLowerClass . '::' . \strtolower($expr->method)] = true;
-        } else {
+        } elseif (!$forward) {
             $scope = \ltrim($class, '\\');
         }
         // `Ptr::null()` — see {@see ptrIntrinsicClass}.
