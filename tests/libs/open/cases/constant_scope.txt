@@ -1,0 +1,34 @@
+<?php
+namespace Lib;
+class A {
+  private const Y = 'y'; protected const P = 'p'; public const N = 'A';
+  static function s(): string { return constant('self::Y') . constant('self::P'); }
+  static function late(): string { return constant('static::N'); }
+  function inst(): string { return constant('static::N') . constant('self::N'); }
+  static function viaFn(): string { $f = static fn(string $k) => constant('static::' . $k,); return $f('N') . (defined('static::N') ? '+' : '-'); }
+  static function by(string $n): mixed { return constant($n); }
+  static function has(string $n): bool { return defined($n); }
+}
+function out(string $n): mixed { return constant($n); }
+function knows(string $n): bool { return defined($n); }
+---
+<?php
+namespace App;
+class B extends \Lib\A { public const N = 'B'; private const Own = 'o'; }
+echo \Lib\A::s(), \Lib\A::late(), B::late(), (new B)->inst(), B::viaFn(), \Lib\A::viaFn(), "\n";
+echo \Lib\A::by('self::Y'), \Lib\A::by('Lib\\A::P'), B::by('static::N'), \Lib\out('App\\B::N'), "\n";
+var_dump(\Lib\A::has('self::Y'), \Lib\knows('Lib\\A::Y'), \Lib\knows('App\\B::N'), \Lib\A::has('App\\B::Own'));
+foreach (['Lib\\A::Y', 'App\\B::Own', 'App\\B::Nope', 'App\\Nope::X'] as $n) {
+  try { echo \Lib\out($n), "\n"; } catch (\Error $e) { echo $e->getMessage(), "\n"; }
+}
+---
+ypABBAB+A+
+ypBB
+bool(true)
+bool(false)
+bool(true)
+bool(false)
+Cannot access private constant Lib\A::Y
+Cannot access private constant App\B::Own
+Undefined constant App\B::Nope
+Class "App\Nope" not found

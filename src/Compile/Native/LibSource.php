@@ -233,12 +233,27 @@ final class LibSource
         return ($w === 'static' || $w === 'self' || $w === 'parent') && $this->kind($i + 1) === TokenKind::DoubleColon ? $w : '';
     }
 
+    /** `constant(` / `defined(` at token `$i`, of a name that may begin with `static::`. */
+    private function asksConst(int $i): bool
+    {
+        $w = \ltrim($this->word($i), '\\');
+        if (($w !== 'constant' && $w !== 'defined') || $this->kind($i + 1) !== TokenKind::OpenParen || $this->kind($i + 2) === TokenKind::Ellipsis) {
+            return false;
+        }
+        $p = $this->kind($i - 1);
+        if ($p === TokenKind::Arrow || $p === TokenKind::NullsafeArrow || $p === TokenKind::DoubleColon || $this->word($i - 1) === 'function' || $this->word($i - 1) === 'new') {
+            return false;
+        }
+        return $this->kind($i + 2) !== TokenKind::StringLiteral
+            || \str_starts_with(\strtolower(\ltrim($this->t[$i + 2]->lexeme, '\'"\\')), 'static::');
+    }
+
     /** @param array<string, bool> $late */
     private function asks(LibMember $m, array $late): bool
     {
         for ($i = $m->from; $i < $m->to; $i++) {
             $w = \ltrim($this->word($i), '\\');
-            if ($w === 'get_called_class' || $w === 'forward_static_call' || $w === 'forward_static_call_array' || ($w === 'static' && ($this->word($i - 1) === 'new' || $this->word($i - 1) === 'instanceof'))) {
+            if ($this->asksConst($i) || $w === 'get_called_class' || $w === 'forward_static_call' || $w === 'forward_static_call_array' || ($w === 'static' && ($this->word($i - 1) === 'new' || $this->word($i - 1) === 'instanceof'))) {
                 return true;
             }
             $s = $this->scope($i);
@@ -311,6 +326,13 @@ final class LibSource
                 $call = $this->add($c, $at, '\\' . $w, 'mixed', $i + 1, $this_, $literal ? $this->text($i + 2, $end) : '');
                 $last = !$literal ? $i + 1 : ($this->kind($end) === TokenKind::Comma ? $end : $end - 1);
                 $this->replace($m->file, $prev === TokenKind::Backslash ? $i - 1 : $i, $last, $call);
+                $needs = $needs || !$this_;
+                continue;
+            }
+            if (!$c->final && $this->asksConst($i)) {
+                // (the called class, for a name that begins with `static::`)
+                $end = $this->close($i + 1) - 1;
+                $this->edits[$m->file][] = [$this->offset($end), 0, ($this->kind($end - 1) === TokenKind::Comma ? ' ' : ', ') . $class];
                 $needs = $needs || !$this_;
                 continue;
             }
